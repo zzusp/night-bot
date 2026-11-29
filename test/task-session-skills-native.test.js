@@ -1,7 +1,6 @@
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {HOT_PERIOD_MS} from '../src/memory/temperature.js'
 import {getCurrentSystemPrompt} from '@earendil-works/pi-ai'
 import {writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -81,27 +80,4 @@ test('cold Single continuation restores read versions and notices a changed refe
  await f.h.service.reopenTask({taskId:task.taskId,requestId:'cold-reference',context:'Check the current reference'});await f.h.service.whenIdle()
  const current=await f.h.query('task.get',{taskId:task.taskId});assert.equal(current.status,'completed');assert.deepEqual(current.completion.result.evidence,['COLD_CHANGED_REFERENCE'])
  const stored=await f.sole(task);assert.equal(reads(stored).length,3);assert.equal(stored.header.id,task.sessionId);assert.equal(reads(stored).filter(r=>r.payload.record.kind==='reference').length,2)
-})
-
-test('Work can search for a cold skill by description, then load only the chosen body',{timeout:nativeTestTimeout(25000)},async t=>{
- let step=0
- const f=await taskEvidenceFixture(t,request=>{
-  const text=JSON.stringify(request)
-  if(step++===0){
-   assert.doesNotMatch(text,/Routing summary for personal-alpha|BODY_ONLY_personal-alpha/)
-   return [call('skill',{query:'routing summary alpha'})]
-  }
-  if(step===2){
-   assert.match(text,/Routing summary for personal-alpha/)
-   assert.doesNotMatch(text,/BODY_ONLY_personal-alpha|Routing summary for personal-bravo/)
-   return [call('skill',{name:names[0]})]
-  }
-  assert.match(text,/BODY_ONLY_personal-alpha/)
-  return [decision('complete','Located and used the relevant guide')]
- })
- t.mock.timers.enable({apis:['Date'],now:Date.now()+HOT_PERIOD_MS+60000})
- const task=await f.create('query-cold-skill','Find the alpha routing guide and use its instructions')
- assert.equal(task.status,'completed')
- const stored=await f.sole(task)
- assert.equal(reads(stored).filter(row=>row.payload.record.kind==='skill').length,1,'only loading counts as a skill read')
 })

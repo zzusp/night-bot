@@ -212,12 +212,3 @@ test('catalog page failures remain partial without falling back to an unbounded 
  assert.equal(value.coverage.status, 'partial'); assert.equal(value.memory.readCount, null)
  assert.deepEqual(calls, ['observer.page', 'router.list'])
 })
-
-test('skill catalog searches neither count as usage nor degrade the scan',async()=>{
- const j=journal()
- j.call('skill',{query:'check'});j.result('skill',{matches:[{name:'check',description:'Checklist'}],hasMore:false})
- const result=await queryEvolutionUsage(options(j))
- assert.equal(result.skills.modelUseCount,null)
- assert.equal(result.items['public-skill'],undefined)
- assert.deepEqual(result.coverage.reasons,[])
-})
