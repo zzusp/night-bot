@@ -1,4 +1,3 @@
-import {routerTaskProgress} from '../channels/router-progress.js'
 import {learnedCreation,reactivateTemperature} from './temperature.js'
 import {installedSkills} from './skill-inventory.js'
 import {reflectionAdmission,admitReflectionLessons,admitReactivations,verifyProblemEvidence,confirmedAdmissionRevision,ADMISSION_PROMPT} from './reflection-admission.js'
@@ -66,9 +65,6 @@ export default class Reflection extends Service {
   async state(scope){return this.host.memory.store.locked(scope,async()=>JSON.parse(await readRegular(join(this.directory(scope),'state.json'))??'{"version":1,"reviews":{},"skills":{}}'))}
   directory(scope){return join(this.host.memory.store.directory(scope),'evolution')}
   async review(source,event){
-    // The explicit Router path supplies the completion validator. The legacy
-    // background subscription does not, and keeps its original review policy.
-    const selfCheck=typeof source.validate==='function'
     const task=await source.store.query({kind:'task.get',taskId:event.taskId})
     if(!task||source.validate&&!await source.validate(task,event)||task.archiveRestore?.reviewRequired||task.archiveRestore?.completionEventIds?.includes(event.id)||typeof source.ownerActorId!=='string')return true
     const binding={actorId:task.ownerActorId??source.ownerActorId,...task.groupId&&task.metadata?.channelType!=='chat'?{groupId:task.metadata?.memoryGroupId??task.groupId,groupWrite:true}:{}}
@@ -90,7 +86,7 @@ export default class Reflection extends Service {
       const signal=this.abort.signal
       if(!revoked)try{
         const executions=await source.store.query({kind:'execution.list',taskId:task.taskId}),operations=await source.store.query({kind:'operation.list',taskId:task.taskId})
-        const progress=selfCheck?await (source.readProgress?.(task)??routerTaskProgress(task,{persistence:this.host.get('sessionPersistence'),limit:40})).catch(()=>({coverage:'unavailable',activities:[]})):undefined
+        const progress=source.selfCheck&&source.readProgress?await source.readProgress(task):undefined
         input=reflectionInput(task,event,executions,operations,progress);const known=new Set(input.facts.map(f=>f.id))
         if(!lessons)inputRecord={sha256:hash(JSON.stringify(input)),coverage:input.coverage}
         snapshot=await this.host.memory.store.index(scope,{topic:'experience',includeExpired:true})
@@ -102,22 +98,22 @@ export default class Reflection extends Service {
           // total deadline here also aborts healthy, progressing inference.
           // Drop only this event's proven-unused reservations for fresh admission.
           const admissionState=refresh?{...initial,reviews:Object.fromEntries(Object.entries(initial.reviews).filter(([key])=>key!==id))}:initial
-          const admission=await reflectionAdmission(this,scope,admissionState,input,(value,instructions)=>officialReflectionText(resolved,value,{signal,groupResponsibility:source.responsibilityFor?.(task.groupId)??'',instructions:instructions??ADMISSION_PROMPT}),{fits:reflectionInputFits(resolved,source.responsibilityFor?.(task.groupId)??''),selfCheck})
+          const admission=await reflectionAdmission(this,scope,admissionState,input,(value,instructions)=>officialReflectionText(resolved,value,{signal,groupResponsibility:source.responsibilityFor?.(task.groupId)??'',instructions:instructions??ADMISSION_PROMPT}),{fits:reflectionInputFits(resolved,source.responsibilityFor?.(task.groupId)??''),selfCheck:source.selfCheck===true})
           snapshot=admission.index
           const output=JSON.parse(admission.raw)
-          if(selfCheck){
+          if(source.selfCheck===true){
             reactivations=admitReactivations(output,admission,input)
             reactivationAt=Date.now()
           }
           output.lessons=admitReflectionLessons(output,admission)
-          if(selfCheck)for(const lesson of output.lessons)verifyProblemEvidence(input,lesson.problemFactId,lesson.problemQuote)
+          if(source.selfCheck===true)for(const lesson of output.lessons)verifyProblemEvidence(input,lesson.problemFactId,lesson.problemQuote)
           const keys=new Set()
           lessons=output.lessons.map(lesson=>{
             if(!Array.isArray(lesson.evidenceIds)||!lesson.evidenceIds.length||lesson.evidenceIds.some(e=>!known.has(e)))throw failure('REFLECTION_EVIDENCE_INVALID')
             if(!validKey(lesson.memoryKey))throw failure('REFLECTION_MEMORY_KEY_INVALID')
             if(lesson.skill&&!validKey(lesson.key))throw failure('REFLECTION_SKILL_KEY_INVALID')
             if(keys.has(lesson.key))throw failure('REFLECTION_DUPLICATE_KEY');keys.add(lesson.key)
-            const value={...selfCheck?{problemFactId:lesson.problemFactId,problemQuote:lesson.problemQuote}:{},...lesson.admission?{memoryKey:lesson.memoryKey,admission:lesson.admission,reuseCue:lesson.reuseCue}:{},key:lesson.key,summary:checkedText(lesson.summary),why:checkedText(lesson.why),howToApply:checkedText(lesson.howToApply),evidenceIds:lesson.evidenceIds}
+            const value={...source.selfCheck===true?{problemFactId:lesson.problemFactId,problemQuote:lesson.problemQuote}:{},...lesson.admission?{memoryKey:lesson.memoryKey,admission:lesson.admission,reuseCue:lesson.reuseCue}:{},key:lesson.key,summary:checkedText(lesson.summary),why:checkedText(lesson.why),howToApply:checkedText(lesson.howToApply),evidenceIds:lesson.evidenceIds}
             if(lesson.skill?.evidenceBacked===true&&typeof lesson.skill.applicability==='string'&&lesson.skill.applicability.trim()&&lesson.skill.applicability!=='Not established'){
               const guidance=lesson.skill.guidance??(Array.isArray(lesson.skill.steps)?lesson.skill.steps.join(String.fromCharCode(10)):undefined)
               value.skill={guidance:checkedTextWithLimit(guidance,12000),reason:brief(lesson.skill.reason),applicability:brief(lesson.skill.applicability),evidenceBacked:true}

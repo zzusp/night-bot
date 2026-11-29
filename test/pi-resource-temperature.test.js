@@ -97,7 +97,7 @@ test('self-check uses task evidence, not ordinary updates or successful usage, t
  const review=async(id,summary)=>{
   const task={taskId:id,sessionId:'work-'+id,ownerActorId:'owner',status:'completed'}
   const event={id:'task-completion-'+id,taskId:id,result:{summary}}
-  return ctx.reflection.review({validate:async()=>true,
+  return ctx.reflection.review({selfCheck:true,
    readProgress:async()=>({coverage:'committed-current-run',activities:id==='actual'?[{entryId:'problem',kind:'toolResult',verification:'recorded-tool-result',isError:true,toolName:'read',textPreview:'第一轮漏查原始版本'}]:[]}),
    ownerActorId:'owner',model:h.config.model,store:{query:async({kind})=>kind==='task.get'?task:[]}},event)
  }
