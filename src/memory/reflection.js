@@ -12,7 +12,9 @@ import {reflectionInput} from './reflection-input.js'
 import {assignReflectionMemoryKeys,reflectionMemoryKey,reviewMemoryKeys,reviewLessonMemoryKey,reflectionRetrySupported} from './reflection-keys.js'
 import {Service} from '@deepseek-ai/cordis'
 import {join} from 'node:path'
-import {rm} from 'node:fs/promises'
+import {randomUUID} from 'node:crypto'
+import {bundledSkillDir} from '../runtime/paths.js'
+import {rm,readdir} from 'node:fs/promises'
 import {bindingSchema,memoryScope,readableScopes} from './scope.js'
 import {checkedText,checkedTextWithLimit,hash,renderMemoryContent} from './format.js'
 import {atomicWrite,readRegular,withLock,failure,privateDirectory} from '../runtime/files.js'
@@ -34,9 +36,26 @@ export default class Reflection extends Service {
     this.officialResources=(skills,options)=>this.readOfficialResources(provider,skills,options)
     ctx.effect(()=>async()=>{this.closed=true;this.abort.abort();await this.maintenance.stop();await this.whenIdle()},'reflection drain')
   }
+  async reservedSkillNames(inventory){
+    const configured=inventory??(await installedSkills(this.host.runtimePaths,this.host.memory.config?.skillDirs??[])).items
+    const bundled=await readdir(bundledSkillDir,{withFileTypes:true})
+    return new Set([...configured.filter(row=>['applied','disabled'].includes(row.status)).map(row=>row.name),...bundled.filter(row=>row.isDirectory()&&validKey(row.name)).map(row=>row.name)])
+  }
+  async ensureSkillNameAvailable(state,name,current){
+    if((await this.reservedSkillNames()).has(name)||Object.entries(state.skills).some(([key,value])=>key!==current&&(value.publicName??key)===name))throw failure('REFLECTION_SKILL_TARGET_EXISTS')
+  }
   async [Service.init](){
     await this.host.memory.bindingReady
     const scope=memoryScope({actorId:'host'}),state=await this.state(scope),entries=await this.supportEntries(scope,state),revision=(await this.host.memory.store.index(scope)).revision
+    const reserved=Object.keys(state.skills).length?await this.reservedSkillNames():new Set(),used=new Set([...reserved,...Object.keys(state.skills),...Object.values(state.skills).map(value=>value.publicName).filter(Boolean)])
+    let aliased=false
+    for(const [key,value]of Object.entries(state.skills)){
+      if(!validKey(key)||!reserved.has(value.publicName??key))continue
+      let n=1,name
+      do{const suffix=n===1?'-bot':'-bot-'+n;name=key.slice(0,60-suffix.length).replace(/-+$/u,'')+suffix;n++}while(used.has(name))
+      used.add(name);value.publicName=name;aliased=true
+    }
+    if(aliased)await atomicWrite(join(this.directory(scope),'state.json'),JSON.stringify(state,null,2)+'\n')
     const renamed=new Set(Object.values(state.mutations??{}).filter(row=>validKey(row.key)&&validKey(row.newKey)&&row.newKey!==row.key&&!state.skills[row.key]).map(row=>row.key))
     if(renamed.size){const skills=join(this.directory(scope),'skills');await privateDirectory(skills);for(const key of renamed)await rm(join(skills,key),{recursive:true,force:true})}
     for(const [key,value]of Object.entries(state.skills))if(value.active&&validKey(key)&&learnedSkillSupported(value,entries))await atomicWrite(join(this.directory(scope),'skills',key,'SKILL.md'),this.renderSkill(scope,key,value,revision))
@@ -196,7 +215,7 @@ export default class Reflection extends Service {
             // Repeated completions/versions of the same task do not count twice.
             const active=lesson.skill.evidenceBacked&&lesson.skill.applicability!=='Not established'&&(prior?.active||Object.values(state.skills).filter(s=>s.active).length<20)
             const supports=[...new Map([...(prior?.supports??[]),{taskId:task.taskId,memoryKey}].map(row=>[JSON.stringify(row),row])).values()].slice(-40)
-            const skill={signature,supports,...prior?.origin?{origin:prior.origin}:{},taskIds:observations.slice(-20),memoryKeys:[...new Set([...(prior?.memoryKeys??[]),memoryKey])],active,...lesson.skill.guidance?{guidance:lesson.skill.guidance}:{steps:lesson.skill.steps},reason:lesson.skill.reason,applicability:lesson.generated.description,body:lesson.generated.body,generation:lesson.generated.generation,revision:Math.max(prior?.revision??0,state.skillRevisions?.[lesson.key]??0)+1,createdAt:prior?.createdAt??prior?.updatedAt??new Date().toISOString(),updatedAt:new Date().toISOString()}
+            const skill={signature,supports,temperatureKey:prior?.temperatureKey??(prior?lesson.key:randomUUID()),...prior?.publicName?{publicName:prior.publicName}:{},...prior?.origin?{origin:prior.origin}:{},taskIds:observations.slice(-20),memoryKeys:[...new Set([...(prior?.memoryKeys??[]),memoryKey])],active,...lesson.skill.guidance?{guidance:lesson.skill.guidance}:{steps:lesson.skill.steps},reason:lesson.skill.reason,applicability:lesson.generated.description,body:lesson.generated.body,generation:lesson.generated.generation,revision:Math.max(prior?.revision??0,state.skillRevisions?.[lesson.key]??0)+1,createdAt:prior?.createdAt??prior?.updatedAt??new Date().toISOString(),updatedAt:new Date().toISOString()}
             if(prior)skill.previous=contentSnapshot(this.renderSkill(scope,lesson.key,prior,scopeRevision).replace(/^NIGHT_LEARNED_SCOPE=[^\n]*\n?/gm,''),prior.revision,prior.updatedAt)
             state.skills[lesson.key]=skill;state.skillRevisions??={};state.skillRevisions[lesson.key]=skill.revision
           }
@@ -236,7 +255,7 @@ export default class Reflection extends Service {
     catch(error){this.lastError=error.code??'TASK_REVIEW_ARCHIVE_FAILED';this.host.logger.warn(this.lastError);return false}
   }
   renderSkill(scope,key,value,{historicalName=false}={}){
-    return ['---','name: '+(historicalName?'learned-':'')+key,'description: '+JSON.stringify(value.applicability),'---',
+    return ['---','name: '+(historicalName?'learned-'+key:value.publicName??key),'description: '+JSON.stringify(value.applicability),'---',
       this.skillMarker(scope,key,value),'',
       ...value.origin==='router'&&(value.source.routerEventIds||historicalName)?[(value.source.routerEventIds?'Source operation: ':'Source message: ')+value.source.messageId]:[],'',
       ...value.body!==undefined?[value.body]:value.guidance!==undefined?[value.guidance]:value.steps.map((step,i)=>(i+1)+'. '+step),''].join('\n')
@@ -275,7 +294,8 @@ export default class Reflection extends Service {
   async readSkills(scope,{key}={}){
     if(key!==undefined&&!validKey(key))throw failure('REFLECTION_SKILL_INVALID')
     const state=await this.state(scope),entries=await this.supportEntries(scope,state)
-    return {...key!==undefined?{revision:state.skills[key]?.revision??state.skillRevisions?.[key]??0}:{},entries:Object.entries(state.skills).filter(([name])=>key===undefined||name===key).map(([name,value])=>({key:name,name:name,revision:value.revision,active:value.active&&learnedSkillSupported(value,entries),origin:value.origin??'task-reflection',source:value.source??null,applicability:value.applicability,...key!==undefined?{steps:value.steps,...value.guidance?{guidance:value.guidance}:{},reason:value.reason,...value.body!==undefined?{body:value.body}:{},...value.generation?{generation:value.generation}:{}}:{}}))}
+    if(key!==undefined&&!state.skills[key])key=Object.entries(state.skills).find(([,value])=>value.publicName===key)?.[0]??key
+    return {...key!==undefined?{revision:state.skills[key]?.revision??state.skillRevisions?.[key]??0}:{},entries:Object.entries(state.skills).filter(([name])=>key===undefined||name===key).map(([name,value])=>({key:name,name:value.publicName??name,revision:value.revision,active:value.active&&learnedSkillSupported(value,entries),origin:value.origin??'task-reflection',source:value.source??null,applicability:value.applicability,...key!==undefined?{steps:value.steps,...value.guidance?{guidance:value.guidance}:{},reason:value.reason,...value.body!==undefined?{body:value.body}:{},...value.generation?{generation:value.generation}:{}}:{}}))}
   }
   async publishSkill(scope,key,state){
     const directory=this.directory(scope),value=state.skills[key],generation=(await this.host.memory.store.index(scope)).revision
@@ -316,6 +336,7 @@ export default class Reflection extends Service {
         if(known&&known.inputHash!==inputHash)throw failure('REFLECTION_OPERATION_CONFLICT')
         if(!receipt&&args.expectedRevision!==undefined&&revision!==args.expectedRevision)throw failure('REFLECTION_REVISION_CONFLICT')
         if(patch&&!receipt)checkEdit(state)
+        if(action==='upsert'&&!receipt&&(!prior||targetKey!==key))await this.ensureSkillNameAvailable(state,targetKey)
         return {receipt,prior,revision,targetRevision:revisionAt(state,targetKey),forgetGeneration:state.forgetGeneration??0}
       })
       let generated
@@ -330,6 +351,7 @@ export default class Reflection extends Service {
         if(!receipt&&args.expectedRevision!==undefined&&currentRevision!==args.expectedRevision)throw failure('REFLECTION_REVISION_CONFLICT')
         if(!receipt&&(currentRevision!==before.revision||(state.forgetGeneration??0)!==before.forgetGeneration||!isDeepStrictEqual(prior,before.prior)))throw failure('REFLECTION_REVISION_CONFLICT')
         if(patch&&!receipt){checkEdit(state);if(revisionAt(state,targetKey)!==before.targetRevision)throw failure('REFLECTION_REVISION_CONFLICT')}
+        if(action==='upsert'&&!receipt&&(!prior||targetKey!==key))await this.ensureSkillNameAvailable(state,targetKey)
         let committed=!!receipt
         try{
           if(!receipt){
@@ -341,6 +363,9 @@ export default class Reflection extends Service {
               const origin=prior?.origin==='router'&&args.provenance?.routerMaintenance?prior.source:source
               const value=patch?{...prior,applicability:edit.description??prior.applicability,...generated?{body:generated.body,generation:generated.generation}:edit.body!==undefined?{body:edit.body}:{},...prior.origin==='router'?{source:origin}:{},provenance:args.provenance,revision,updatedAt:now}:{...content,applicability:generated.description,body:generated.body,generation:generated.generation,signature:hash(JSON.stringify(content.steps)),supports:[],taskIds:[],memoryKeys:[],active:true,origin:'router',source:origin,...prior?.origins?{origins:prior.origins}:{},provenance:args.provenance,revision,updatedAt:now}
               value.createdAt=prior?.createdAt??prior?.updatedAt??now
+              value.temperatureKey=prior?.temperatureKey??(prior?key:randomUUID())
+              if(targetKey===key&&prior?.publicName)value.publicName=prior.publicName
+              if(targetKey!==key)delete value.publicName
               if(prior)value.previous=contentSnapshot(this.renderSkill(scope,key,prior,generation).replace(/^NIGHT_LEARNED_SCOPE=[^\n]*\n?/gm,''),prior.revision,prior.updatedAt)
               if(targetKey!==key)delete state.skills[key]
               state.skills[targetKey]=value
@@ -462,7 +487,7 @@ export default class Reflection extends Service {
       if(verifyState&&!isDeepStrictEqual((await this.state(scope)).skills,state.skills))throw failure('PI_OFFICIAL_SKILL_AUTHORIZATION_CHANGED')
       signal?.throwIfAborted()
       for(const [key,value]of Object.entries(state.skills))if(value.active&&learnedSkillSupported(value,entries)){
-        const candidate={name:key,description:value.applicability,provider:'learned',source:value.origin??'task-reflection',rank:700,locator:{scope,key},invocation:{modelInvocable:true,userInvocable:true}}
+        const candidate={name:value.publicName??key,description:value.applicability,provider:'learned',source:value.origin??'task-reflection',rank:700,locator:{scope,key},invocation:{modelInvocable:true,userInvocable:true}}
         result.push({candidate,value})
       }
     }
@@ -476,7 +501,7 @@ export default class Reflection extends Service {
     const current=new Map((await this.authorizedSkills(options.scope,{signal:options.signal,verifyState:true})).map(row=>[row.candidate.name,row]))
     for(const candidate of selected){
       const row=current.get(candidate.name),{scope,key}=candidate.locator
-      const skill=row?.candidate.locator.scope.id===scope.id?{...row.candidate,content:this.renderSkill(scope,key,row.value),temperatureCreatedAt:learnedCreation(row.value)}:undefined
+      const skill=row?.candidate.locator.scope.id===scope.id?{...row.candidate,content:this.renderSkill(scope,key,row.value),temperatureCreatedAt:learnedCreation(row.value),temperatureKey:row.value.temperatureKey??key}:undefined
       resources.set(candidate.name,skill)
     }
     return resources

@@ -60,7 +60,7 @@ export async function queryEvolutionUsage({application, sessionPersistence, allo
       const scope = typeof value.content === 'string' && /^NIGHT_LEARNED_SCOPE=([^;\n]+);/m.exec(value.content)?.[1]
       if (!scope || !allowed.has(scope)) return
       const markerKey=/^NIGHT_LEARNED_SCOPE=[^;\n]+;revision=\d+;key=([^;\n]+)/m.exec(value.content)?.[1]
-      candidates = candidates.filter(r => (!r.scopeToken || r.scopeToken === scope) && (!markerKey || !r.historicalName || markerKey===r.name))
+      candidates = candidates.filter(r => (!r.scopeToken || r.scopeToken === scope) && (!markerKey || !r.historicalName || markerKey===(r.learnedKey??r.name)))
     } else {
       const base = pathKey(value.resourceBase?.kind === 'directory' && value.resourceBase.path)
       if (!base) return

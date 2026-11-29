@@ -148,6 +148,7 @@ export class MemoryMaintenance {
      this.owner.abort.signal.throwIfAborted()
      for(const action of actions.filter(value=>value.kind==='skill'))for(const output of action.outputs){
       skillOutput.parse(output)
+      if(!evolution.skills[output.key])await this.owner.ensureSkillNameAvailable(evolution,output.key)
       const generated=await this.owner.generateSkill({key:output.key,candidate:output,evidence:action.evidence.map(id=>{const item=byId.get(id);return item?.entry?{id,text:item.entry.text}:item?.skill?{id,guidance:learnedSkillGuidance(item.skill)}:{id}}),source:{maintenanceRunId:runId}},{model:this.model,signal:this.owner.abort.signal})
       prepared.set(output,generated)
      }
@@ -288,7 +289,7 @@ export class MemoryMaintenance {
     const guidance=checkedTextWithLimit(output.guidance,12000),reason=checkedText(output.reason),applicability=checkedText(output.applicability)
     if(applicability==='Not established')throw failure('MEMORY_MAINTENANCE_SKILL_UNSUPPORTED')
     const prior=source.find(item=>item.key===output.key)?.skill,taskIds=[...new Set(source.flatMap(item=>item.skill.taskIds??[]))]
-    const value={signature:hash(guidance),supports:evidence.map(item=>({taskId:taskIds[0],memoryKey:item.key})),taskIds,memoryKeys:[...new Set(evidence.map(item=>item.key))],active:source.every(item=>item.skill.active),guidance,reason,applicability,revision:Math.max(prior?.revision??0,evolution.skillRevisions?.[output.key]??0)+1,createdAt:(prior??source[0].skill).createdAt??(prior??source[0].skill).updatedAt,updatedAt:new Date().toISOString(),maintenance:{runId:report.runId,sources:action.sources,evidence:action.evidence}}
+    const value={signature:hash(guidance),...prior?.publicName?{publicName:prior.publicName}:{},...prior?{temperatureKey:prior.temperatureKey??output.key}:{temperatureKey:randomUUID()},supports:evidence.map(item=>({taskId:taskIds[0],memoryKey:item.key})),taskIds,memoryKeys:[...new Set(evidence.map(item=>item.key))],active:source.every(item=>item.skill.active),guidance,reason,applicability,revision:Math.max(prior?.revision??0,evolution.skillRevisions?.[output.key]??0)+1,createdAt:(prior??source[0].skill).createdAt??(prior??source[0].skill).updatedAt,updatedAt:new Date().toISOString(),maintenance:{runId:report.runId,sources:action.sources,evidence:action.evidence}}
     const generated=prepared.get(output);if(!generated)throw failure('REFLECTION_SKILL_INVALID')
     Object.assign(value,{body:generated.body,generation:generated.generation,applicability:generated.description})
     if(router.length){

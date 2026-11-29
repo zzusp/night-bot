@@ -7,7 +7,7 @@ import {installedSkills,skillIdentity} from './skill-inventory.js'
 
 export const HOT_PERIOD_MS=15*24*60*60*1000
 export const memoryTemperatureId=id=>'memory:'+hash(id)
-export const learnedTemperatureId=key=>'learned:'+hash(key)
+export const learnedTemperatureId=(key,value)=>'learned:'+hash(value?.temperatureKey??key)
 export const installedTemperatureId=id=>'installed:'+id
 const scope=memoryScope({actorId:'host'})
 const snapshots=new WeakMap()
@@ -40,8 +40,8 @@ async function changeSnapshot(store,change){
   return next
  })
 }
-export async function skillTemperature(snapshot,skill,filePath,paths,learnedCreatedAt){
- if(skill.provider==='learned')return resourceTemperature(snapshot,learnedTemperatureId(skill.name),[learnedCreatedAt])
+export async function skillTemperature(snapshot,skill,filePath,paths,learnedCreatedAt,temperatureKey){
+ if(skill.provider==='learned')return resourceTemperature(snapshot,learnedTemperatureId(skill.name,{temperatureKey}),[learnedCreatedAt])
  const info=await lstat(filePath).catch(()=>null)
  return resourceTemperature(snapshot,installedTemperatureId(skillIdentity({name:skill.name,provider:'filesystem',path:filePath,installRoot:paths?.installRoot})),[info?.birthtimeMs])
 }

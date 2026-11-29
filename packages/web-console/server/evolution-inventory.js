@@ -112,10 +112,10 @@ export async function readEvolutionInventory({memory, reflection, binding, now =
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || key.length > 60) fail('EVOLUTION_UNAVAILABLE', 503)
       const supported = learnedSkillSupported(value, snapshot.entries.filter(entry => entry.topic === 'experience'))
       if (value.active && supported) activeCount++; else if (!value.active) skillCandidates++
-      const name = key, id = hash(JSON.stringify([scope.kind, scope.id, 'skill', key]))
+      const name = value.publicName??key, id = hash(JSON.stringify([scope.kind, scope.id, 'skill', key]))
       const version = reflection?.renderSkill ? contentVersion(reflection.renderSkill(scope, key, value, snapshot.revision), 'learned') : null
-      items.push({modelUseCount: null, userUseCount: null, fileReadCount: null, lastUsedAt: null, id, kind: 'skill', origin: 'learned', name, temperature:resourceTemperature(temperature,learnedTemperatureId(key),[value.createdAt??value.updatedAt],now), scope: scope.kind, status: value.active ? supported ? 'applied' : 'unsupported' : 'candidate', revision: value.revision, updatedAt: stamp(value.updatedAt), taskIds: value.taskIds ?? []})
-      skillResources.push({itemId: id, name, provider: 'learned', scopeToken, contentVersion: version, historicalName: 'learned-' + key})
+      items.push({modelUseCount: null, userUseCount: null, fileReadCount: null, lastUsedAt: null, id, kind: 'skill', origin: 'learned', name, temperature:resourceTemperature(temperature,learnedTemperatureId(key,value),[value.createdAt??value.updatedAt],now), scope: scope.kind, status: value.active ? supported ? 'applied' : 'unsupported' : 'candidate', revision: value.revision, updatedAt: stamp(value.updatedAt), taskIds: value.taskIds ?? []})
+      skillResources.push({itemId: id, name, provider: 'learned', scopeToken, contentVersion: version, historicalName: 'learned-' + key, learnedKey:key})
     }
   }
   const inventory = memory.host?.runtimePaths ? await installedSkills(memory.host.runtimePaths, memory.config?.skillDirs ?? [], {onContent: (item, loaded) => {

@@ -261,7 +261,7 @@ export default class NativeMemory extends Service {
         const {skills}=await this.host.get('reflection').state(scope)
         const item=skills[target.key]
         if(item?.revision!==target.revision||!item)throw failure('RESOURCE_TEMPERATURE_TARGET_CHANGED')
-        return learnedTemperatureId(target.key)
+        return learnedTemperatureId(target.key,item)
       }
       const data=await inspectRouterSkills(this.host.runtimePaths,this.config?.skillDirs??[])
       const item=data.items.find(row=>row.id===target.id)

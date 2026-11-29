@@ -149,7 +149,7 @@ export function createOfficialHostResourceResolver(ctx,{paths=service(ctx,'runti
      if(memory?.store){
       const temperature=await readTemperature(memory.store)
       const summaries=new Map(snapshot.skills.map(skill=>[skill.name,skill]))
-      const statuses=await Promise.all(resources.map(resource=>skillTemperature(temperature,summaries.get(resource.name),resource.filePath,paths,learned.get(resource.name)?.temperatureCreatedAt)))
+      const statuses=await Promise.all(resources.map(resource=>skillTemperature(temperature,summaries.get(resource.name),resource.filePath,paths,learned.get(resource.name)?.temperatureCreatedAt,learned.get(resource.name)?.temperatureKey)))
       for(let i=0;i<resources.length;i++)if(statuses[i]==='cold')resources[i].disableModelInvocation=true
      }
      assertCurrent();return resources

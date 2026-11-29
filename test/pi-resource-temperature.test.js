@@ -28,9 +28,9 @@ test('self-check uses task evidence, not ordinary updates or successful usage, t
    analysis++
    if(input.taskId==='stable')return {text:JSON.stringify({lessons:[],reactivations:[]})}
    if(input.taskId==='new')return {text:JSON.stringify({reactivations:[],lessons:[{
-    key:'header-order',summary:'导入前核对列顺序',why:'第一轮表头顺序错误',howToApply:'仅用于固定表头的导入',evidenceIds:[input.eventId],problemFactId:input.eventId,problemQuote:'第一轮表头顺序错误'
+    key:'header-order',summary:'导入前核对列顺序',why:'第一轮表头顺序错误',howToApply:'仅用于固定表头的导入',evidenceIds:[input.eventId],problemFactId:'native:problem',problemQuote:'第一轮表头顺序错误'
    }]})}
-   const problemQuote=input.taskId==='invented'?'Not in the record':'第一轮漏查原始版本'
+   const problemQuote=input.taskId==='invented'?'Not in the record':input.taskId==='stable-false-positive'?'顺利完成':'第一轮漏查原始版本'
    return {text:JSON.stringify({lessons:[],reactivations:[
     {kind:'memory',id:target.id,revision:target.revision,factId:input.taskId==='actual'?'native:problem':input.eventId,problemQuote,reason:'原记忆已要求先核对原始版本'},
     {kind:'skill',id:'check-version',revision:1,factId:input.taskId==='actual'?'native:problem':input.eventId,problemQuote,reason:'原 Skill 的首步直接核对原始版本'}
@@ -98,12 +98,14 @@ test('self-check uses task evidence, not ordinary updates or successful usage, t
   const task={taskId:id,sessionId:'work-'+id,ownerActorId:'owner',status:'completed'}
   const event={id:'task-completion-'+id,taskId:id,result:{summary}}
   return ctx.reflection.review({selfCheck:true,
-   readProgress:async()=>({coverage:'committed-current-run',activities:id==='actual'?[{entryId:'problem',kind:'toolResult',verification:'recorded-tool-result',isError:true,toolName:'read',textPreview:'第一轮漏查原始版本'}]:[]}),
+   readProgress:async()=>({coverage:'committed-current-run',activities:['actual','new'].includes(id)?[{entryId:'problem',kind:'toolResult',verification:'recorded-tool-result',isError:true,toolName:'read',textPreview:id==='new'?'第一轮表头顺序错误':'第一轮漏查原始版本'}]:[]}),
    ownerActorId:'owner',model:h.config.model,store:{query:async({kind})=>kind==='task.get'?task:[]}},event)
  }
  await review('stable','任务顺利完成，没有走弯路')
  assert.equal(resourceTemperature(await readTemperature(store),memoryTemperatureId(target.id),[target.createdAt]),'cold')
  assert.equal((await ctx.reflection.state(scope)).reviews[hash('task-completion-stable')].status,'skipped')
+ await review('stable-false-positive','任务顺利完成，没有绕路或返工')
+ assert.equal((await ctx.reflection.state(scope)).reviews[hash('task-completion-stable-false-positive')].code,'REFLECTION_REACTIVATION_EVIDENCE_INVALID')
  await review('invented','未提供对应问题')
  assert.equal((await ctx.reflection.state(scope)).reviews[hash('task-completion-invented')].code,'REFLECTION_REACTIVATION_EVIDENCE_INVALID')
  assert.equal(resourceTemperature(await readTemperature(store),learnedTemperatureId('check-version'),[initial.skills['check-version'].createdAt]),'cold')
@@ -115,7 +117,7 @@ test('self-check uses task evidence, not ordinary updates or successful usage, t
  assert.equal((await ctx.reflection.state(scope)).skills['check-version'].revision,1)
  t.mock.timers.setTime(next+1000)
  await review('actual','已经完成')
- assert.equal(analysis,3)
+ assert.equal(analysis,4)
  assert.deepEqual((await readTemperature(store)).reactivated,recovered.reactivated)
  await review('new','第一轮表头顺序错误，校验后正常导入')
  const additions=(await store.read(scope,{topic:'experience',key:'header-order'})).entries

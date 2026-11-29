@@ -37,7 +37,7 @@ export function reflectionInput(task,event,executions=[],operations=[],progress)
   for(const row of corrections.slice(-6)){
    if(typeof row.id!=='string'||typeof row.text!=='string'||containsSecret(row.text))continue
    const summary=field(row.text,'task-supplement.'+row.id)
-   if(summary)facts.push({id:'supplement:'+row.id,kind:'recorded-task-supplement',contextRevision:row.contextRevision,summary,verification:'recorded-user-input-not-independent-verification'})
+   if(summary)facts.push({id:'supplement:'+row.id,kind:'recorded-task-supplement',contextRevision:row.contextRevision,summary,repeatedInputs:new Set(corrections.map(item=>item.contextRevision)).size>=2,verification:'recorded-user-input-not-independent-verification'})
   }
  }
  if(progress){
