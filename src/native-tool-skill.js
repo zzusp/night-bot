@@ -670,14 +670,16 @@ function apply(ctx, config = {}) {
 	assertPositiveInteger("catalogDescriptionMaxLength", catalogDescriptionMaxLength, 3);
 	const skillTool = defineTool({
 		name: "skill",
-		description: "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
+		description: "Find or load a skill. Pass query to search names and descriptions in the current session catalog, including cold skills omitted from the prompt. Pass name to load one exact match before using it. Use exactly one argument.",
 		parameters: { name: {
 			type: "string",
-			required: true,
-			description: "The exact skill name from the available skills list."
+			description: "Exact skill name to load."
+		}, query: {
+			type: "string",
+			description: "Keywords to search authorized skill names and descriptions. Empty text lists the first 20."
 		} },
 		output: {
-			schema: {
+			schema: {oneOf:[{
 				type: "object",
 				additionalProperties: false,
 				properties: {
@@ -741,20 +743,48 @@ function apply(ctx, config = {}) {
 						required: true
 					}
 				}
-			},
+			},{
+				type: "object",
+				additionalProperties: false,
+				properties: {
+					matches: {type: "array", required: true, items: {
+						type: "object", additionalProperties: false, properties: {
+							name: {type: "string", required: true},
+							description: {type: "string", required: true}
+						}
+					}},
+					hasMore: {type: "boolean", required: true}
+				}
+			}]},
 			render: (_args, value) => [{
 				type: "text",
-				text: renderSkillContent(value)
+				text: Array.isArray(value.matches) ? JSON.stringify(value) : renderSkillContent(value)
 			}]
 		},
 		async execute(args, exec) {
-			if (!isSkillName(args.name)) throw new Error(`invalid skill name "${args.name}"`);
+			if ((args.name === undefined) === (args.query === undefined)) throw new Error("Provide exactly one of name or query");
+			if (args.name !== undefined && !isSkillName(args.name)) throw new Error(`invalid skill name "${args.name}"`);
+			if (args.query?.length > 256) throw new Error("Skill query must be at most 256 characters");
 			const lookup = {
 				cwd: exec.agent === void 0 ? void 0 : await ctx.workingDirectory.ensure(exec.agent, exec.signal),
 				signal: exec.signal,
 				scope: exec.agent
 			};
-			const summary = (await ctx.skills.list(lookup)).find((skill) => skill.name === args.name);
+			const catalog = await ctx.skills.list(lookup);
+			if (args.query !== undefined) {
+				const words = args.query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
+				const matches = [];
+				for (const skill of catalog) {
+					if (!isModelInvocable(skill)) continue;
+					const description = (skill.description ?? "").slice(0, catalogDescriptionMaxLength);
+					const haystack = (skill.name + " " + description).toLowerCase();
+					if (!words.every(word => haystack.includes(word))) continue;
+					if (matches.length === 20) return {matches, hasMore: true};
+					matches.push({name: skill.name, description});
+				}
+				return {matches, hasMore: false};
+			}
+			const summary = catalog.find((skill) => skill.name === args.name);
 			if (!summary) throw new Error(`skill "${args.name}" is unknown or no longer available`);
 			if (!isModelInvocable(summary)) throw new Error(`skill "${args.name}" is not available for model invocation`);
 			const skill = await ctx.skills.get(args.name, lookup);
@@ -775,9 +805,9 @@ function apply(ctx, config = {}) {
 		presentCall(args) {
 			return {
 				card: "generic",
-				title: `Load skill ${args.name}`,
+				title: args.query === undefined ? `Load skill ${args.name}` : "Find skills",
 				kind: "read",
-				rawInput: args.name
+				rawInput: args.name ?? args.query
 			};
 		}
 	});

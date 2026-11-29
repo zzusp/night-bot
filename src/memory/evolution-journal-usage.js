@@ -127,7 +127,7 @@ export async function queryEvolutionUsage({application, sessionPersistence, allo
           count(row, field); if (at && (!row.lastAccess || at >= row.lastAccess.at)) row.lastAccess = {counter: field, at, provenance: null}
         }
         observed(at)
-      } else if (call.name === 'skill' && value?.name === call.arguments?.name) {
+      } else if (call.name === 'skill' && typeof call.arguments?.name === 'string' && value?.name === call.arguments.name) {
         useSkill(skillMatch(value), 'model', entry, eventId, value?.content)
       } else if (['read', 'read_window'].includes(call.name)) {
         // Native file registration returns this explicit success DTO. Do not

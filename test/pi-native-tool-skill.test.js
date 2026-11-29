@@ -4,7 +4,7 @@ import * as native from '../src/native-tool-skill.js'
 const summary={name:'fixture',description:'stable description',provider:'fixture',invocation:{modelInvocable:true,userInvocable:true},content:'TRUSTED_BODY'}
 function fixture(){const tools=new Map(),calls=[],agent={id:'skill-unit'};const ctx={get(name){return this[name]},tools:{register:t=>tools.set(t.name,t)},skills:{list:async()=>[summary],get:async(name,lookup)=>{calls.push({name,lookup});return name===summary.name?summary:undefined}},workingDirectory:{ensure:async()=>'/fixture'},on(){assert.fail('no legacy pre-step publisher may register')}};native.apply(ctx);return{tools,calls,agent,ctx}}
 test('native skill tool requires an exact catalog name and returns provider-owned content with escaped framing',async()=>{
- const h=fixture(),tool=h.tools.get('skill');assert.equal(tool.parameters.type,'object');assert.deepEqual(tool.parameters.required,['name']);assert.equal(tool.parameters.properties.name.type,'string');assert.deepEqual(tool.output.schema.required,['name','provider','content']);assert.equal(tool.output.schema.additionalProperties,false);assert.deepEqual(tool.output.schema.properties.resourceBase.oneOf.map(branch=>({kind:branch.properties.kind.const,required:branch.required,additionalProperties:branch.additionalProperties})),[{kind:'directory',required:['kind','path'],additionalProperties:false},{kind:'url',required:['kind','url'],additionalProperties:false},{kind:'opaque',required:['kind','description'],additionalProperties:false}])
+ const h=fixture(),tool=h.tools.get('skill');assert.equal(tool.parameters.type,'object');assert.equal(tool.parameters.properties.query.type,'string');const schema=tool.output.schema.oneOf[0];assert.equal(tool.parameters.properties.name.type,'string');assert.deepEqual(schema.required,['name','provider','content']);assert.equal(schema.additionalProperties,false);assert.deepEqual(schema.properties.resourceBase.oneOf.map(branch=>({kind:branch.properties.kind.const,required:branch.required,additionalProperties:branch.additionalProperties})),[{kind:'directory',required:['kind','path'],additionalProperties:false},{kind:'url',required:['kind','url'],additionalProperties:false},{kind:'opaque',required:['kind','description'],additionalProperties:false}])
  h.ctx.memory=new Proxy({}, {get(){assert.fail('skill loading must not maintain usage counters')}})
  const value=await tool.execute({name:'fixture'},{agent:h.agent,signal:new AbortController().signal});assert.deepEqual(value,{name:'fixture',provider:'fixture',content:'TRUSTED_BODY'});assert.equal(h.calls.length,1);assert.equal(h.calls[0].lookup.scope,h.agent)
  const rendered=tool.output.render({},value);assert.equal(rendered.length,1);assert.equal(rendered[0].type,'text');assert.match(rendered[0].text,/^<skill_content name="fixture">/);assert.match(rendered[0].text,/Resources for this skill are managed by provider "fixture"/);assert.match(rendered[0].text,/<skill_instructions>\nTRUSTED_BODY\n<\/skill_instructions>/)
@@ -53,4 +53,20 @@ test('failed parallel skill mapping drains outstanding reads and never schedules
  for(const read of pending.slice(1))read.resolve()
  await checked
  assert.equal(settled,true);assert.equal(started,4)
+})
+
+test('skill query is scoped, bounded and does not load bodies or count usage',async()=>{
+ const h=fixture(),tool=h.tools.get('skill'),seen=[]
+ h.ctx.skills.list=async lookup=>{seen.push(lookup);return [
+  {...summary,name:'user-only',invocation:{modelInvocable:false,userInvocable:true}},
+  ...Array.from({length:22},(_,i)=>({...summary,name:'fixture-'+i,description:'Quality checklist '+i,path:'/private/path'}))
+ ]}
+ h.ctx.memory=new Proxy({}, {get(){assert.fail('search must not count as a use')}})
+ const found=await tool.execute({query:'FIXTURE checklist'},{agent:h.agent})
+ assert.equal(seen[0].scope,h.agent);assert.equal(found.matches.length,20);assert.equal(found.hasMore,true)
+ assert.deepEqual(found.matches[0],{name:'fixture-0',description:'Quality checklist 0'})
+ assert.doesNotMatch(tool.output.render({},found)[0].text,/private|TRUSTED_BODY|user-only/)
+ assert.deepEqual(await tool.execute({query:'not-present'},{agent:h.agent}),{matches:[],hasMore:false})
+ assert.deepEqual(h.calls,[])
+ await assert.rejects(tool.execute({name:'fixture',query:'fixture'},{agent:h.agent}),/exactly one/)
 })
