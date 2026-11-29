@@ -23,3 +23,6 @@ docs/tmp/
 /website/.vitepress/cache/
 /website/.vitepress/dist/
 /website/test-results/
+
+# Ignore untracked local copies. Source checks still use the tracked baseline.
+/docs/source-manifest.json

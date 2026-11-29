@@ -36,7 +36,7 @@ test('authenticated channel Router edits a learned Skill through the existing to
  assert.equal(outcomes.get('seed')?.generation.creator.name,'skill-creator')
  assert.equal(outcomes.get('edit')?.generation,undefined,'an exact edit does not ask a second model to draft it')
  const edited=outcomes.get('read')?.entries[0]
- assert.equal(edited?.name,'learned-'+newKey)
+ assert.equal(edited?.name,newKey)
  assert.equal(edited?.applicability,description)
  assert.equal(edited?.body,instructions)
  const scope={kind:'bot',id:hash('bot:shared')}
