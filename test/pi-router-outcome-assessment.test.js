@@ -272,10 +272,13 @@ test('unchanged oversized evidence is recorded and not sent to a provider or ret
  assert.ok(queued.has(event.id))
 })
 
-test('Router automatically resumes an admitted outcome past the first inbox page after restart',{timeout:nativeTestTimeout(45000)},async t=>{
+test('Router resumes the admitted outcome past page one before another channel after restart',{timeout:nativeTestTimeout(45000)},async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const message=channelMessage('restart-work',{text:'核查后回复。'})
+ const second=channelMessage('other-first',{conversationId:'second-room',text:'Other conversation'})
+ let otherScope,otherHandled=false
+ const order=[]
  let source,ending=false,resumed=false,submitted=false,seeded=false,eventId
  const h=await residentRouterHost(t,async body=>{
   const prompt=requestText(body).join('\n'),tools=requestTools(body),last=latestTool(body)
@@ -292,18 +295,29 @@ test('Router automatically resumes an admitted outcome past the first inbox page
     await release.promise
     return {text:'旧连接已关闭'}
    }
-   resumed ||= /继续处理未完成的事项/.test(prompt)
+   if(!resumed&&/继续处理未完成的事项/.test(prompt)){resumed=true;order.push('resumed')}
    if(last==='resident_router_reply'){submitted=true;return settle(events)}
    return call('resident_router_reply',{operationId:outcome.taskEventId,sourceId:source.sourceId,messageVersion:source.messageVersion,
     outcomeEventId:outcome.taskEventId,text:'临时稿'})
+  }
+  const other=events.find(row=>row.source?.messageId==='other-first')
+  if(other){
+   if(!otherHandled){otherHandled=true;order.push('other')}
+   return settle(events,{noTaskDispositions:[{eventId:other.id,sourceQuote:other.source.text,outcome:'context-only',reason:'Other user message'}]})
   }
   source=events.find(row=>row.source)??source
   if(last==='resident_task_plan')return settle(events)
   return call('resident_task_plan',{operationId:'restart-plan',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[
    {taskId:'restart-check',title:'核查',objective:'核查',requirements:[],handoff:'核查。'}],dependencies:[]})
  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:store=>({...store,
-  query:args=>args.kind==='router.assessment-input'&&args.eventId.startsWith('restart-parked-')?
-   Promise.resolve({key:'parked'}):store.query(args),
+  query:async args=>{
+   if(args.kind==='router.pending-conversations'){
+    const rows=await store.query(args)
+    return rows.sort((a,b)=>Number(b===otherScope)-Number(a===otherScope))
+   }
+   if(args.kind==='router.assessment-input'&&args.eventId.startsWith('restart-parked-'))return {key:'parked'}
+   return store.query(args)
+  },
   async command(request){
    if(request.kind==='task.complete'&&!seeded){
     seeded=true
@@ -324,6 +338,8 @@ test('Router automatically resumes an admitted outcome past the first inbox page
  })})
  await h.receive(message)
  await entered.promise
+ await h.receive(second)
+ otherScope=h.host.ctx.channels.identity(second).sessionId
  const agent=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)
  const closing=h.close()
  try{await eventually(()=>agent.lifecycle.signal.aborted,'shutdown interrupts the exact admitted Router turn')}
@@ -333,6 +349,7 @@ test('Router automatically resumes an admitted outcome past the first inbox page
  await h.service.whenIdle()
  const conversationId=h.host.ctx.channels.identity(message).sessionId
  assert.equal(resumed,true)
+ assert.deepEqual(order,['resumed','other'])
  const [settled]=await h.query('router.batch-events',{conversationId,eventIds:[eventId]})
  assert.equal(settled.state,'consumed')
  assert.deepEqual(h.sent.map(row=>row.text),['核查完成。'])

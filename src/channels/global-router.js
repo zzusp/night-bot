@@ -157,14 +157,17 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       expectedGeneration:row?.generation??null,eventIds:[...new Set(handled)]})).result.conversation
   }
 
-  async function resumeInterrupted(owner,row){
+  async function resumeInterrupted(owner){
     const branch=owner.session.sessionManager.getBranch()
     const input=branch.findLast(entry=>entry.customType==='night.business-input')
     const packet=owner.agent.admission.lookupPacket(input?.details?.packetId)
     const tail=branch.findLast(entry=>entry.type==='message'||entry.customType==='night.business-input')
-    if(!packet||packet.source.conversationId!==row.id||packet.source.kind!=='conversation-router'
-      ||packet.source.generation!==row.generation||owner.agent.admission.status(packet.id)!=='admitted'
+    if(!packet||packet.source.kind!=='conversation-router'||owner.agent.admission.status(packet.id)!=='admitted'
       ||!tail||tail.id!==input.id&&tail.message?.stopReason!=='aborted')return false
+    const conversationId=packet.source.conversationId
+    try{ctx.get('channels').assertGroupTarget(conversationId)}catch{return false}
+    const row=await query('router.get',{conversationId})
+    if(!row||row.phase!=='active'||row.sharedSessionId!==GLOBAL_ROUTER_SESSION||packet.source.generation!==row.generation)return false
     // Recovery follows the exact durable packet, not the first inbox page.
     const available=await query('router.inbox',{conversationId:row.id,eventIds:packet.source.eventIds,deliverable:true})
     const byId=new Map(available.map(event=>[event.id,event]))
@@ -245,7 +248,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
   async function drain(conversationId){
     check();ctx.get('channels').assertGroupTarget(conversationId)
-    const owner=await open(),row=await adopt(conversationId)
+    const owner=await open()
     const pending=pendingBusinessInputs(owner.agent)[0]
     if(pending&&pending.source.conversationId!==conversationId){
       // A crash may leave just the durable enqueue. It has not entered Pi.
@@ -256,7 +259,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       else if(!requests.has(pending.source.conversationId))schedule(pending.source.conversationId).catch(()=>failedPending.add(pending.id))
       return true
     }
-    if(!pending&&await resumeInterrupted(owner,row))return true
+    // Process the latest safe checkpoint before admitting any channel's next
+    // input. Startup work (including self-check) can arrive in any order.
+    if(!pending&&await resumeInterrupted(owner))return true
+    const row=await adopt(conversationId)
     let page, inbox
     if(outcomeAssessment&&pending?.source.kind==='conversation-router'){
       const deliverable=await query('router.inbox',{conversationId,eventIds:pending.source.eventIds,deliverable:true})

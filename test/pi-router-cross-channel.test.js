@@ -111,8 +111,8 @@ test('missing, ambiguous and quote-only destinations never send or fall back to 
   assert.equal(h.sent.length,0)
 })
 
-test('Work returns its result to Router; only Router sends it to the named group', {timeout:nativeTestTimeout(40000)},async t=>{
-  let workRuns=0,completed,notificationId,verifiedReceiptGate=false
+for(const transportState of ['ready','busy','disconnected'])test('Work result uses the authorized group outbox when transport is '+transportState, {timeout:nativeTestTimeout(40000)},async t=>{
+  let workRuns=0,completed,notificationId,verifiedReceiptGate=false,available=transportState==='ready'
   const h=await residentRouterHost(t,body=>{
     const tools=requestTools(body),last=lastCall(body)
     const prompt=requestText(body).join('\n')
@@ -145,14 +145,25 @@ test('Work returns its result to Router; only Router sends it to the named group
       tasks:[{taskId:'check-export',title:'Check export',objective:'Check export',requirements:[],handoff:'Check export in the fixture.'}],dependencies:[]
     })
     return settle(event)
-  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
+  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,canSend:notification=>notification.kind!=='cross-channel-reply'||available,channelIds:['resident-fixture','other-connector']})
   await h.host.ctx.channels.registerConversation(resultMessage())
+  if(transportState==='disconnected')h.host.ctx.channels.transports.delete('other-connector')
   const message=channelMessage('work',{text:'验证导出功能，结果请发到「示例＆验证进度…」。'})
   await h.receive(message)
   await eventually(()=>notificationId,'Router freezes Work result for the target')
   await h.service.whenIdle()
   assert.equal(workRuns,1)
   assert.equal(verifiedReceiptGate,true)
+  if(transportState!=='ready'){
+    assert.equal(h.sent.length,0)
+    const [pending]=await h.query('notification.list')
+    assert.equal(pending.id,notificationId);assert.equal(pending.state,'prepared')
+    assert.equal(pending.sendAttemptCount??0,0)
+    available=true
+    if(transportState==='disconnected')await h.restart()
+    else await h.service.recover()
+    await h.service.whenIdle()
+  }
   assert.equal((await h.query('notification.get',{notificationId})).state,'delivered')
   const origin=h.host.ctx.channels.identity(message).sessionId
   assert.ok(!(await h.query('router.inbox',{conversationId:origin})).some(event=>event.id===completed.id))

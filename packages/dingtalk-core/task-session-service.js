@@ -1383,7 +1383,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     })
   }
   async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,sourceText,assessmentRef}){
-    const channels=ctx.get('channels'),target=channels.routerDeliveryTarget(scopeId)
+    const channels=ctx.get('channels'),allowDisconnected=kind==='cross-channel-reply'&&!!assessmentRef
+    const target=channels.routerDeliveryTarget(scopeId,{allowDisconnected})
     if(!target){
       if(kind==='schedule-reply')fail('ROUTER_SCHEDULE_DESTINATION_UNAVAILABLE')
       return {status:'destination-unavailable'}
@@ -1396,11 +1397,13 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const payload={...destination,...metadata,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
       ...(transport?.capabilities?.standaloneMarkdown?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',recipientActorIds:[]}
     assertConversationReply(payload.text,[scopeId,outboundId]);assertNoConversationReplySecrets(text);signal.throwIfAborted()
-    if(kind==='cross-channel-reply'&&!channels.canDeliver({id:outboundId,kind,payload,state:'prepared'}))return {status:'destination-unavailable'}
+    // For assessed results, the normal outbox owns the transport retry. It
+    // keeps the exact authorized target and text; an unknown send is read back.
+    if(kind==='cross-channel-reply'&&!allowDisconnected&&!channels.canDeliver({id:outboundId,kind,payload,state:'prepared'}))return {status:'destination-unavailable'}
     if(!residentStore.getGroup(scopeId))await residentStore.subscribe({groupId:scopeId,name:origin.conversationName??(origin.conversationType==='chat-room'?'未命名群聊':'未命名单聊')})
     signal.throwIfAborted()
     if(kind==='cross-channel-reply'){
-      const current=channels.resolveRouterGroupDestination(metadata.destinationName,sourceText)
+      const current=channels.resolveRouterGroupDestination(metadata.destinationName,sourceText,{allowDisconnected})
       if(current.scopeId!==scopeId)return {status:current.status??'destination-unavailable'}
     }
     const {result}=await command('notification.prepare',{notificationId:outboundId,routerGeneration:generation,...assessmentRef?{assessmentRef}:{},
@@ -1411,7 +1414,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
     const destinationSource=bound?.destinationSource??bound?.source
     if(!hasNamedDeliveryDestination(destinationSource,destination))return {status:'destination-not-in-request'}
-    const resolved=ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text)
+    const resolved=ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text,{allowDisconnected:!!assessmentRef})
     if(!resolved.scopeId)return resolved
     if(resolved.scopeId===conversationId)return {status:'use-origin-reply'}
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
