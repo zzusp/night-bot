@@ -12,6 +12,7 @@ const call=(tool,args)=>({tool,args})
 const latestTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
 const settle=(events,extra={})=>call('resident_router_settle',{eventIds:events.map(e=>e.id),operationId:'settle:'+events.map(e=>e.id).join(','),...extra})
 const answer='已经核实两种导入格式。'
+const finalAnswer='两种导入格式都核实了。'
 const principle='先核实两种格式，再结案。'
 
 test('Router stays responsive through both stages, discards a stale decision and sends only the checked reply', {timeout:nativeTestTimeout(45000)},async t=>{
@@ -24,7 +25,7 @@ test('Router stays responsive through both stages, discards a stale decision and
   if(system.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
    assert.deepEqual(tools,[]);assert.match(system,new RegExp(principle));assert.match(system,/核查两种导入格式/)
    reviewCalls++;reviewing.resolve();await releaseReview.promise
-   return {text:JSON.stringify({met:['两种格式均有核对记录'],gaps:[]})}
+   return {text:JSON.stringify({met:['两种格式均有核对记录'],gaps:[{item:'额外截图不在验收范围',nextStep:'如另有要求再截图'}]})}
   }
   if(system.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
    assert.deepEqual(tools,[]);assert.match(system,/两种格式均有核对记录/);assert.match(system,/删除重复未确认/)
@@ -45,7 +46,7 @@ test('Router stays responsive through both stages, discards a stale decision and
    assert.equal(assessment?.decision.text,answer)
    if(last==='resident_router_reply'){applied=true;return settle(events)}
    return call('resident_router_reply',{sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,
-    operationId:'send-checked-result',text:'不要发送这段 Router 临时重写的内容。'})
+    operationId:'send-checked-result',text:finalAnswer})
   }
   if(fresh?.source.messageId==='work'){
    source=fresh
@@ -75,7 +76,7 @@ test('Router stays responsive through both stages, discards a stale decision and
  await eventually(()=>applied,'Router submitted background decision')
  await h.service.whenIdle()
  assert.equal(reviewCalls,2);assert.equal(decisionCalls,2)
- assert.deepEqual(h.sent.map(x=>x.text),[answer])
+ assert.deepEqual(h.sent.map(x=>x.text),[finalAnswer])
 })
 
 test('missing requirement makes Router continue the same goal and cannot send a premature reply', {timeout:nativeTestTimeout(45000)},async t=>{
@@ -105,12 +106,12 @@ test('missing requirement makes Router continue the same goal and cannot send a 
   const result=events.find(row=>row.outcomeAssessment)
   if(result){
    const reply=()=>call('resident_router_reply',{operationId:'reply-'+result.id,sourceId:source.sourceId,messageVersion:source.messageVersion,
-    outcomeEventId:result.taskEventId,text:'还有很多未确认，暂不下结论。'})
+    outcomeEventId:result.taskEventId,text:result.outcomeAssessment.decision.text??'还有很多未确认，暂不下结论。'})
    if(result.outcomeAssessment.decision.action==='continue'){
     if(last==='resident_task_action')return settle(events)
     if(!firstTried){firstTried=true;return reply()}
-    assert.match(body.messages.at(-1).content,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
-    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',expectedRequirementRevision:1,expectedControlRevision:1})
+    assert.match(body.messages.at(-1).content,/ROUTER_OUTCOME_ASSESSMENT_SCOPE/)
+    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,sourceId:source.sourceId,messageVersion:source.messageVersion,handoff:'运行格式 B 的验收。',expectedRequirementRevision:1,expectedControlRevision:1})
    }
    if(last==='resident_router_reply'){sentFinal=true;return settle(events)}
    return reply()
@@ -167,7 +168,7 @@ for(const action of ['continue','delegate'])test('cold restart settles a committ
    if(['resident_task_action','resident_task_plan'].includes(last))return settle(events)
    actionCalls++
    return action==='delegate'?plan(nextTaskId,'核对格式 B。'):call('resident_task_action',{
-    operationId:'continue',taskId:nextTaskId,kind:'reopen',expectedRequirementRevision:1,expectedControlRevision:1})
+    operationId:'continue',taskId:nextTaskId,kind:'reopen',sameGoal:true,sourceId:source.sourceId,messageVersion:source.messageVersion,handoff:'核对格式 B。',expectedRequirementRevision:1,expectedControlRevision:1})
   }
   const fresh=events.find(event=>event.source)
   if(fresh?.source.messageId==='work'){
@@ -265,7 +266,7 @@ test('ready outcome behind 30 parked outcomes is reviewed, and a stale notificat
     return settle(events)
    }
    return call('resident_router_reply',{operationId:outcome.taskEventId,sourceId:source.sourceId,messageVersion:source.messageVersion,
-    outcomeEventId:outcome.taskEventId,text:'不使用路由临时稿。'})
+    outcomeEventId:outcome.taskEventId,text:outcome.outcomeAssessment.decision.text})
   }
   source=events.find(row=>row.source)??source
   if(last==='resident_task_plan')return settle(events)
@@ -366,7 +367,7 @@ test('Router resumes the admitted outcome past page one before another channel a
    if(!resumed&&/继续处理未完成的事项/.test(prompt)){resumed=true;order.push('resumed')}
    if(last==='resident_router_reply'){submitted=true;return settle(events)}
    return call('resident_router_reply',{operationId:outcome.taskEventId,sourceId:source.sourceId,messageVersion:source.messageVersion,
-    outcomeEventId:outcome.taskEventId,text:'临时稿'})
+    outcomeEventId:outcome.taskEventId,text:outcome.outcomeAssessment.decision.text})
   }
   const other=events.find(row=>row.source?.messageId==='other-first')
   if(other){

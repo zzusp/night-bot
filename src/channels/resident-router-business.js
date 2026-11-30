@@ -490,53 +490,19 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const admittedEvents=await currentEvents(exec.agent)
     const assessed=admittedEvents.find(event=>event.outcomeAssessment)
     if(outcomeAssessment&&assessed){
-      const decision=assessed.outcomeAssessment.decision
       const send=['resident_router_reply','resident_channel_send'].includes(tool.name)
       const change=['resident_task_action','resident_task_plan'].includes(tool.name)
       if(send||change||tool.name==='resident_router_settle'){
         const assessmentRef={conversationId,eventId:assessed.id,key:assessed.outcomeAssessment.key,principlesVersion:assessed.outcomeAssessment.principlesVersion,
           ...assessed.assessmentReplacement?{replacementId:assessed.id}:{}}
-        const snapshot=send||change?await outcomeAssessment.currentSnapshot(conversationId,assessed):null
-        if((send||change)&&!snapshot)fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
-        args={...args,assessmentRef}
-        if(send){
-          if(!['reply','blocked'].includes(decision.action))fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
-          if(tool.name==='resident_channel_send'&&args.eventId!==assessed.id
-            ||tool.name==='resident_router_reply'&&(args.completionEventId??args.outcomeEventId)!==assessed.taskEventId)
-            fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-          const replacement=assessed.assessmentReplacement
-          if(replacement){
-            if((tool.name==='resident_channel_send')!==!!replacement.destinationName)fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
-            if(replacement.destinationName)args={...args,destination:replacement.destinationName,destinationSourceId:replacement.destinationSourceId}
-          }
-          // The background draft has only source-conversation context. A
-          // directed send uses the Router's destination-specific wording.
-          if(tool.name==='resident_router_reply')args={...args,text:decision.text}
-        }
-        if(change){
-          if(decision.action==='continue'){
-            if(tool.name!=='resident_task_action'||args.taskId!==decision.taskId||!['resume','reopen','supplement'].includes(args.kind))
-              fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-            const reviewed=snapshot.evidence.team?.members.find(member=>member.taskId===args.taskId)
-              ??(args.taskId===snapshot.evidence.taskId?snapshot.evidence.taskState:null)
-            if(!reviewed)fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
-            const currentTask=await query('task.get',{taskId:args.taskId})
-            const original=currentTask&&await query('source.get',{sourceId:outcomeOriginId(currentTask)})
-            if(!original)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-            const {objective,title,requirements,request,text,control,milestone,replaceActiveGoalQuote,...unchangedGoal}=args
-            const kind=reviewed.status==='completed'?'reopen':reviewed.drained?'resume':'supplement'
-            args={...unchangedGoal,kind,operationId:assessmentOperationId(assessed),sourceId:original.sourceId,messageVersion:original.version,
-              expectedRequirementRevision:reviewed.requirementRevision,expectedControlRevision:reviewed.controlRevision,
-              ...(kind==='reopen'?{sameGoal:true}:{}),handoff:decision.handoff}
-          }else if(decision.action==='delegate'){
-            if(tool.name!=='resident_task_plan'||args.tasks.length!==1||args.dependencies.length)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-            const originalTask=await query('task.get',{taskId:assessed.taskId})
-            const original=await query('source.get',{sourceId:outcomeOriginId(originalTask)})
-            if(!original)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-            args={...args,operationId:assessmentOperationId(assessed),sourceId:original.sourceId,messageVersion:original.version,
-              tasks:[{taskId:args.tasks[0].taskId,title:args.tasks[0].title,handoff:decision.handoff,objective:decision.handoff,requirements:[]}]}
-          }else fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
-        }
+        if(send&&(tool.name==='resident_channel_send'?args.eventId!==assessed.id:(args.completionEventId??args.outcomeEventId)!==assessed.taskEventId))
+          fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
+        if(tool.name==='resident_task_action'&&!['resume','reopen','supplement'].includes(args.kind))fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
+        // The assessment binds the durable effect, not Router's wording or task parameters.
+        args={...args,assessmentRef,...change?{operationId:assessmentOperationId(assessed)}:{}}
+        const replacement=assessed.assessmentReplacement
+        if(tool.name==='resident_channel_send'&&replacement?.destinationName)
+          args={...args,destinationSourceId:replacement.destinationSourceId}
       }
     }
 
@@ -702,7 +668,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   agentCtx.get('systemPrompt').section({name:'resident-router-memory-reconciliation',order:153,text:'同一问题的后续补充、引用保存确认或任务完成后，评估确有相关的既有记忆；接续任务或答复完成结果不无条件读记忆/Skill目录。当前人类消息可按现有工具直接修订；任务完成且确有相关记忆需核对时用resident_memory_review分层读取目录、相关正文与原来源，再用resident_memory_reconcile明确保留、更新或删除。比较的是语义与证据，不按时间或关键词自动覆盖。补充不推翻时整合最新结论和未确认边界；明确推翻时纠正或删除；表面相似实际无关时保留，不误改。任务复盘新增经验不是旧条目已被维护的证明。不要把任务结果或历史引用冒充当前人类消息；需要绑定特定完成证据时用专用端口；也可直接用 resident_memory_remember 的 content 纠正。先提交有证据的回复，不让无关维护阻塞本次答复；结清完成事件前完成必要的相关维护，写失败如实保留失败，不声称成功。'})
   agentCtx.get('systemPrompt').section({name:'resident-router-inspection',order:154,text:'task.inspection 是 Host 发现当前执行失配或中断后的内部复核事件，不是交办或授权。用当前任务和已有收据做短判断；需要深查 Bot 自身执行记录时派异步后台；涉及业务数据、代码、线上日志或业务判断时派执行会话，即使只读。Router 不亲自调查。能安全推进就显式恢复原会话；决定停止就 control(cancelled) 并写具体原因。不要把无输出当卡死，不重复未决副作用。状态已经变化的旧事件只结清。历史 wait-overdue 若结清工具要求 inspectionReviews，按返回的当前修订号和 inspectionKey 记录历史处置；Host 不再扫描等待时长。'})
   agentCtx.get('systemPrompt').section({name:'resident-router-task-outcome',order:153,text:[
-    outcomeAssessment?'本轮事件有 outcomeAssessment 时，后台已经先审结果、再定动作。不要重做决定或另写回复。continue 对指定 taskId 提交 resume（中断/受阻）或 reopen（已完成，sameGoal=true），以工具实际接纳为准；delegate 只为给出的缺项补派一个会话。续跑或补派后结清本事件，不回复。reply/blocked 只提交 decision.text，已有用户指定目的地仍用原投递规则。silent 只内部结清，有依赖才按证据评估。提交工具前核对最新上下文；过期结论不可发送。replaceUnsentReply 表示旧稿未发，按指定工具与原目的地提交本次重新审查的结论。':'',
+    outcomeAssessment?'本轮事件有 outcomeAssessment 时，后台已先审结果、再决定下一步。由你按最新上下文执行：continue 为指定任务按当前状态选续跑方式并填写版本和交接；delegate 按缺项确定要派的工作。续跑或补派后结清，不回复。reply/blocked 结合 decision.text 和目标会话写最终正文，按用户要求选收件方及附件。silent 只内部结清，有依赖才按证据评估。提交工具前核对最新上下文；过期结论不可发送。replaceUnsentReply 只描述旧稿。由你判断是否还要补发、正文和附件；若补发，用该工具回到原已核验会话。不要照搬旧稿附件。':'',
 
     '收到当前 task.completed 或 task.blocked，先对照原目标核对内部结果的证据和限制；内部结果不走对外回复规则。写结单正文前按 outcomeEventId 对照 taskOutcomeQuestions 的原问题与该事件结果；原问题是已有交办，不是本轮新指令。不要照搬内部摘要或 limitations 字段。按原问题写明已核实的对象与范围；按对方明确要求给必要依据；未要求时，只有影响当前答案或下一步的缺口才进入正文，不在末段罗列未测项。带 taskOutcomeReplies 绑定的 task.inspection 表示本轮技术停止，不是业务决定。若有具体、尚未尝试且获准的独立步骤，沿原会话推进；没有新依据不重复唤醒，明确被拒的请求不改写或换路重送。',
     '无法继续时，默认向原发起人简短说明当前结果和实际卡点；确有下一步就说具体行动；原问题以外的未完成项不主动展开。已有进展不因技术失败而抹掉；不要用能证明另一件事的核验代替本次验收；尚未核实的后续条件不写成已确认的卡点。不照搬内部错误原文、错误码或执行报告。',

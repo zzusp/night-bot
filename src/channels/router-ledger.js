@@ -7,7 +7,7 @@ import {inspectionIsCurrent,taskWaitIdentity,MIN_WAIT_RECHECK_MS} from '../tasks
 import {checkArrangementRange,queryArrangementHistory} from './router-arrangement-history.js'
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
-import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,hasNamedDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,hasNamedDeliveryDestination,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -1431,7 +1431,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const replacement=row.assessmentReplacement
       if(replacement&&(delivery.kind!==replacement.kind||delivery.conversationId!==replacement.conversationId
         ||delivery.sourceId!==replacement.sourceId||delivery.sourceVersion!==replacement.sourceVersion
-        ||delivery.destinationName!==replacement.destinationName||delivery.crossChannelRequest?.destinationSourceId!==replacement.destinationSourceId))fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
+        ||normalizeDeliveryDestination(delivery.destinationName)!==normalizeDeliveryDestination(replacement.destinationName)||delivery.crossChannelRequest?.destinationSourceId!==replacement.destinationSourceId))fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
       // The effect marker and the actual freeze commit or roll back together.
       row.assessmentNotificationId??=notificationId
       write('router_inbox',row)
@@ -1473,7 +1473,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return enqueue(binding.conversationId,'assessment-replacement:'+notification.id,{
       kind:event.kind,taskId:binding.taskId,taskEventId:event.id,trackOutcome:true,
       assessmentReplacement:{kind:notification.kind,conversationId:p.conversationId,...p.sourceId?{sourceId:p.sourceId,sourceVersion:p.sourceVersion}:{},
-        ...p.destinationName?{destinationName:p.destinationName}: {},
+        ...p.destinationName?{destinationName:p.destinationName}:{},
+        attachmentCount:p.artifactFiles?.length??0,
         ...p.crossChannelRequest?.destinationSourceId?{destinationSourceId:p.crossChannelRequest.destinationSourceId}:{}}
     }).conversationId
   }
@@ -1485,7 +1486,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const operationId='router-operation:'+hash([row.conversationId,assessmentOperationId(row)])
     const receipt=read('router_actions','router-action:'+hash([row.conversationId,operationId]),true),ref=receipt?.assessmentRef
     if(ref?.eventId!==row.id||ref.conversationId!==row.conversationId||ref.key!==assessment.key||ref.principlesVersion!==assessment.principlesVersion)return null
-    const applied=decision.action==='continue'?receipt.result?.task?.taskId===decision.taskId:receipt.result?.tasks?.length===1
+    const applied=decision.action==='continue'?receipt.result?.task?.taskId===decision.taskId:(receipt.result?.tasks?.length??0)>0
     return applied?operationId:null
   }
   function assessmentInput(conversationId,eventId){
@@ -1508,7 +1509,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const evidence={eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
       requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
       result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
-      team,allowedTaskIds,revisions,taskState:{status:task.status,drained:task.status==='completed'||task.drained,
+      team,...row.assessmentReplacement?{unsentReply:{destinationName:row.assessmentReplacement.destinationName??null,
+        attachmentCount:row.assessmentReplacement.attachmentCount??0}}:{},
+      allowedTaskIds,revisions,taskState:{status:task.status,drained:task.status==='completed'||task.drained,
         requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}}
     return {key:hash(evidence),evidence}
   }
@@ -1544,11 +1547,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }else return null
     const request={conversationId,eventId,sourceId,sourceVersion,effectId}
     if(!crossChannelSourceCurrent(request))return null
-    const source=read('sources',sourceId)
-    if(destinationSourceId===undefined)return {request,source}
+    const source=read('sources',sourceId),replacementScopeId=row.assessmentReplacement?.conversationId
+    const target=replacementScopeId?{replacementScopeId}:{}
+    if(destinationSourceId===undefined)return {request,source,...target}
     const context=read('sources',destinationSourceId,true)
     if(!isCrossChannelDestinationContext(context,source,conversationId))return null
-    return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context}
+    return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context,...target}
   }
   function assertCrossChannelReply(id,p,generation,assessmentDelivery){
     const request=p.crossChannelRequest,d=p.channelDestination

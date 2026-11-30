@@ -2118,9 +2118,15 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         if(assessmentStatus&&assessmentStatus!=='current'){
           const assessmentConversationId=assessmentStatus==='stale-team'&&(notification.sendAttemptCount??0)===0
             ?routerLedger.requeueAssessmentDelivery(notification):undefined
-          notification.state='superseded';notification.reason='stale_assessment';notification.updatedAt=stamp
-          put('dynamic_notifications',notification)
-          return {result:{notification,...assessmentConversationId?{assessmentConversationId}:{}},dispatchEligible:false}
+          // Retire the exact unsent bundle, not files or receipts from other deliveries.
+          const notifications=[notification,...(notification.payload.artifactFiles??[]).map(file=>
+            get('dynamic_notifications',notification.id+':file:'+file.artifact.artifactId,true)).filter(part=>
+            part?.payload.deliveryId===notification.id&&part.state==='prepared'&&!part.ack&&!part.receipt&&(part.sendAttemptCount??0)===0)]
+          for(const part of notifications){
+            part.state='superseded';part.reason='stale_assessment';part.updatedAt=stamp
+            put('dynamic_notifications',part)
+          }
+          return {result:{notification,notifications,...assessmentConversationId?{assessmentConversationId}:{}},dispatchEligible:false}
         }
         if(notification.kind==='cross-channel-reply'&&!routerLedger.crossChannelSourceCurrent(notification.payload.crossChannelRequest)){
           notification.state='superseded';notification.updatedAt=stamp

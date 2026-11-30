@@ -1383,7 +1383,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       metadata:{scheduleEventId:event.id},signal:exec.signal
     })
   }
-  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,sourceText,assessmentRef}){
+  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,sourceText,assessmentRef,replacementScopeId}){
     const channels=ctx.get('channels'),allowDisconnected=kind==='cross-channel-reply'&&!!assessmentRef
     const target=channels.routerDeliveryTarget(scopeId,{allowDisconnected})
     if(!target){
@@ -1403,7 +1403,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(kind==='cross-channel-reply'&&!allowDisconnected&&!channels.canDeliver({id:outboundId,kind,payload,state:'prepared'}))return {status:'destination-unavailable'}
     if(!residentStore.getGroup(scopeId))await residentStore.subscribe({groupId:scopeId,name:origin.conversationName??(origin.conversationType==='chat-room'?'未命名群聊':'未命名单聊')})
     signal.throwIfAborted()
-    if(kind==='cross-channel-reply'){
+    if(kind==='cross-channel-reply'&&!replacementScopeId){
       const current=channels.resolveRouterGroupDestination(metadata.destinationName,sourceText,{allowDisconnected})
       if(current.scopeId!==scopeId)return {status:current.status??'destination-unavailable'}
     }
@@ -1415,11 +1415,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
     const destinationSource=bound?.destinationSource??bound?.source
     if(!hasNamedDeliveryDestination(destinationSource,destination))return {status:'destination-not-in-request'}
-    const resolved=ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text,{allowDisconnected:!!assessmentRef})
+    const resolved=bound.replacementScopeId?{scopeId:bound.replacementScopeId}
+      :ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text,{allowDisconnected:!!assessmentRef})
     if(!resolved.scopeId)return resolved
     if(resolved.scopeId===conversationId)return {status:'use-origin-reply'}
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
-      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text,assessmentRef})
+      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text,assessmentRef,replacementScopeId:bound.replacementScopeId})
   }
   const outcomeAssessment=config.globalRouter===true&&config.asyncOutcomeAssessment!==false?createRouterOutcomeAssessment({
     ctx,query,command,models:()=>roleModels('router'),schedule:kickGroup,reportFailure:recordRouterFailure
