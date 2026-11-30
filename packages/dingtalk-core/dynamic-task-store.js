@@ -1,7 +1,7 @@
 import {peerRoles,sameCollaboration,peerAvailable,peerMessageKey,peerProjection} from '../../src/tasks/peer-work.js'
 import {currentTaskMilestone,taskMilestoneId,taskMilestonePending,taskMilestoneView} from '../../src/tasks/milestone-notification.js'
 import {reportedDeliveryFile} from '../../src/tasks/delivery.js'
-import {blockedReplyId,completionReplyId,suppressChannelOutcome} from '../../src/channels/router-task-context.js'
+import {blockedReplyId,completionReplyId,reassessedReplyId,suppressChannelOutcome} from '../../src/channels/router-task-context.js'
 import {inspectionVersion,taskInspectionReason,inspectionIsCurrent,inspectionHoldsExecution,taskProviderFailureLabels} from '../../src/tasks/inspection.js'
 import {sourceHasNewerVersion,sourceHistorySchema} from '../../src/channels/source-history.js'
 import {createRouterLedger,routerSchema,routerSchemaVersion,routerTables,routerOutcomeInspectionIndex,routerWorkSchema} from '../../src/channels/router-ledger.js'
@@ -1905,14 +1905,14 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if (!['question','status','triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','topic-reply','fixed-topic-reply','routing-clarification'].includes(a.kind)) fail('DYNAMIC_ARGUMENT_INVALID', 'kind')
       integer(a.requirementRevision, 'requirementRevision')
       const assessmentDelivery=a.assessmentRef?routerLedger.assertAssessmentEffect(a.assessmentRef,
-        a.kind==='cross-channel-reply'?a.payload?.crossChannelRequest?.conversationId:a.payload?.conversationId,'notify',undefined,id):undefined
+        a.kind==='cross-channel-reply'?a.payload?.crossChannelRequest?.conversationId:a.payload?.conversationId,'notify',undefined,id,{kind:a.kind,...a.payload}):undefined
       // 在实际冻结事务中再次核对当前代际和来源。
       if(a.kind==='schedule-reply'){
         if(a.taskId||!Number.isSafeInteger(a.routerGeneration))fail('ROUTER_SCHEDULE_REPLY_INVALID')
         routerLedger.assertScheduleReply(id,record(a.payload),a.routerGeneration)
       }else if(a.kind==='cross-channel-reply'){
         if(a.taskId||!Number.isSafeInteger(a.routerGeneration))fail('ROUTER_CROSS_CHANNEL_REPLY_INVALID')
-        routerLedger.assertCrossChannelReply(id,record(a.payload),a.routerGeneration)
+        routerLedger.assertCrossChannelReply(id,record(a.payload),a.routerGeneration,assessmentDelivery)
       }else if(a.routerGeneration!==undefined){
         const p=record(a.payload)
         routerLedger.assertReplySource({conversationId:p.conversationId,generation:a.routerGeneration,sourceId:p.sourceId,messageVersion:p.sourceVersion})
@@ -1927,7 +1927,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if(a.payload?.completionBinding){
         const p=a.payload,b=record(p.completionBinding),completed=get('dynamic_tasks',b.taskId),event=get('dynamic_task_events',b.eventId)
         if(event.suppressChannelOutcome===true)fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
-        if(a.routerGeneration===undefined||event.kind!=='task.completed'||event.taskId!==completed.taskId||event.commandId!==b.commandId||completed.completion?.commandId!==b.commandId||routerLedger.taskScope(completed)!==p.conversationId||completed.status!=='completed'||completed.archivedAt||completed.archiveRestoreHold||completed.archiveRestore?.reviewRequired||!completed.sourceRefs?.includes(p.sourceId)||event.requirementRevision!==b.requirementRevision||completed.requirementRevision!==b.requirementRevision||event.controlRevision!==b.controlRevision||completed.controlRevision!==b.controlRevision||id!==completionReplyId(p.conversationId,b.eventId,p.sourceId,p.sourceVersion))fail('ROUTER_COMPLETION_REPLY_STALE')
+        if(a.routerGeneration===undefined||event.kind!=='task.completed'||event.taskId!==completed.taskId||event.commandId!==b.commandId||completed.completion?.commandId!==b.commandId||routerLedger.taskScope(completed)!==p.conversationId||completed.status!=='completed'||completed.archivedAt||completed.archiveRestoreHold||completed.archiveRestore?.reviewRequired||!completed.sourceRefs?.includes(p.sourceId)||event.requirementRevision!==b.requirementRevision||completed.requirementRevision!==b.requirementRevision||event.controlRevision!==b.controlRevision||completed.controlRevision!==b.controlRevision||id!==reassessedReplyId(completionReplyId(p.conversationId,b.eventId,p.sourceId,p.sourceVersion),assessmentDelivery?.replacementId))fail('ROUTER_COMPLETION_REPLY_STALE')
         if(!get('dynamic_notifications',id,true)){
           const review=routerLedger.checkTeamOutcome(completed,event,a.teamReview)
           if(review)p.teamReview=review
@@ -1937,7 +1937,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         const p=a.payload,b=record(p.blockedBinding),task=get('dynamic_tasks',b.taskId),event=get('dynamic_task_events',b.eventId)
         if(event.suppressChannelOutcome===true)fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
         if(a.routerGeneration===undefined||a.kind!=='router-reply'||p.completionBinding||p.taskDelivery||p.artifactFiles?.length||event.kind==='task.completed'||!task.sourceRefs?.includes(p.sourceId)
-          ||digest(b)!==digest(routerLedger.outcomeBinding(task,event,p.conversationId)??null)||id!==blockedReplyId(p.conversationId,b.eventId))fail('ROUTER_TASK_OUTCOME_REPLY_STALE')
+          ||digest(b)!==digest(routerLedger.outcomeBinding(task,event,p.conversationId)??null)||id!==reassessedReplyId(blockedReplyId(p.conversationId,b.eventId),assessmentDelivery?.replacementId))fail('ROUTER_TASK_OUTCOME_REPLY_STALE')
       }
       if (a.kind === 'topic-reply' && (!Array.isArray(a.payload?.fact?.topicRefs) || !a.payload.fact.topicRefs.length)) fail('DYNAMIC_ARGUMENT_INVALID', 'topicRefs')
       if (a.kind === 'fixed-topic-reply') {
@@ -2114,9 +2114,13 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if (kind === 'notification.start') {
         if (notification.state !== 'prepared') return changed({ notification })
         if(notification.archiveRestoreHold)fail('TASK_ARCHIVE_RESTORE_REVIEW_REQUIRED')
-        if(notification.assessmentDelivery&&!routerLedger.assessmentDeliveryCurrent(notification.assessmentDelivery)){
+        const assessmentStatus=notification.assessmentDelivery&&routerLedger.assessmentDeliveryStatus(notification.assessmentDelivery)
+        if(assessmentStatus&&assessmentStatus!=='current'){
+          const assessmentConversationId=assessmentStatus==='stale-team'&&(notification.sendAttemptCount??0)===0
+            ?routerLedger.requeueAssessmentDelivery(notification):undefined
           notification.state='superseded';notification.reason='stale_assessment';notification.updatedAt=stamp
-          put('dynamic_notifications',notification);return {result:{notification},dispatchEligible:false}
+          put('dynamic_notifications',notification)
+          return {result:{notification,...assessmentConversationId?{assessmentConversationId}:{}},dispatchEligible:false}
         }
         if(notification.kind==='cross-channel-reply'&&!routerLedger.crossChannelSourceCurrent(notification.payload.crossChannelRequest)){
           notification.state='superseded';notification.updatedAt=stamp

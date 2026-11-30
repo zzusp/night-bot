@@ -1,6 +1,6 @@
 import {withRouterPrinciplesVersion} from '../../src/settings/execution-principles.js'
 import {createRouterOutcomeAssessment} from '../../src/channels/router-outcome-assessment.js'
-import {crossChannelReplyId,hasNamedDeliveryDestination} from '../../src/channels/router-task-context.js'
+import {crossChannelReplyId,reassessedReplyId,hasNamedDeliveryDestination} from '../../src/channels/router-task-context.js'
 import {routerTaskProgress} from '../../src/channels/router-progress.js'
 import {createMessageCorrection} from '../../src/channels/message-correction.js'
 import {currentTaskMilestone,taskMilestoneId} from '../../src/tasks/milestone-notification.js'
@@ -298,6 +298,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     observerGroupPage?.sourceChanged(receipt.result?.source ?? args.source)
     for(const row of receipt.result?.dispositions??[]){const source=await query('source.get',{sourceId:row.sourceId});observerGroupPage?.sourceChanged(source)}
     for(const event of settledEvents)if(event.source)observerGroupPage?.sourceChanged(event.source)
+    if(receipt.result?.assessmentConversationId)void kickGroup(receipt.result.assessmentConversationId).catch(error=>recordRouterFailure(receipt.result.assessmentConversationId,error))
     for(const id of receipt.result?.reuseConversations??[])void kickGroup(id).catch(error=>recordRouterFailure(id,error))
     // 幂等收据保存的是当时快照；通知当前态须独立回读，不能用旧 prepared 覆盖已送达缓存。
     if (receipt.replayed && receipt.result?.notification)
@@ -1418,7 +1419,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(!resolved.scopeId)return resolved
     if(resolved.scopeId===conversationId)return {status:'use-origin-reply'}
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
-      outboundId:crossChannelReplyId(bound.request.effectId,resolved.scopeId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text,assessmentRef})
+      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text,assessmentRef})
   }
   const outcomeAssessment=config.globalRouter===true&&config.asyncOutcomeAssessment!==false?createRouterOutcomeAssessment({
     ctx,query,command,models:()=>roleModels('router'),schedule:kickGroup,reportFailure:recordRouterFailure

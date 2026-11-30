@@ -5,6 +5,7 @@ import {routerTaskSummary} from './router-task-view.js'
 
 const replyId=parts=>'router-operation:'+createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 export const completionReplyId=(conversationId,eventId,sourceId,messageVersion)=>replyId([conversationId,'completion-reply',eventId,sourceId,messageVersion])
+export const reassessedReplyId=(base,replacementId)=>replacementId?replyId(['reassessed-reply',base,replacementId]):base
 export const crossChannelReplyId=(eventId,scopeId)=>replyId(['cross-channel-reply',eventId,scopeId])
 export const normalizeDeliveryDestination=value=>typeof value==='string'?value.normalize('NFKC').replace(/\s+/gu,'').toLowerCase():''
 export const hasNamedDeliveryDestination=(source,name)=>{

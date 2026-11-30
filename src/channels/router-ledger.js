@@ -7,7 +7,7 @@ import {inspectionIsCurrent,taskWaitIdentity,MIN_WAIT_RECHECK_MS} from '../tasks
 import {checkArrangementRange,queryArrangementHistory} from './router-arrangement-history.js'
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
-import {assessmentOperationId,crossChannelReplyId,hasNamedDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,hasNamedDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -511,13 +511,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const assessed=assessmentNotice(row)
     if(assessed)return assessmentNoticeDisposition(assessed)
     const sources=(task.sourceRefs??[]).map(id=>read('sources',id,true)).filter(Boolean)
-    const ids=event.kind==='task.completed'?sources.map(source=>completionReplyId(row.conversationId,event.id,source.sourceId,source.version))
+    const ids=row.assessmentReplacement?[]:event.kind==='task.completed'?sources.map(source=>completionReplyId(row.conversationId,event.id,source.sourceId,source.version))
       :[blockedReplyId(row.conversationId,event.id)]
     for(const id of ids){
       const notice=read('notifications',id,true),p=notice?.payload,b=p?.completionBinding??p?.blockedBinding
       if(b?.eventId===event.id&&b.taskId===task.taskId&&p.conversationId===row.conversationId&&(!p.taskDelivery||p.taskDelivery.taskId===task.taskId))return {kind:'notification-frozen',notificationId:id}
     }
-    const cross=all('dynamic_notifications',"WHERE json_extract(body,'$.kind')='cross-channel-reply' AND json_extract(body,'$.payload.crossChannelRequest.effectId')=? LIMIT 1",[event.id])[0]
+    const cross=!row.assessmentReplacement&&all('dynamic_notifications',"WHERE json_extract(body,'$.kind')='cross-channel-reply' AND json_extract(body,'$.payload.crossChannelRequest.effectId')=? LIMIT 1",[event.id])[0]
     if(cross)return {kind:'notification-frozen',notificationId:cross.id}
     const origin=sources.find(source=>source.sourceId===outcomeOriginId(task))
     if(!isOutcomeChannelSource(origin,row.conversationId)||origin.actorId!==task.ownerActorId||origin.authorizationRevoked||origin.retracted||origin.triageHold||origin.archiveRestoreHold||!latest(origin))return {kind:'channel-source-unavailable'}
@@ -529,7 +529,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         OR json_extract(body,'$.createdAt')<=?)`).all(required(overdueBefore))
     return candidates.flatMap(({body})=>{
       const row=JSON.parse(body),event=row.taskEventId&&readEvent(row.taskEventId)
-      if(!event||row.eventId!==event.id||outcomeDisposition(row,event).kind!=='not-reported')return []
+      if(!event||row.eventId!==event.id&&!row.assessmentReplacement||outcomeDisposition(row,event).kind!=='not-reported')return []
       const code=row.deliveryHold?'ROUTER_OUTCOME_HELD':row.state==='consumed'?'ROUTER_OUTCOME_NOT_REPORTED':'ROUTER_OUTCOME_OVERDUE'
       return [{id:'router-outcome:'+row.id,code,taskEventId:event.id,conversationId:row.conversationId,taskId:row.taskId,at:row.createdAt}]
     })
@@ -1419,7 +1419,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ||id!=='router-operation:'+hash([GLOBAL_ROUTER_SCOPE,JSON.stringify(['schedule-reply',row.taskEventId??row.id,p.conversationId])]))
       fail('ROUTER_SCHEDULE_REPLY_INVALID')
   }
-  function assertAssessmentEffect(ref,conversationId,action,taskId,notificationId){
+  function assertAssessmentEffect(ref,conversationId,action,taskId,notificationId,delivery){
     const row=read('router_inbox',required(ref.eventId),true)
     const current=row?.outcomeAssessment,snapshot=assessmentInput(conversationId,ref.eventId)
     if(ref.conversationId!==conversationId||!current||current.key!==ref.key||current.principlesVersion!==ref.principlesVersion
@@ -1428,11 +1428,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(action==='notify'?!['reply','blocked'].includes(decision.action)
       :decision.action!==action||action==='continue'&&decision.taskId!==taskId)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
     if(notificationId){
+      const replacement=row.assessmentReplacement
+      if(replacement&&(delivery.kind!==replacement.kind||delivery.conversationId!==replacement.conversationId
+        ||delivery.sourceId!==replacement.sourceId||delivery.sourceVersion!==replacement.sourceVersion
+        ||delivery.destinationName!==replacement.destinationName||delivery.crossChannelRequest?.destinationSourceId!==replacement.destinationSourceId))fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
       // The effect marker and the actual freeze commit or roll back together.
       row.assessmentNotificationId??=notificationId
       write('router_inbox',row)
       return {eventId:row.id,taskId:row.taskId,taskEventId:row.taskEventId,conversationId,
-        revisions:snapshot.evidence.revisions}
+        revisions:snapshot.evidence.revisions,teamSnapshotId:snapshot.evidence.team?.snapshotId??null,
+        ...replacement?{replacementId:row.id}:{}}
     }
   }
   function assessmentNotice(row){
@@ -1449,10 +1454,28 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(notification.state==='superseded')return {kind:'superseded'}
     return {kind:'notification-frozen',notificationId:notification.id}
   }
-  function assessmentDeliveryCurrent(binding){
+  function assessmentDeliveryStatus(binding){
     const task=read('tasks',binding.taskId,true),event=readEvent(binding.taskEventId)
-    return !!outcomeBinding(task,event,binding.conversationId)&&!suppressChannelOutcome(task)
-      &&digest(binding.revisions)===digest(assessmentTaskRevisions(task))
+    if(!outcomeBinding(task,event,binding.conversationId)||suppressChannelOutcome(task)
+      ||digest(binding.revisions)!==digest(assessmentTaskRevisions(task)))return 'stale-task'
+    if(binding.teamSnapshotId!==undefined&&binding.teamSnapshotId!==(teamOutcome(task,event)?.snapshotId??null))return 'stale-team'
+    return 'current'
+  }
+  function requeueAssessmentDelivery(notification){
+    const binding=notification.assessmentDelivery,row=read('router_inbox',binding.eventId,true)
+    const event=readEvent(binding.taskEventId),task=read('tasks',binding.taskId,true)
+    const source=read('sources',outcomeOriginId(task),true)
+    if(row?.taskEventId!==event?.id||row?.taskId!==binding.taskId||row?.conversationId!==binding.conversationId||row.sharedHold||row.deliveryHold
+      ||!activeChannelSource(source,binding.conversationId)||notification.payload.crossChannelRequest&&!crossChannelSourceCurrent(notification.payload.crossChannelRequest))return
+    const p=notification.payload
+    // A new inbox item keeps the old notice and its audit intact. It may replace
+    // only this unsent target; other recipients must not receive it twice.
+    return enqueue(binding.conversationId,'assessment-replacement:'+notification.id,{
+      kind:event.kind,taskId:binding.taskId,taskEventId:event.id,trackOutcome:true,
+      assessmentReplacement:{kind:notification.kind,conversationId:p.conversationId,...p.sourceId?{sourceId:p.sourceId,sourceVersion:p.sourceVersion}:{},
+        ...p.destinationName?{destinationName:p.destinationName}: {},
+        ...p.crossChannelRequest?.destinationSourceId?{destinationSourceId:p.crossChannelRequest.destinationSourceId}:{}}
+    }).conversationId
   }
   const assessmentTaskRevisions=task=>({requirement:task.requirementRevision,control:task.controlRevision,context:task.contextRevision??0,
     run:task.runSequence??0,lease:task.leaseEpoch??0})
@@ -1527,7 +1550,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!isCrossChannelDestinationContext(context,source,conversationId))return null
     return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context}
   }
-  function assertCrossChannelReply(id,p,generation){
+  function assertCrossChannelReply(id,p,generation,assessmentDelivery){
     const request=p.crossChannelRequest,d=p.channelDestination
     if(!request||!d)fail('ROUTER_CROSS_CHANNEL_REPLY_INVALID')
     conversationOf({conversationId:request.conversationId,generation})
@@ -1536,12 +1559,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ||p.conversationId===request.conversationId||typeof p.conversationId!=='string'||typeof p.text!=='string'||!p.text.trim()
       ||typeof d.channelId!=='string'||typeof d.conversationId!=='string'||d.type!=='chat-room'
       ||p.actorId||p.sourceId||p.sourceRef||p.sourceMessageId||p.replyToMessageId||p.replyToActorId||p.atAll||p.artifactFiles||p.taskDelivery
-      ||p.recipientActorIds?.length||p.completionBinding||p.blockedBinding||id!==crossChannelReplyId(request.effectId,p.conversationId))
+      ||p.recipientActorIds?.length||p.completionBinding||p.blockedBinding||id!==reassessedReplyId(crossChannelReplyId(request.effectId,p.conversationId),assessmentDelivery?.replacementId))
       fail('ROUTER_CROSS_CHANNEL_REPLY_INVALID')
   }
   function assertReplySource({conversationId,generation,sourceId,messageVersion}) {
     conversationOf({conversationId,generation})
     sourceOf({conversationId,sourceId,messageVersion})
   }
-  return {command,query,dependenciesReady,taskEvent,taskMutation,assertReplySource,assertScheduleReply,assertCrossChannelReply,assertAssessmentEffect,assessmentDeliveryCurrent,crossChannelSourceCurrent,routeSource,checkTeamOutcome,endChangedReuse,taskScope,outcomeBinding}
+  return {command,query,dependenciesReady,taskEvent,taskMutation,assertReplySource,assertScheduleReply,assertCrossChannelReply,assertAssessmentEffect,assessmentDeliveryStatus,requeueAssessmentDelivery,crossChannelSourceCurrent,routeSource,checkTeamOutcome,endChangedReuse,taskScope,outcomeBinding}
 }

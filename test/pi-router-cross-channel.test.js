@@ -275,3 +275,74 @@ test('Router resolves a follow-up destination from the same sender’s earlier m
   assert.equal(notices[0].payload.crossChannelRequest.destinationSourceId,destinationSourceId)
   assert.deepEqual(h.sent.map(x=>[x.conversationId,x.text]),[['target-room','核查已完成。']])
 })
+
+for(const cross of [false,true])test('a reopened teammate invalidates an unsent assessed '+(cross?'cross-channel':'origin')+' reply across restart', {timeout:nativeTestTimeout(45000)},async t=>{
+  const releasePeer=Promise.withResolvers();t.after(()=>releasePeer.resolve())
+  let available=false,peerRuns=0,finalRuns=0,original,reviews=0
+  const h=await residentRouterHost(t,async body=>{
+    const tools=requestTools(body),last=lastCall(body),prompt=requestText(body).join('\n')
+    if(prompt.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+      const input=JSON.parse(body.messages.at(-1).content)
+      const peer=input.team.members.find(member=>member.taskId==='verify-export')
+      reviews++
+      return {text:JSON.stringify(peer.status==='active'?{met:[],gaps:[{item:'复核尚在进行',nextStep:''}]}
+        :{met:[peer.result.summary],gaps:[]})}
+    }
+    if(prompt.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
+      const input=JSON.parse(body.messages.at(-1).content)
+      return {text:JSON.stringify(input.review.gaps.length?{action:'wait'}:{action:'reply',text:input.review.met[0]})}
+    }
+    if(tools.includes('task_result')){
+      if(last==='task_result')return {text:'Work done'}
+      const peer=prompt.includes('Independent export verification.')
+      if(peer){if(++peerRuns>1)await releasePeer.promise}
+      else finalRuns++
+      return call('task_result',{decision:{action:'complete',summary:peer&&peerRuns>1?'复核后发现导出有问题。':'导出功能正常。',evidence:[],limitations:[]}})
+    }
+    const event=requestEnvelope(body,'Router 请求：')?.events[0]
+    if(!event||last==='resident_router_settle')return {text:'Done'}
+    if(event.kind==='source.message'&&last!=='resident_task_plan'){
+      original=event
+      return call('resident_task_plan',{operationId:'check-export-team',sourceId:event.sourceId,messageVersion:event.messageVersion,tasks:[
+        {taskId:'verify-export',title:'Verify',objective:'Cross-check export',requirements:[],handoff:'Independent export verification.',workRole:'verification',reportsFinal:false},
+        {taskId:'report-export',title:'Report',objective:'Summarize export result',requirements:[],handoff:'Summarize export result.',workRole:'general',reportsFinal:true}
+      ],dependencies:[]})
+    }
+    if(event.outcomeAssessment){
+      if(['resident_router_reply','resident_channel_send'].includes(last))return settle(event)
+      if(event.replaceUnsentReply)assert.deepEqual(event.replaceUnsentReply,cross?{destinationName:'示例＆验证进度…',tool:'resident_channel_send'}:{tool:'resident_router_reply'})
+      if(cross)return send(event,'示例＆验证进度…',event.outcomeAssessment.decision.text)
+      return call('resident_router_reply',{operationId:'report-export',sourceId:original.sourceId,messageVersion:original.messageVersion,
+        outcomeEventId:event.taskEventId,text:event.outcomeAssessment.decision.text})
+    }
+    return settle(event)
+  },{config:{globalRouter:true,asyncOutcomeAssessment:true,maxConcurrentTasks:1},strictModelDecisions:true,
+    canSend:()=>available,channelIds:['resident-fixture','other-connector']})
+  if(cross)await h.host.ctx.channels.registerConversation(resultMessage())
+  const message=channelMessage('work',{text:'验证导出功能，'+(cross?'结果发到「示例＆验证进度…」。':'结果回复到这里。')})
+  await h.receive(message);await h.service.whenIdle()
+  let old
+  await eventually(async()=>{[old]=await h.query('notification.list');return old?.state==='prepared'},'original answer is in outbox')
+  await h.service.whenIdle()
+  assert.equal(old.payload.text,'导出功能正常。')
+  const peer=await h.query('task.get',{taskId:'verify-export'})
+  assert.equal(peer.status,'completed')
+  await h.store.command({id:'reopen-peer-assessment',kind:'task.reopen',args:{taskId:peer.taskId,expectedRequirementRevision:peer.requirementRevision,
+    expectedControlRevision:peer.controlRevision,objective:'Verify revised export scope',requirements:['Check the discrepancies']}})
+  available=true
+  await h.restart()
+  let retired
+  await eventually(async()=>{retired=await h.query('notification.get',{notificationId:old.id});return retired.state==='superseded'},'outbox rejects old team evidence')
+  assert.equal(retired.sendAttemptCount??0,0)
+  assert.equal(h.sent.length,0)
+  releasePeer.resolve()
+  await eventually(()=>h.sent.length===1,'send only the replacement reply')
+  await h.service.whenIdle()
+  assert.equal(finalRuns,1);assert.equal(peerRuns,2);assert.ok(reviews>=2)
+  assert.deepEqual(h.sent.map(({text})=>text),['复核后发现导出有问题。'])
+  const notices=await h.query('notification.list')
+  assert.equal(notices.filter(notice=>notice.state==='delivered').length,1)
+  assert.equal(notices.find(notice=>notice.state==='delivered').payload.conversationId,old.payload.conversationId)
+  await h.restart();await h.service.whenIdle()
+  assert.equal(h.sent.length,1)
+})

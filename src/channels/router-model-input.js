@@ -21,6 +21,8 @@ export function routerModelEvent(event,{compactCompletion=false}={}){
   if(event.kind==='router.follow-up')view.followUp=pick(event.wake,['occurrenceAt','sourceId','sourceVersion','actorId','instruction'])
   if(event.selfCheck)view.selfCheck=event.selfCheck
   if(event.schedule)view.schedule=event.schedule
+  if(event.assessmentReplacement)view.replaceUnsentReply=event.assessmentReplacement.destinationName
+    ?{destinationName:event.assessmentReplacement.destinationName,tool:'resident_channel_send'}:{tool:'resident_router_reply'}
   if(event.outcomeAssessment)view.outcomeAssessment={review:event.outcomeAssessment.review,decision:event.outcomeAssessment.decision}
   if(event.kind==='router.dependency-recheck')view.dependencyRecheck=event.dependencyRecheck
   if(event.kind==='router.lookup.completed'||event.kind==='router.self-check.completed')view.lookupResult=pick(event.lookupResult,['lookupId','sourceId','messageVersion','state','completedAt','summary','limitations'])

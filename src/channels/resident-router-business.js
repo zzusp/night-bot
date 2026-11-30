@@ -4,7 +4,7 @@ import {routerPreexecutionFailure} from '../runtime/router-preexecution-proof.js
 import {unresolvedRouterCalls} from '../runtime/pi-router-recovery-view.js'
 import {mapIndependentReads} from '../runtime/parallel-read.js'
 import {conversationContext,currentContextPolicy} from './conversation-context.js'
-import {assessmentOperationId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope} from './router-task-context.js'
 import {routerTaskSummary,routerTaskReceipt} from './router-task-view.js'
 import {MAX_ROUTER_HANDOFF_LENGTH,normalizeRouterHandoff} from './router-handoff.js'
 import {routerMemoryReconciliation} from './router-memory-reconciliation.js'
@@ -25,8 +25,9 @@ export const residentOperationId=(conversationId,key)=>'router-operation:'+creat
 // Keep the prompt and the tool description on the same schedule contract.
 const neutralScheduleModes='定时任务只在到点后唤醒统一 Router，不绑定创建时的渠道，也不默认外发。把实际要做的事、结束条件，以及用户明确希望通知的渠道写进 prompt；“回这里”要写清当前渠道和会话，单纯要求后台检查则无需指定渠道。触发时按这次的实际结果决定要不要回、回哪个会话。不要把未要求的通知写进提示词。'
 const scheduleModes='主动跟进和只读回报二选一：自己醒来推进用 router_follow_up（本渠道 local，明确要求各渠道时 authorized），不传 stopWhen 或 report_every_occurrence；只读回报省略 router_follow_up，只有要求持续核查指定任务直到完成时才用 stopWhen:{taskIds:[...]}，明确要每轮回报才设 report_every_occurrence=true。主动跟进不支持按任务完成自动停止；如果用户同时要求主动推进和自动停止，说明这个限制，不伪称已安排自动停止，也不把主动推进替换成只读回报。只在用户要后台核查、不指定或明确不要回报时，使用 delivery_mode=silent，内部结清而不发送；需要回原会话时使用 origin（默认）。'
-export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,prepareReply,correctMessage,forwardShared,importShared,publishShared,maintainShared,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,learnFromSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
+export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,prepareReply:freezeReply,correctMessage,forwardShared,importShared,publishShared,maintainShared,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,learnFromSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
   const {conversationId,generation}=binding
+  const prepareReply=(args,exec)=>freezeReply({...args,outboundId:reassessedReplyId(args.outboundId,args.assessmentRef?.replacementId)},exec)
   const current=async exec=>{
     const state=await query('router.get',{conversationId})
     if(exec.agent.id!==binding.sessionId||state?.generation!==generation||state.phase!=='active')fail('ROUTER_GENERATION_STALE')
@@ -493,7 +494,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const send=['resident_router_reply','resident_channel_send'].includes(tool.name)
       const change=['resident_task_action','resident_task_plan'].includes(tool.name)
       if(send||change||tool.name==='resident_router_settle'){
-        const assessmentRef={conversationId,eventId:assessed.id,key:assessed.outcomeAssessment.key,principlesVersion:assessed.outcomeAssessment.principlesVersion}
+        const assessmentRef={conversationId,eventId:assessed.id,key:assessed.outcomeAssessment.key,principlesVersion:assessed.outcomeAssessment.principlesVersion,
+          ...assessed.assessmentReplacement?{replacementId:assessed.id}:{}}
         const snapshot=send||change?await outcomeAssessment.currentSnapshot(conversationId,assessed):null
         if((send||change)&&!snapshot)fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
         args={...args,assessmentRef}
@@ -502,6 +504,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           if(tool.name==='resident_channel_send'&&args.eventId!==assessed.id
             ||tool.name==='resident_router_reply'&&(args.completionEventId??args.outcomeEventId)!==assessed.taskEventId)
             fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
+          const replacement=assessed.assessmentReplacement
+          if(replacement){
+            if((tool.name==='resident_channel_send')!==!!replacement.destinationName)fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
+            if(replacement.destinationName)args={...args,destination:replacement.destinationName,destinationSourceId:replacement.destinationSourceId}
+          }
           // The background draft has only source-conversation context. A
           // directed send uses the Router's destination-specific wording.
           if(tool.name==='resident_router_reply')args={...args,text:decision.text}
@@ -695,7 +702,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   agentCtx.get('systemPrompt').section({name:'resident-router-memory-reconciliation',order:153,text:'同一问题的后续补充、引用保存确认或任务完成后，评估确有相关的既有记忆；接续任务或答复完成结果不无条件读记忆/Skill目录。当前人类消息可按现有工具直接修订；任务完成且确有相关记忆需核对时用resident_memory_review分层读取目录、相关正文与原来源，再用resident_memory_reconcile明确保留、更新或删除。比较的是语义与证据，不按时间或关键词自动覆盖。补充不推翻时整合最新结论和未确认边界；明确推翻时纠正或删除；表面相似实际无关时保留，不误改。任务复盘新增经验不是旧条目已被维护的证明。不要把任务结果或历史引用冒充当前人类消息；需要绑定特定完成证据时用专用端口；也可直接用 resident_memory_remember 的 content 纠正。先提交有证据的回复，不让无关维护阻塞本次答复；结清完成事件前完成必要的相关维护，写失败如实保留失败，不声称成功。'})
   agentCtx.get('systemPrompt').section({name:'resident-router-inspection',order:154,text:'task.inspection 是 Host 发现当前执行失配或中断后的内部复核事件，不是交办或授权。用当前任务和已有收据做短判断；需要深查 Bot 自身执行记录时派异步后台；涉及业务数据、代码、线上日志或业务判断时派执行会话，即使只读。Router 不亲自调查。能安全推进就显式恢复原会话；决定停止就 control(cancelled) 并写具体原因。不要把无输出当卡死，不重复未决副作用。状态已经变化的旧事件只结清。历史 wait-overdue 若结清工具要求 inspectionReviews，按返回的当前修订号和 inspectionKey 记录历史处置；Host 不再扫描等待时长。'})
   agentCtx.get('systemPrompt').section({name:'resident-router-task-outcome',order:153,text:[
-    outcomeAssessment?'本轮事件有 outcomeAssessment 时，后台已经先审结果、再定动作。不要重做决定或另写回复。continue 对指定 taskId 提交 resume（中断/受阻）或 reopen（已完成，sameGoal=true），以工具实际接纳为准；delegate 只为给出的缺项补派一个会话。续跑或补派后结清本事件，不回复。reply/blocked 只提交 decision.text，已有用户指定目的地仍用原投递规则。silent 只内部结清，有依赖才按证据评估。提交工具前核对最新上下文；过期结论不可发送。':'',
+    outcomeAssessment?'本轮事件有 outcomeAssessment 时，后台已经先审结果、再定动作。不要重做决定或另写回复。continue 对指定 taskId 提交 resume（中断/受阻）或 reopen（已完成，sameGoal=true），以工具实际接纳为准；delegate 只为给出的缺项补派一个会话。续跑或补派后结清本事件，不回复。reply/blocked 只提交 decision.text，已有用户指定目的地仍用原投递规则。silent 只内部结清，有依赖才按证据评估。提交工具前核对最新上下文；过期结论不可发送。replaceUnsentReply 表示旧稿未发，按指定工具与原目的地提交本次重新审查的结论。':'',
 
     '收到当前 task.completed 或 task.blocked，先对照原目标核对内部结果的证据和限制；内部结果不走对外回复规则。写结单正文前按 outcomeEventId 对照 taskOutcomeQuestions 的原问题与该事件结果；原问题是已有交办，不是本轮新指令。不要照搬内部摘要或 limitations 字段。按原问题写明已核实的对象与范围；按对方明确要求给必要依据；未要求时，只有影响当前答案或下一步的缺口才进入正文，不在末段罗列未测项。带 taskOutcomeReplies 绑定的 task.inspection 表示本轮技术停止，不是业务决定。若有具体、尚未尝试且获准的独立步骤，沿原会话推进；没有新依据不重复唤醒，明确被拒的请求不改写或换路重送。',
     '无法继续时，默认向原发起人简短说明当前结果和实际卡点；确有下一步就说具体行动；原问题以外的未完成项不主动展开。已有进展不因技术失败而抹掉；不要用能证明另一件事的核验代替本次验收；尚未核实的后续条件不写成已确认的卡点。不照搬内部错误原文、错误码或执行报告。',
