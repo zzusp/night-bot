@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {join} from 'node:path'
+import {GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
 import {createRouterOutcomeAssessment} from '../src/channels/router-outcome-assessment.js'
 import {saveRouterPrinciples,readRouterPrinciples} from '../src/settings/execution-principles.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
@@ -241,4 +242,98 @@ test('ready outcome behind 30 parked outcomes is reviewed, and a stale notificat
  assert.equal(sawStale,true)
  assert.deepEqual(reviewState,['核对样品','新标题'])
  assert.deepEqual(h.sent.map(x=>x.text),['已按最新要求核对样品。'])
+})
+
+
+test('unchanged oversized evidence is recorded and not sent to a provider or retried',async t=>{
+ const timers=[],queued=new Map(),failures=[]
+ let evidence={key:'oversized',evidence:{text:'x'.repeat(256*1024+1)}}
+ const event={id:'outcome',trackOutcome:true}
+ const h=await residentRouterHost(t,()=>({text:'Idle'}))
+ const ctx={get:name=>name==='runtimePaths'?h.host.ctx.runtimePaths:{createDeadlineQueue:()=>({
+   has:id=>queued.has(id),enqueue:(id,spec)=>queued.set(id,spec),close:async()=>queued.clear()
+ })},nativePiProvider:{official:{resolve(){assert.fail('must not call provider for oversized input')}}}}
+ const service=createRouterOutcomeAssessment({ctx,models:()=>({}),schedule:()=>{},
+  query:async()=>evidence,
+  command:async(kind,args)=>{assert.equal(kind,'router.assessment.record');event.outcomeAssessment=args;return {result:{status:'recorded'}}},
+  reportFailure:(_id,err)=>failures.push(err.code),setTimer:(fn,ms)=>{timers.push({fn,ms});return timers.length},clearTimer:()=>{}})
+ t.after(()=>service.close())
+ assert.equal(await service.ready('room',event),false)
+ const spec=queued.get(event.id), value=await spec.run(new AbortController().signal)
+ await spec.settle({status:'completed',value})
+ queued.delete(event.id)
+ assert.deepEqual(timers.map(timer=>timer.ms),[0]);timers[0].fn()
+ assert.equal(await service.ready('room',event),false)
+ assert.equal(queued.size,0)
+ assert.equal(event.outcomeAssessment.decision.action,'unavailable')
+ assert.deepEqual(new Set(failures),new Set(['ROUTER_ASSESSMENT_INPUT_TOO_LARGE']))
+ evidence={key:'reduced',evidence:{text:'short enough'}}
+ assert.equal(await service.ready('room',event),false)
+ assert.ok(queued.has(event.id))
+})
+
+test('Router automatically resumes an admitted outcome past the first inbox page after restart',{timeout:nativeTestTimeout(45000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const message=channelMessage('restart-work',{text:'核查后回复。'})
+ let source,ending=false,resumed=false,submitted=false,seeded=false,eventId
+ const h=await residentRouterHost(t,async body=>{
+  const prompt=requestText(body).join('\n'),tools=requestTools(body),last=latestTool(body)
+  if(prompt.includes('NIGHT_ROUTER_OUTCOME_REVIEW'))return {text:'{"met":["已核查"],"gaps":[]}'}
+  if(prompt.includes('NIGHT_ROUTER_OUTCOME_DECIDE'))return {text:'{"action":"reply","text":"核查完成。"}'}
+  if(tools.includes('task_result'))return last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:'已核查。',evidence:[],limitations:[]}})
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  const outcome=events.find(row=>row.outcomeAssessment)
+  if(outcome){
+   eventId=outcome.id
+   if(!ending){
+    entered.resolve()
+    await release.promise
+    return {text:'旧连接已关闭'}
+   }
+   resumed ||= /继续处理未完成的事项/.test(prompt)
+   if(last==='resident_router_reply'){submitted=true;return settle(events)}
+   return call('resident_router_reply',{operationId:outcome.taskEventId,sourceId:source.sourceId,messageVersion:source.messageVersion,
+    outcomeEventId:outcome.taskEventId,text:'临时稿'})
+  }
+  source=events.find(row=>row.source)??source
+  if(last==='resident_task_plan')return settle(events)
+  return call('resident_task_plan',{operationId:'restart-plan',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[
+   {taskId:'restart-check',title:'核查',objective:'核查',requirements:[],handoff:'核查。'}],dependencies:[]})
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:store=>({...store,
+  query:args=>args.kind==='router.assessment-input'&&args.eventId.startsWith('restart-parked-')?
+   Promise.resolve({key:'parked'}):store.query(args),
+  async command(request){
+   if(request.kind==='task.complete'&&!seeded){
+    seeded=true
+    const conversationId=h.host.ctx.channels.identity(message).sessionId
+    const {version:principlesVersion}=await readRouterPrinciples(h.host.ctx.runtimePaths)
+    const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+    try{
+     const write=db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)')
+     for(let i=0;i<30;i++){
+      const id='restart-parked-'+i
+      write.run(id,JSON.stringify({id,eventId:id,conversationId,kind:'task.completed',state:'pending',trackOutcome:true,
+       taskId:'parked',createdAt:new Date().toISOString(),outcomeAssessment:{key:'parked',principlesVersion,decision:{action:'wait'}}}))
+     }
+    }finally{db.close()}
+   }
+   return store.command(request)
+  }
+ })})
+ await h.receive(message)
+ await entered.promise
+ const agent=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)
+ const closing=h.close()
+ try{await eventually(()=>agent.lifecycle.signal.aborted,'shutdown interrupts the exact admitted Router turn')}
+ finally{ending=true;release.resolve();await closing}
+ await h.restart()
+ await eventually(()=>submitted,'the admitted outcome resumes from its exact checkpoint')
+ await h.service.whenIdle()
+ const conversationId=h.host.ctx.channels.identity(message).sessionId
+ assert.equal(resumed,true)
+ const [settled]=await h.query('router.batch-events',{conversationId,eventIds:[eventId]})
+ assert.equal(settled.state,'consumed')
+ assert.deepEqual(h.sent.map(row=>row.text),['核查完成。'])
 })

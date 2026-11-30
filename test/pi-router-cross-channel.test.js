@@ -112,9 +112,12 @@ test('missing, ambiguous and quote-only destinations never send or fall back to 
 })
 
 test('Work returns its result to Router; only Router sends it to the named group', {timeout:nativeTestTimeout(40000)},async t=>{
-  let workRuns=0,completed,notificationId
+  let workRuns=0,completed,notificationId,verifiedReceiptGate=false
   const h=await residentRouterHost(t,body=>{
     const tools=requestTools(body),last=lastCall(body)
+    const prompt=requestText(body).join('\n')
+    if(prompt.includes('NIGHT_ROUTER_OUTCOME_REVIEW'))return {text:'{"met":["导出核对完成"],"gaps":[]}'}
+    if(prompt.includes('NIGHT_ROUTER_OUTCOME_DECIDE'))return {text:'{"action":"reply","text":"仅供原会话：另有内部核查细节。"}'}
     if(tools.includes('task_result')){
       assert.ok(!tools.includes('resident_channel_send'))
       if(last==='task_result')return {text:'Work done'}
@@ -122,27 +125,34 @@ test('Work returns its result to Router; only Router sends it to the named group
       return call('task_result',{decision:{action:'complete',summary:'导出功能正常。',evidence:[],limitations:[]}})
     }
     const event=requestEnvelope(body,'Router 请求：')?.events[0]
-    if(!event||last==='resident_router_settle')return {text:'Done'}
+    if(!event)return {text:'Done'}
     if(event.kind==='task.completed'){
+      if(last==='resident_router_settle'){
+        if(!/ROUTER_OUTCOME_REPLY_REQUIRED/.test(body.messages.at(-1).content))return {text:'Done'}
+        verifiedReceiptGate=true
+        return send(event,'示例＆验证进度…','导出功能正常。')
+      }
       if(last==='resident_channel_send'){
         completed=event
         notificationId=lastResult(body).notification.id
         return settle(event)
       }
-      return send(event,'示例＆验证进度…','导出功能正常。')
+      return settle(event)
     }
+    if(last==='resident_router_settle')return {text:'Done'}
     if(event.kind==='source.message'&&last!=='resident_task_plan')return call('resident_task_plan',{
       operationId:'check-export',sourceId:event.sourceId,messageVersion:event.messageVersion,
       tasks:[{taskId:'check-export',title:'Check export',objective:'Check export',requirements:[],handoff:'Check export in the fixture.'}],dependencies:[]
     })
     return settle(event)
-  },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
+  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
   await h.host.ctx.channels.registerConversation(resultMessage())
   const message=channelMessage('work',{text:'验证导出功能，结果请发到「示例＆验证进度…」。'})
   await h.receive(message)
   await eventually(()=>notificationId,'Router freezes Work result for the target')
   await h.service.whenIdle()
   assert.equal(workRuns,1)
+  assert.equal(verifiedReceiptGate,true)
   assert.equal((await h.query('notification.get',{notificationId})).state,'delivered')
   const origin=h.host.ctx.channels.identity(message).sessionId
   assert.ok(!(await h.query('router.inbox',{conversationId:origin})).some(event=>event.id===completed.id))

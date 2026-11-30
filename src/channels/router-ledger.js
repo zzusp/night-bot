@@ -668,7 +668,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const current=assessmentInput(a.conversationId,a.eventId)
       if(!current||current.key!==a.key)return changed({status:'stale'})
       const row=read('router_inbox',a.eventId)
-      row.outcomeAssessment={key:a.key,principlesVersion:a.principlesVersion,review:a.review,decision:a.decision}
+      row.outcomeAssessment={key:a.key,principlesVersion:a.principlesVersion,review:a.review,decision:a.decision,
+        ...a.failureCode?{failureCode:a.failureCode}:{}}
       write('router_inbox',row)
       return changed({status:'recorded'})
     }
@@ -1148,7 +1149,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(row.deliveryHold||row.sharedHold)fail('ROUTER_EVENT_DELIVERY_HELD')
         const event=row.taskEventId?readEvent(row.taskEventId):null
         if(row.trackOutcome===true){
-          const choice=sharedOutcomes.get(eventId)
+          const choice=sharedOutcomes.get(eventId)??sharedOutcomes.get(row.id)
+          let needsReply=false
           row.outcomeDisposition=outcomeDisposition(row,event)
           if(row.outcomeAssessment){
             const action=row.outcomeAssessment.decision.action
@@ -1158,12 +1160,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             else if(row.outcomeDisposition.kind!=='notification-frozen'){
               const current=assessmentInput(row.conversationId,row.id)
               if(current&&(current.key!==row.outcomeAssessment.key||a.assessmentRef?.eventId===row.id&&a.livePrinciplesVersion!==row.outcomeAssessment.principlesVersion))fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
-              if(current&&['continue','delegate'].includes(action))fail('ROUTER_OUTCOME_ACTION_REQUIRED')
+              if(current&&['continue','delegate','unavailable'].includes(action))fail('ROUTER_OUTCOME_ACTION_REQUIRED')
+              needsReply=!!current&&['reply','blocked'].includes(action)
             }
           }
+          const queued=queueReuseOutcomes(row,event,choice)
+          if(needsReply&&!(choice?.replyOriginal===false&&queued.length))fail('ROUTER_OUTCOME_REPLY_REQUIRED')
           if(choice?.replyOriginal===false&&row.outcomeDisposition.kind==='not-reported'&&currentReuseAudiences(read('tasks',row.taskId,true)).length)
             row.outcomeDisposition={kind:'router-chose-no-reply'}
-          for(const id of queueReuseOutcomes(row,event,choice))reuseConversations.add(id)
+          for(const id of queued)reuseConversations.add(id)
         }else if(sharedOutcomes.has(eventId))fail('ROUTER_REUSE_PROJECTION_INVALID')
         if(event?.kind==='task.inspection'&&event.reason==='wait-overdue'){
           const task=read('tasks',row.taskId),inspection=task.inspection

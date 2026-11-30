@@ -29,14 +29,17 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   const input=await load(conversationId,eventId)
   return input?{input,principle:await principles()}:null
  }
+ const serialized=body=>JSON.stringify(body)
+ const inputProblem=(snapshot,input)=>Buffer.byteLength(input)>256*1024?'ROUTER_ASSESSMENT_INPUT_TOO_LARGE'
+  :containsSecret(input)||containsSecret(snapshot.principle.text)?'ROUTER_ASSESSMENT_INPUT_SENSITIVE':null
+ const unavailable=(snapshot,failureCode)=>({key:snapshot.input.key,principlesVersion:snapshot.principle.version,
+  review:null,decision:{action:'unavailable'},failureCode})
  const currentSnapshot=async (conversationId,event)=>{
   const fresh=await lookup(conversationId,event.id)
   if(fresh?.input.key===event.outcomeAssessment.key&&fresh.principle.version===event.outcomeAssessment.principlesVersion)return fresh.input
  }
- async function runInference(snapshot,body,prompt,schema,signal){
+ async function runInference(snapshot,input,prompt,schema,signal){
   signal.throwIfAborted()
-  const input=JSON.stringify(body)
-  if(Buffer.byteLength(input)>256*1024||containsSecret(input)||containsSecret(snapshot.principle.text))throw fail('ROUTER_ASSESSMENT_INPUT_UNAVAILABLE')
   const resolved=await ctx.nativePiProvider.official.resolve({...models(),signal},{credentials:ctx.get('credentials')})
   signal.throwIfAborted()
   if(!(resolved.modelRuntime instanceof ModelRuntime))throw fail('ROUTER_ASSESSMENT_MODEL_UNAVAILABLE')
@@ -71,10 +74,16 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   queue.enqueue(event.id,{deadlineAt:Date.now()+120000,run:async signal=>{
    const snapshot=await lookup(conversationId,event.id)
    if(!snapshot)return {stale:true}
-   const review=await runInference(snapshot,snapshot.input.evidence,reviewPrompt,reviewSchema,signal)
+   const reviewInput=serialized(snapshot.input.evidence)
+   const reviewProblem=inputProblem(snapshot,reviewInput)
+   if(reviewProblem)return unavailable(snapshot,reviewProblem)
+   const review=await runInference(snapshot,reviewInput,reviewPrompt,reviewSchema,signal)
    const latest=await lookup(conversationId,event.id)
    if(latest?.input.key!==snapshot.input.key||latest.principle.version!==snapshot.principle.version)return {stale:true}
-   const decision=await runInference(latest,{...latest.input.evidence,review},decisionPrompt,decisionSchema,signal)
+   const decisionInput=serialized({...latest.input.evidence,review})
+   const decisionProblem=inputProblem(latest,decisionInput)
+   if(decisionProblem)return unavailable(latest,decisionProblem)
+   const decision=await runInference(latest,decisionInput,decisionPrompt,decisionSchema,signal)
    const nextStep=review.gaps.some(gap=>gap.nextStep.trim())
    if(decision.action==='continue'&&(!latest.input.evidence.allowedTaskIds.includes(decision.taskId)||!nextStep)
      ||decision.action==='delegate'&&!nextStep
@@ -93,7 +102,10 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
    if(closed||status==='interrupted')return
    if(status==='completed'){
     try{
-     if(!value.stale)await command('router.assessment.record',{conversationId,eventId:event.id,...value})
+     if(!value.stale){
+      const receipt=await command('router.assessment.record',{conversationId,eventId:event.id,...value})
+      if(value.failureCode&&receipt.result.status==='recorded')reportFailure(conversationId,fail(value.failureCode))
+     }
      attempts.delete(event.id)
      retry(conversationId,event.id,0)
      return
@@ -114,8 +126,10 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   if(!eligible(event))return true
   const snapshot=await lookup(conversationId,event.id)
   if(!snapshot)return true
-  if(event.outcomeAssessment?.key===snapshot.input.key&&event.outcomeAssessment.principlesVersion===snapshot.principle.version)
-   return event.outcomeAssessment.decision.action!=='wait'
+  if(event.outcomeAssessment?.key===snapshot.input.key&&event.outcomeAssessment.principlesVersion===snapshot.principle.version){
+   if(event.outcomeAssessment.failureCode)reportFailure(conversationId,fail(event.outcomeAssessment.failureCode))
+   return !['wait','unavailable'].includes(event.outcomeAssessment.decision.action)
+  }
   if((inFlight.get(conversationId)??0)<4&&!queue.has(event.id)&&!scheduledRetries.has(event.id)&&(attempts.get(event.id)??0)<2)submit(conversationId,event)
   return false
  },close(){closed=true;for(const timer of scheduledRetries.values())clearTimer(timer);return queue.close()}}
