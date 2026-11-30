@@ -242,7 +242,6 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   async function drain(conversationId){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const owner=await open(),row=await adopt(conversationId)
-    let inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
     const pending=pendingBusinessInputs(owner.agent)[0]
     if(pending&&pending.source.conversationId!==conversationId){
       // A crash may leave just the durable enqueue. It has not entered Pi.
@@ -253,6 +252,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       else if(!requests.has(pending.source.conversationId))schedule(pending.source.conversationId).catch(()=>failedPending.add(pending.id))
       return true
     }
+    let page, inbox
+    if(outcomeAssessment&&pending?.source.kind==='conversation-router'){
+      const deliverable=await query('router.inbox',{conversationId,eventIds:pending.source.eventIds,deliverable:true})
+      const byId=new Map(deliverable.map(event=>[event.id,event]))
+      inbox=pending.source.eventIds.map(id=>byId.get(id)).filter(Boolean)
+    }else if(outcomeAssessment){
+      page=await query('router.inbox-page',{conversationId})
+      inbox=page.events
+    }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length){
       const latest=owner.session.sessionManager.getBranch().findLast(entry=>entry.customType==='night.business-input')
       const candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
@@ -272,26 +280,39 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       &&entry.details?.source?.conversationId===conversationId&&entry.details.source.kind==='conversation-router'){
       for(const id of entry.details.source.eventIds??[])packetOf.set(id,entry.details.packetId)
     }
-    const alreadyAdmitted=inbox.filter(event=>packetOf.has(event.id)&&!event.reviewedPacketIds?.includes(packetOf.get(event.id)))
-    if(alreadyAdmitted.length){
-      if(!pending&&await resumeInterrupted(owner,row,inbox,alreadyAdmitted))return true
-      const eventIds=alreadyAdmitted.map(event=>event.id)
-      for(const packetId of new Set(eventIds.map(id=>packetOf.get(id))))await command('router.shared.hold',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,packetId,eventIds:eventIds.filter(id=>packetOf.get(id)===packetId)})
-      inbox=inbox.filter(event=>!eventIds.includes(event.id))
-      errors.set(conversationId,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
+    let handledAdmitted=false
+    async function excludeAdmitted(events){
+      const admitted=events.filter(event=>packetOf.has(event.id)&&!event.reviewedPacketIds?.includes(packetOf.get(event.id)))
+      if(!admitted.length)return events
+      handledAdmitted=true
+      const holds=[]
+      for(const event of admitted){
+        if(!pending&&outcomeAssessment&&event.outcomeAssessment&&
+          await outcomeAssessment.retryStalePacket(conversationId,row.generation,GLOBAL_ROUTER_SESSION,event,packetOf.get(event.id)))continue
+        holds.push(event.id)
+      }
+      for(const packetId of new Set(holds.map(id=>packetOf.get(id))))await command('router.shared.hold',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,packetId,eventIds:holds.filter(id=>packetOf.get(id)===packetId)})
+      if(holds.length)errors.set(conversationId,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
+      const ids=new Set(admitted.map(event=>event.id))
+      return events.filter(event=>!ids.has(event.id))
     }
+    const alreadyAdmitted=inbox.filter(event=>packetOf.has(event.id)&&!event.reviewedPacketIds?.includes(packetOf.get(event.id)))
+    if(alreadyAdmitted.length&&!pending&&await resumeInterrupted(owner,row,inbox,alreadyAdmitted))return true
+    inbox=await excludeAdmitted(inbox)
     if(outcomeAssessment&&!pending){
       const ready=[]
-      for(const event of inbox)if(await outcomeAssessment.ready(conversationId,event))ready.push(event)
-      // Read the newest user requests before applying a queued assessment, so
-      // task supplements can invalidate the reviewed snapshot before any action.
-      if(inbox.length===30&&ready.length<30){
-        const freshId=await query('router.independent-source',{conversationId,eventIds:inbox.map(event=>event.id)})
-        if(freshId){const [fresh]=await query('router.batch-events',{conversationId,eventIds:[freshId]});if(fresh?.state==='pending')ready.push(fresh)}
+      for(;;){
+        for(const event of inbox){
+          if(await outcomeAssessment.ready(conversationId,event))ready.push(event)
+          if(ready.length===30)break
+        }
+        if(!page?.next||ready.length>=30)break
+        page=await query('router.inbox-page',{conversationId,after:page.next})
+        inbox=await excludeAdmitted(page.events)
       }
       inbox=[...ready.filter(event=>event.kind==='source.message'),...ready.filter(event=>event.kind!=='source.message')]
     }
-    if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return alreadyAdmitted.length>0}
+    if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return handledAdmitted}
     let batch=routerModelBatch(row,inbox),packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
     if(pending){
       batch=inbox.filter(event=>pending.source.eventIds.includes(event.id))
@@ -316,7 +337,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     check()
     const unreconciled=(await query('router.batch-events',{conversationId,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending')
     if(unreconciled.length){
-      const ids=unreconciled.map(event=>event.id)
+      const ids=[]
+      for(const event of unreconciled){
+        const original=batch.find(item=>item.id===event.id)
+        if(outcomeAssessment&&original.outcomeAssessment&&await outcomeAssessment.retryStalePacket(
+          conversationId,row.generation,GLOBAL_ROUTER_SESSION,original,packet.id))continue
+        ids.push(event.id)
+      }
+      if(!ids.length)return true
       if(owner.agent.admission.status(packet.id)==='admitted'){
         await command('router.shared.hold',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id,eventIds:ids})
         errors.set(conversationId,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))

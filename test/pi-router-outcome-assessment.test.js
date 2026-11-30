@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {join} from 'node:path'
+import {createRouterOutcomeAssessment} from '../src/channels/router-outcome-assessment.js'
 import {saveRouterPrinciples,readRouterPrinciples} from '../src/settings/execution-principles.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
@@ -126,4 +129,116 @@ test('missing requirement makes Router continue the same goal and cannot send a 
  assert.equal(rounds,2)
  assert.equal(reviewed.size,2);assert.deepEqual(decided,reviewed)
  assert.deepEqual(h.sent.map(x=>x.text),['两种格式都通过了。'])
+})
+
+
+test('assessment retries itself after both a short delay and a cooldown', async t=>{
+ const timers=new Map(),queued=new Map(),wakes=[],delays=[]
+ const h=await residentRouterHost(t,()=>({text:'Idle'}))
+ const task={id:'pending-result',trackOutcome:true}
+ const ctx={get:name=>name==='runtimePaths'?h.host.ctx.runtimePaths:{createDeadlineQueue:()=>({
+   has:id=>queued.has(id),
+   enqueue:(id,spec)=>queued.set(id,spec),
+   close:async()=>queued.clear()
+ })}}
+ const service=createRouterOutcomeAssessment({ctx,models:()=>({}),command:async()=>{},query:async()=>({key:'evidence'}),
+  schedule:async id=>{wakes.push(id);await service.ready(id,task)},
+  setTimer:(fn,ms)=>{delays.push(ms);const id=Symbol();timers.set(id,fn);return id},clearTimer:id=>timers.delete(id)})
+ t.after(()=>service.close())
+ const failReview=async()=>{
+  const spec=queued.get(task.id)
+  assert.ok(spec)
+  await spec.settle({status:'failed'})
+  queued.delete(task.id)
+ }
+ const expire=async()=>{
+  const [id,fn]=timers.entries().next().value
+  timers.delete(id);fn()
+  await eventually(()=>queued.has(task.id),'retry has independently submitted review')
+ }
+ assert.equal(await service.ready('room',task),false)
+ await failReview();await expire()
+ await failReview();await expire()
+ assert.deepEqual(delays,[1000,120000])
+ assert.deepEqual(wakes,['room','room'])
+ await failReview();await service.close()
+ assert.equal(timers.size,0)
+})
+
+test('ready outcome behind 30 parked outcomes is reviewed, and a stale notification freeze is retried', {timeout:nativeTestTimeout(45000)},async t=>{
+ let source,seeded=false,blockedFreeze=false,inserted=0,reran=false,sawStale=false
+ const message=channelMessage('work',{text:'核对样品，完成后回复。'})
+ const reviewState=[]
+ const h=await residentRouterHost(t,body=>{
+  const texts=requestText(body).join('\n'),tools=requestTools(body),last=latestTool(body)
+  if(texts.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+   const input=JSON.parse(body.messages.at(-1).content)
+   reviewState.push(input.title)
+   return {text:JSON.stringify({met:['已核对样品'],gaps:[]})}
+  }
+  if(texts.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
+   const input=JSON.parse(body.messages.at(-1).content)
+   return {text:JSON.stringify({action:'reply',text:input.title==='新标题'?'已按最新要求核对样品。':'过时答复，不应发送。'})}
+  }
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Work done'}
+   return call('task_result',{decision:{action:'complete',summary:'样品已核对。',evidence:[],limitations:[]}})
+  }
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  const outcome=events.find(row=>row.outcomeAssessment)
+  if(outcome){
+   if(last==='resident_router_reply'){
+    if(outcome.outcomeAssessment.decision.text.startsWith('过时')){
+     sawStale=true
+     assert.match(body.messages.at(-1)?.content,/ROUTER_OUTCOME_ASSESSMENT_STALE/)
+    }else reran=true
+    return settle(events)
+   }
+   return call('resident_router_reply',{operationId:outcome.taskEventId,sourceId:source.sourceId,messageVersion:source.messageVersion,
+    outcomeEventId:outcome.taskEventId,text:'不使用路由临时稿。'})
+  }
+  source=events.find(row=>row.source)??source
+  if(last==='resident_task_plan')return settle(events)
+  return call('resident_task_plan',{operationId:'plan-sample',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[
+   {taskId:'sample',title:'核对样品',objective:'核对样品',requirements:[],handoff:'核对样品。'}],dependencies:[]})
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:store=>({...store,
+  query:args=>args.kind==='router.assessment-input'&&args.eventId.startsWith('parked-')?
+   Promise.resolve({key:'parked'}):store.query(args),
+  async command(request){
+   if(request.kind==='task.complete'&&!seeded){
+    seeded=true
+    const conversationId=h.host.ctx.channels.identity(message).sessionId
+    const {version:principlesVersion}=await readRouterPrinciples(h.host.ctx.runtimePaths)
+    const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+    try{
+     const write=db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)')
+     for(let i=0;i<30;i++){
+      const id='parked-'+i
+      write.run(id,JSON.stringify({id,eventId:id,conversationId,kind:'task.completed',state:'pending',trackOutcome:true,
+       taskId:'parked',createdAt:new Date().toISOString(),outcomeAssessment:{key:'parked',principlesVersion,decision:{action:'wait'}}}))
+      inserted++
+     }
+    }finally{db.close()}
+   }
+   if(request.kind==='notification.prepare'&&request.args.assessmentRef&&!blockedFreeze){
+    // Simulate a relevant task change after the Router's check, at the last
+    // possible point before the durable transaction. The outcome remains live.
+    blockedFreeze=true
+    const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+    try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.title','新标题') WHERE id=?").run('sample')}
+    finally{db.close()}
+    await assert.rejects(store.command(request),{code:'ROUTER_OUTCOME_ASSESSMENT_STALE'})
+    throw Object.assign(new Error('ROUTER_OUTCOME_ASSESSMENT_STALE'),{code:'ROUTER_OUTCOME_ASSESSMENT_STALE'})
+   }
+   return store.command(request)
+  }
+ })})
+ await h.receive(message)
+ await eventually(()=>reran,'later outcome gets a fresh review and freezes only the current answer')
+ await h.service.whenIdle()
+ assert.equal(inserted,30)
+ assert.equal(sawStale,true)
+ assert.deepEqual(reviewState,['核对样品','新标题'])
+ assert.deepEqual(h.sent.map(x=>x.text),['已按最新要求核对样品。'])
 })

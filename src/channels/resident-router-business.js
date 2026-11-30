@@ -492,8 +492,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const decision=assessed.outcomeAssessment.decision
       const send=['resident_router_reply','resident_channel_send'].includes(tool.name)
       const change=['resident_task_action','resident_task_plan'].includes(tool.name)
-      if(send||change){
-        if(!await outcomeAssessment.valid(conversationId,assessed))fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
+      if(send||change||tool.name==='resident_router_settle'){
+        const assessmentRef={conversationId,eventId:assessed.id,key:assessed.outcomeAssessment.key,principlesVersion:assessed.outcomeAssessment.principlesVersion}
+        const snapshot=send||change?await outcomeAssessment.currentSnapshot(conversationId,assessed):null
+        if((send||change)&&!snapshot)fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
+        args={...args,assessmentRef}
         if(send){
           if(!['reply','blocked'].includes(decision.action))fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
           if(tool.name==='resident_channel_send'&&args.eventId!==assessed.id
@@ -505,13 +508,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           if(decision.action==='continue'){
             if(tool.name!=='resident_task_action'||args.taskId!==decision.taskId||!['resume','reopen','supplement'].includes(args.kind))
               fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
+            const reviewed=snapshot.evidence.team?.members.find(member=>member.taskId===args.taskId)
+              ??(args.taskId===snapshot.evidence.taskId?snapshot.evidence.taskState:null)
+            if(!reviewed)fail('ROUTER_OUTCOME_ASSESSMENT_STALE')
             const currentTask=await query('task.get',{taskId:args.taskId})
-            const original=await query('source.get',{sourceId:outcomeOriginId(currentTask)})
+            const original=currentTask&&await query('source.get',{sourceId:outcomeOriginId(currentTask)})
             if(!original)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
             const {objective,title,requirements,request,text,control,milestone,replaceActiveGoalQuote,...unchangedGoal}=args
-            const kind=currentTask.status==='completed'?'reopen':currentTask.drained?'resume':'supplement'
+            const kind=reviewed.status==='completed'?'reopen':reviewed.drained?'resume':'supplement'
             args={...unchangedGoal,kind,operationId:assessmentOperationId(assessed),sourceId:original.sourceId,messageVersion:original.version,
-              expectedRequirementRevision:currentTask.requirementRevision,expectedControlRevision:currentTask.controlRevision,
+              expectedRequirementRevision:reviewed.requirementRevision,expectedControlRevision:reviewed.controlRevision,
               ...(kind==='reopen'?{sameGoal:true}:{}),handoff:decision.handoff}
           }else if(decision.action==='delegate'){
             if(tool.name!=='resident_task_plan'||args.tasks.length!==1||args.dependencies.length)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')

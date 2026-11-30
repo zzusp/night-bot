@@ -1904,6 +1904,8 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       const task = ['triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','topic-reply', 'fixed-topic-reply', 'routing-clarification'].includes(a.kind) ? null : get('dynamic_tasks', a.taskId), id = text(a.notificationId, 'notificationId')
       if (!['question','status','triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','topic-reply','fixed-topic-reply','routing-clarification'].includes(a.kind)) fail('DYNAMIC_ARGUMENT_INVALID', 'kind')
       integer(a.requirementRevision, 'requirementRevision')
+      if(a.assessmentRef)routerLedger.assertAssessmentEffect(a.assessmentRef,
+        a.kind==='cross-channel-reply'?a.payload?.crossChannelRequest?.conversationId:a.payload?.conversationId,'notify',undefined,id)
       // 在实际冻结事务中再次核对当前代际和来源。
       if(a.kind==='schedule-reply'){
         if(a.taskId||!Number.isSafeInteger(a.routerGeneration))fail('ROUTER_SCHEDULE_REPLY_INVALID')
@@ -2358,7 +2360,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
     async command(command) {
       record(command); const id = text(command.id, 'id'), kind = text(command.kind, 'kind'), args = record(command.args ?? {})
       if (kind.startsWith('coordination.') || kind.startsWith('task.coordination.')) fail('INDEPENDENT_COORDINATION_RETIRED')
-      const businessArgs=['router.plan','router.task-action','router.evaluate','router.settle'].includes(kind)?Object.fromEntries(Object.entries(args).filter(([key])=>!['generation','sessionId','agent','hostLiveBinding'].includes(key))):args
+      const businessArgs=['router.plan','router.task-action','router.evaluate','router.settle'].includes(kind)?Object.fromEntries(Object.entries(args).filter(([key])=>!['generation','sessionId','agent','hostLiveBinding','livePrinciplesVersion'].includes(key))):args
       const requestDigest = digest({ kind, args:businessArgs })
       return clone(transaction(() => {
         const previous = readReceiptRow(db, id)

@@ -20,7 +20,7 @@ const decisionPrompt='NIGHT_ROUTER_OUTCOME_DECIDE。根据已经完成的审查�
 const fail=code=>Object.assign(new Error(code),{code})
 const eligible=event=>event.trackOutcome===true&&!event.suppressChannelOutcome&&!event.schedule
 
-export function createRouterOutcomeAssessment({ctx,query,command,models,schedule,reportFailure=()=>{}}){
+export function createRouterOutcomeAssessment({ctx,query,command,models,schedule,reportFailure=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
  const queue=ctx.get('jobs').createDeadlineQueue({kind:'router-outcome-assessment',label:'Router outcome review and decision',
   outputLimitBytes:8192,concurrency:2,timeoutMs:90000})
  const principles=()=>readRouterPrinciples(ctx.get('runtimePaths'))
@@ -29,10 +29,9 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   const input=await load(conversationId,eventId)
   return input?{input,principle:await principles()}:null
  }
- const valid=async (conversationId,event)=>{
-  if(!eligible(event)||!event.outcomeAssessment)return true
+ const currentSnapshot=async (conversationId,event)=>{
   const fresh=await lookup(conversationId,event.id)
-  return fresh?.input.key===event.outcomeAssessment.key&&fresh.principle.version===event.outcomeAssessment.principlesVersion
+  if(fresh?.input.key===event.outcomeAssessment.key&&fresh.principle.version===event.outcomeAssessment.principlesVersion)return fresh.input
  }
  async function runInference(snapshot,body,prompt,schema,signal){
   signal.throwIfAborted()
@@ -52,12 +51,23 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   return schema.parse(JSON.parse(text))
  }
  let closed=false
- const attempts=new Map(),scheduledRetries=new Map(),retryAfter=new Map()
+ const attempts=new Map(),scheduledRetries=new Map(),inFlight=new Map()
  const wake=id=>{if(!closed)void Promise.resolve().then(()=>schedule(id)).catch(error=>reportFailure(id,error))}
+ function retry(conversationId,eventId,delay,reset=false){
+  const tick=()=>{
+   scheduledRetries.delete(eventId)
+   // A timed-out producer may still be unwinding. Wake once its slot is free.
+   if(queue.has(eventId)){retry(conversationId,eventId,1000,reset);return}
+   if(reset)attempts.delete(eventId)
+   wake(conversationId)
+  }
+  const timer=setTimer(tick,delay);timer?.unref?.();scheduledRetries.set(eventId,timer)
+ }
  function submit(conversationId,event){
   if(closed)return
   const count=(attempts.get(event.id)??0)+1
   attempts.set(event.id,count)
+  inFlight.set(conversationId,(inFlight.get(conversationId)??0)+1)
   queue.enqueue(event.id,{deadlineAt:Date.now()+120000,run:async signal=>{
    const snapshot=await lookup(conversationId,event.id)
    if(!snapshot)return {stale:true}
@@ -77,29 +87,36 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
    if(final.version!==snapshot.principle.version)return {stale:true}
    return {key:snapshot.input.key,principlesVersion:snapshot.principle.version,review,decision}
   },settle:async({status,value})=>{
+   const remaining=inFlight.get(conversationId)-1
+   if(remaining>0)inFlight.set(conversationId,remaining)
+   else inFlight.delete(conversationId)
    if(closed||status==='interrupted')return
-   if(status!=='completed'){
-    reportFailure(conversationId,fail('ROUTER_ASSESSMENT_'+status.toUpperCase().replaceAll('-','_')))
-    if(count<2){
-     const timer=setTimeout(()=>{scheduledRetries.delete(event.id);wake(conversationId)},1000)
-     timer.unref?.();scheduledRetries.set(event.id,timer)
-    }else retryAfter.set(event.id,Date.now()+120000)
-    return
-   }
-   retryAfter.delete(event.id);attempts.delete(event.id)
-   if(!value.stale)await command('router.assessment.record',{conversationId,eventId:event.id,...value})
-   // Let the queue release this event before a stale result is offered again.
-   setTimeout(()=>wake(conversationId),0).unref?.()
+   if(status==='completed'){
+    try{
+     if(!value.stale)await command('router.assessment.record',{conversationId,eventId:event.id,...value})
+     attempts.delete(event.id)
+     retry(conversationId,event.id,0)
+     return
+    }catch(error){reportFailure(conversationId,error)}
+   }else reportFailure(conversationId,fail('ROUTER_ASSESSMENT_'+status.toUpperCase().replaceAll('-','_')))
+   retry(conversationId,event.id,count<2?1000:120000,count>=2)
   }})
  }
- return {eligible,valid,async ready(conversationId,event){
+ async function retryStalePacket(conversationId,generation,sessionId,event,packetId){
+  if(!event.outcomeAssessment)return false
+  const {key,principlesVersion}=event.outcomeAssessment
+  const {version:livePrinciplesVersion}=await principles()
+  const receipt=await command('router.assessment.retry',{conversationId,generation,sessionId,eventId:event.id,packetId,
+   key,principlesVersion,livePrinciplesVersion})
+  return receipt.result.released
+ }
+ return {eligible,currentSnapshot,retryStalePacket,async ready(conversationId,event){
   if(!eligible(event))return true
   const snapshot=await lookup(conversationId,event.id)
   if(!snapshot)return true
   if(event.outcomeAssessment?.key===snapshot.input.key&&event.outcomeAssessment.principlesVersion===snapshot.principle.version)
    return event.outcomeAssessment.decision.action!=='wait'
-  if(retryAfter.get(event.id)<=Date.now()){retryAfter.delete(event.id);attempts.delete(event.id)}
-  if(!queue.has(event.id)&&!scheduledRetries.has(event.id)&&(attempts.get(event.id)??0)<2)submit(conversationId,event)
+  if((inFlight.get(conversationId)??0)<4&&!queue.has(event.id)&&!scheduledRetries.has(event.id)&&(attempts.get(event.id)??0)<2)submit(conversationId,event)
   return false
- },close(){closed=true;for(const timer of scheduledRetries.values())clearTimeout(timer);return queue.close()}}
+ },close(){closed=true;for(const timer of scheduledRetries.values())clearTimer(timer);return queue.close()}}
 }
