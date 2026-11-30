@@ -76,15 +76,26 @@ test('pre-existing files are preserved and unsafe output links fail closed',asyn
  await g.runner.tick();assert.equal(g.runner.lastError,'WORK_LOG_PATH_UNSAFE');assert.deepEqual(await readdir(outside),[])
  const h=await fixture(t);await mkdir(join(h.paths.workLogs,'2026/11'),{recursive:true});await writeFile(join(h.root,'original'),'do not overwrite');await link(join(h.root,'original'),h.file('2026-11-10'));await h.runner.tick();assert.equal(h.runner.lastError,'WORK_LOG_PATH_UNSAFE')
 })
+const scheduleWrite=(id,timestamp,toolName,receipt,isError=false)=>({id,timestamp,type:'message',
+ message:{role:'toolResult',toolName,isError,content:[{type:'text',text:JSON.stringify(receipt)}]}})
 function storeFixture({sources=[],tasks=[],decisions=[],events=[]}={}){return {query:async query=>{if(query.kind==='source.list')return sources;if(query.kind==='task.list')return tasks;if(query.kind==='task.decisions')return {decisions:decisions.filter(row=>row.taskId===query.taskId),nextBefore:null};if(query.kind==='task.events')return {events,nextCursor:events.length,hasMore:false};throw Error(query.kind)}}}
 test('factual report includes exact-day progress, registered next-day plans and blockers without inventing commitments',async()=>{
  const day='2026-11-10',at=day+'T12:00:00Z',cutoff=Date.parse(day+'T23:59:00Z')
  const store=storeFixture({sources:[{sourceId:'a',text:'先核验',receivedAt:at},{sourceId:'late',text:'tomorrow',receivedAt:'2026-11-11T00:00Z'}],tasks:[{taskId:'task',title:'部署核验',createdAt:at}],decisions:[{taskId:'task',id:'decision',recordedAt:at,decision:{action:'wait',summary:'核验已开始',question:'等待确认环境'}}],events:[]})
- const schedule={catalog:async()=>[{id:'plan',status:'active',scheduledAt:'2026-11-11T09:00Z',title:'检查核验结果',prompt:'private internal framing'},{id:'later',status:'active',scheduledAt:'2026-11-12T09:00Z',title:'not tomorrow'}]}
- const evidence=await collectWorkLogEvidence({store,schedule,day,timezone:'UTC',cutoff})
+ const header={id:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE,generation:1,runtimeOwner:'conversation-router'}
+ const entries=[
+  scheduleWrite('plan',at,'platform_schedule_submit',{scheduleId:'original',status:'scheduled',at:'2026-11-11T09:00Z',prompt:'private internal framing'}),
+  scheduleWrite('later',at,'platform_schedule_submit',{scheduleId:'later',status:'scheduled',at:'2026-11-12T09:00Z'}),
+  scheduleWrite('cancelled-entry',at,'platform_schedule_submit',{scheduleId:'cancelled',status:'scheduled',at:'2026-11-11T09:00Z'}),
+  scheduleWrite('cancel',day+'T13:00Z','platform_schedule_delete',{scheduleId:'cancelled',status:'cancelled'}),
+  scheduleWrite('error',day+'T14:00Z','platform_schedule_submit',{scheduleId:'error',status:'scheduled',at:'2026-11-11T09:00Z'},true),
+  scheduleWrite('new-plan','2026-11-11T00:00Z','platform_schedule_update',{scheduleId:'original',status:'updated',at:'2026-11-11T10:00Z'})]
+ const persistence={list:async()=>[],stat:async()=>({header}),readNative:async()=>({header,entries})}
+ const evidence=await collectWorkLogEvidence({store,persistence,day,timezone:'UTC',cutoff,observedAt:Date.parse('2026-11-11T00:00Z')})
  assert.equal(evidence.messages.length,1);assert.equal(evidence.plans.length,1);assert.equal(evidence.blockers.length,1)
- const body=renderWorkLog({day,timezone:'UTC',cutoff,evidence});assert.match(body,/进展来源：decision/);assert.match(body,/排期来源：plan/);assert.doesNotMatch(body,/核验已开始|检查核验结果|private internal framing/);assert.doesNotMatch(body,/not tomorrow|tomorrow/)
- const historical=await collectWorkLogEvidence({store,schedule,day,timezone:'UTC',cutoff:Date.parse('2026-11-12T12:00Z')});assert.equal(historical.plans.length,0);assert.equal(historical.blockers[0].historical,true)
+ assert.deepEqual(evidence.plans,[{id:'plan',at,text:'已登记排期 original（计划执行：2026-11-11 09:00）'}])
+ const body=renderWorkLog({day,timezone:'UTC',cutoff,evidence});assert.match(body,/进展来源：decision/);assert.match(body,/排期来源：plan/);assert.doesNotMatch(body,/核验已开始|private internal framing|new-plan|cancelled-entry/)
+ const historical=await collectWorkLogEvidence({store,persistence,day,timezone:'UTC',cutoff,observedAt:Date.parse('2026-11-12T12:00Z')});assert.deepEqual(historical.plans,evidence.plans);assert.equal(historical.blockers[0].historical,true)
 })
 test('redaction removes known credentials, secret fields, private keys and executable Markdown',async()=>{
  const value='opaque-provider-key password: not-save\nBearer abcdef\nhttps://name:pass@site.test/?token=secret\n![remote](https://site.test/x) <script>x</script>\n-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----'

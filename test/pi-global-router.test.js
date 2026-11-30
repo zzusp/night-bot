@@ -1304,3 +1304,29 @@ test('daily evidence reads actual committed Router decisions', {timeout:nativeTe
  assert.ok(facts.some(fact=>fact.kind==='router-input'))
  assert.ok(facts.some(fact=>fact.kind==='router-tool-result'&&fact.text.includes('resident_router_settle')))
 })
+
+test('daily review uses a recorded completion even when the task was reopened before review',{timeout:nativeTestTimeout(45000)},async t=>{
+ const h=await residentRouterHost(t,body=>{
+  if(taskInput(body))return decision('Verified product result')
+  const input=requestEnvelope(body,'Router 请求：')
+  return input&&lastCall(body)!=='resident_router_settle'?settle(input):{text:'Done'}
+ },{config:{globalRouter:true}})
+ const {taskId}=await h.service.createTask({requestId:'historic-review-after-reopen',objective:'Verify originally requested result'})
+ await h.service.whenIdle()
+ const old=await h.query('task.get',{taskId})
+ assert.equal(old.status,'completed');assert.ok(old.drained)
+ await h.service.reopenTask({taskId,requestId:'a-new-round',context:'Recheck the updated result'})
+ await h.service.whenIdle()
+ const newer=await h.query('task.get',{taskId})
+ assert.notEqual(newer.completion?.commandId,old.completion.commandId)
+ const seen=[],reflection=h.host.ctx.reflection
+ reflection.review=async(source,event)=>{
+  assert.equal(await source.validate(),true)
+  seen.push({id:event.commandId,run:source.taskSnapshot.runSequence})
+  return true
+ }
+ reflection.maintenance.scheduleDailyReview=async()=>{}
+ const cutoff=Date.parse(old.completion.at),day=old.completion.at.slice(0,10)
+ assert.deepEqual(await h.service.curateDailyReview({day,timezone:'UTC',cutoff,firstReviewDay:day}),[])
+ assert.deepEqual(seen,[{id:old.completion.commandId,run:old.runSequence}])
+})

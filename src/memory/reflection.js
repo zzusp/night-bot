@@ -84,7 +84,7 @@ export default class Reflection extends Service {
   async state(scope){return this.host.memory.store.locked(scope,async()=>JSON.parse(await readRegular(join(this.directory(scope),'state.json'))??'{"version":1,"reviews":{},"skills":{}}'))}
   directory(scope){return join(this.host.memory.store.directory(scope),'evolution')}
   async review(source,event){
-    const task=await source.store.query({kind:'task.get',taskId:event.taskId})
+    const task=source.taskSnapshot??await source.store.query({kind:'task.get',taskId:event.taskId})
     if(!task||source.validate&&!await source.validate(task,event)||task.archiveRestore?.reviewRequired||task.archiveRestore?.completionEventIds?.includes(event.id)||typeof source.ownerActorId!=='string')return true
     const binding={actorId:task.ownerActorId??source.ownerActorId,...task.groupId&&task.metadata?.channelType!=='chat'?{groupId:task.metadata?.memoryGroupId??task.groupId,groupWrite:true}:{}}
     const scope=memoryScope(binding,{scope:binding.groupId?'group':'personal'},true),directory=this.directory(scope),id=hash(event.id)
