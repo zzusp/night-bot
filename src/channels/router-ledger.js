@@ -1364,12 +1364,28 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(!Array.isArray(q.eventIds)||!q.eventIds.length||q.eventIds.length>30||new Set(q.eventIds).size!==q.eventIds.length)fail('ROUTER_ARGUMENT_INVALID')
       return q.eventIds.map(id=>{const row=read('router_inbox',required(id),true);if(!row||row.conversationId!==q.conversationId)fail('ROUTER_EVENT_SCOPE');return inboxEvent(row)})
     }
+    if(q.kind==='router.queue-heads'){
+      return db.prepare(`WITH eligible AS (
+        SELECT json_extract(body,'$.conversationId') AS id, json_extract(body,'$.createdAt') AS at,
+          json_extract(body,'$.kind') IN ('source.message','operator.message') AS userMessage
+        FROM dynamic_router_inbox
+        WHERE json_extract(body,'$.state')='pending' AND json_extract(body,'$.conversationId') IN (SELECT value FROM json_each(?))
+          AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL
+      ) SELECT id, min(CASE WHEN userMessage THEN at END) AS userAt,
+        min(CASE WHEN NOT userMessage THEN at END) AS internalAt FROM eligible GROUP BY id`).all(JSON.stringify(q.conversationIds))
+    }
     if(q.kind==='router.inbox-page'){
-      const page=db.prepare(`SELECT rowid AS cursor,body FROM dynamic_router_inbox WHERE rowid>?
-        AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending'
-        AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL
-        ORDER BY rowid LIMIT 30`).all(q.after??0,q.conversationId)
-      return {events:page.map(item=>inboxEvent(JSON.parse(item.body))),next:page.length===30?page.at(-1).cursor:null}
+      const page=db.prepare(`WITH eligible AS (
+        SELECT rowid AS cursor,body,
+          CASE WHEN json_extract(body,'$.kind') IN ('source.message','operator.message') THEN 1
+            WHEN json_extract(body,'$.createdAt')<=? THEN 0 ELSE 2 END AS priority
+        FROM dynamic_router_inbox
+        WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending'
+          AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL
+      ) SELECT cursor,body,priority FROM eligible WHERE (priority,cursor)>(?,?) ORDER BY priority,cursor LIMIT 30`)
+        .all(q.priorityBefore??null,q.conversationId,q.afterPriority??-1,q.after??0)
+      const last=page.at(-1)
+      return {events:page.map(item=>inboxEvent(JSON.parse(item.body))),next:page.length===30?{afterPriority:last.priority,after:last.cursor}:null}
     }
     if(q.kind==='router.inbox'){
       const inbox=pendingInbox(q.conversationId,q.deliverable)

@@ -12,6 +12,19 @@ import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,isGlobalRouter} from './router
 export {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fail=code=>Object.assign(new Error(code),{code})
+const ROUTER_INTERNAL_AGE_MS=60000
+const isUserMessage=event=>event.kind==='source.message'||event.kind==='operator.message'
+const aged=(at,now)=>Number.isFinite(Date.parse(at))&&now-Date.parse(at)>=ROUTER_INTERNAL_AGE_MS
+export function selectRouterConversation(heads,now=Date.now(),prioritizeUsers=false){
+  // An aged internal event gets a turn before more user work, without
+  // interrupting a batch already admitted to the shared Router.
+  const candidates=heads.flatMap(row=>[
+    ...!prioritizeUsers&&row.internalAt&&aged(row.internalAt,now)?[{id:row.id,at:row.internalAt,rank:0}]:[],
+    ...row.userAt?[{id:row.id,at:row.userAt,rank:1}]:[],
+    ...row.internalAt?[{id:row.id,at:row.internalAt,rank:2}]:[]
+  ])
+  return candidates.sort((a,b)=>a.rank-b.rank||a.at.localeCompare(b.at))[0]?.id
+}
 
 // Delivery attempts are independent of the business event IDs. Only an
 // explicitly cancelled, never-admitted Pi packet permits a new attempt.
@@ -96,7 +109,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const query=(kind,args={})=>store.query({kind,...args})
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
-  let current,handle,opening,runner,closing,operator,closed=false
+  let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,closed=false
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
     check()
@@ -274,20 +287,24 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       let usable=!failedPending.has(pending.id)
       try{ctx.get('channels').assertGroupTarget(pending.source.conversationId)}catch{usable=false}
       if(!usable){await (pending.source.kind==='conversation-router-held-review'?owner.retireHeldReview(pending.id):owner.retireGlobalRouterPending(pending.id));failedPending.delete(pending.id)}
-      else if(!requests.has(pending.source.conversationId))schedule(pending.source.conversationId).catch(()=>failedPending.add(pending.id))
+      else{
+        resumeNext=pending.source.conversationId
+        if(!requests.has(resumeNext))schedule(resumeNext).catch(()=>failedPending.add(pending.id))
+      }
       return true
     }
     // Process the latest safe checkpoint before admitting any channel's next
     // input. Startup work (including self-check) can arrive in any order.
     if(!pending&&await resumeInterrupted(owner))return true
     const row=await adopt(conversationId)
+    const now=Date.now(),priorityBefore=prioritizeUsers?null:new Date(now-ROUTER_INTERNAL_AGE_MS).toISOString()
     let page, inbox
     if(outcomeAssessment&&pending?.source.kind==='conversation-router'){
       const deliverable=await query('router.inbox',{conversationId,eventIds:pending.source.eventIds,deliverable:true})
       const byId=new Map(deliverable.map(event=>[event.id,event]))
       inbox=pending.source.eventIds.map(id=>byId.get(id)).filter(Boolean)
     }else if(outcomeAssessment){
-      page=await query('router.inbox-page',{conversationId})
+      page=await query('router.inbox-page',{conversationId,priorityBefore})
       inbox=page.events
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length){
@@ -333,12 +350,19 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           if(ready.length===30)break
         }
         if(!page?.next||ready.length>=30)break
-        page=await query('router.inbox-page',{conversationId,after:page.next})
+        page=await query('router.inbox-page',{conversationId,priorityBefore,...page.next})
         inbox=await excludeAdmitted(page.events)
       }
-      inbox=[...ready.filter(event=>event.kind==='source.message'),...ready.filter(event=>event.kind!=='source.message')]
+      inbox=ready
     }
     if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return handledAdmitted}
+    if(!pending){
+      const users=inbox.filter(isUserMessage),internal=inbox.filter(event=>!isUserMessage(event))
+      const waited=internal.filter(event=>aged(event.createdAt,now))
+      // Keep source batches short and conversation-scoped. Internal work
+      // that can run is not starved by newer messages in this same scope.
+      inbox=waited.length&&!prioritizeUsers?waited:users.length?users:internal
+    }
     let batch=routerModelBatch(row,inbox),packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
     if(pending){
       batch=inbox.filter(event=>pending.source.eventIds.includes(event.id))
@@ -347,6 +371,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         return true
       }
       packet=pending
+    }
+    if(!pending){
+      if(batch.some(isUserMessage))prioritizeUsers=false
+      else if(batch.some(event=>aged(event.createdAt,now)))prioritizeUsers=true
     }
     check()
     const binding={conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,global:true}
@@ -389,7 +417,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(runner||operator||closed)return
     runner=(async()=>{
       while(requests.size&&!closed){
-        const [id,job]=requests.entries().next().value
+        let id=resumeNext
+        resumeNext=undefined
+        if(!requests.has(id)){
+          const candidates=[...requests.keys()]
+          const heads=candidates.length>1?await query('router.queue-heads',{conversationIds:candidates}).catch(error=>{
+            ctx.logger?.warn?.(error.code??'ROUTER_QUEUE_HEADS_FAILED');return []
+          }):[]
+          id=selectRouterConversation(heads,Date.now(),prioritizeUsers)??candidates[0]
+        }
+        if(closed)break
+        const job=requests.get(id)
+        if(!job)continue
         requests.delete(id);job.running=true;requests.set(id,job)
         let more=false,error
         try{more=await drain(id)}catch(cause){error=cause;errors.set(id,cause)}
