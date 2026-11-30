@@ -44,8 +44,8 @@ async function publish(path,text,isClosed=()=>false){
  }finally{await file?.close();await unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error})}
 }
 export class DailyWorkLog {
- constructor({paths,config,collect,secrets=async()=>[],clock=Date.now,onError=()=>{},intervalMs=30000}){
-  Object.assign(this,{paths,config,collect,secrets,clock,onError,intervalMs});this.closed=false;this.timer=undefined;this.running=undefined;this.lastError=null
+ constructor({paths,config,collect,curate,secrets=async()=>[],clock=Date.now,onError=()=>{},intervalMs=30000}){
+  Object.assign(this,{paths,config,collect,curate,secrets,clock,onError,intervalMs});this.closed=false;this.timer=undefined;this.running=undefined;this.lastError=null
   this.output=paths.workLogs??join(paths.data??paths.state,'work-logs');this.stateRoot=join(paths.state,'work-log')
  }
  async start(){
@@ -79,10 +79,10 @@ export class DailyWorkLog {
    let state
    try{state=raw===undefined?{version:1,nextDay:today}:JSON.parse(raw)}catch{throw failure('WORK_LOG_CHECKPOINT_INVALID')}
    if(state?.version!==1||!validDay(state.nextDay))throw failure('WORK_LOG_CHECKPOINT_INVALID')
-   if(state.disabled){state={...state,nextDay:today,disabled:false};await atomicWrite(stateFile,JSON.stringify(state)+'\n')}
+   if(state.disabled){state={version:1,nextDay:today};await atomicWrite(stateFile,JSON.stringify(state)+'\n')}
    // First activation starts today; a later restart resumes that persistent date.
    if(raw===undefined)await atomicWrite(stateFile,JSON.stringify(state)+'\n')
-   const results=[]
+   const results=[],firstReviewDay=state.curationFirstDay??state.lastDay??state.nextDay
    for(let count=0;state.nextDay<=due&&count<31&&!this.closed;count++){
     const day=state.nextDay,path=join(this.output,day.slice(0,4),day.slice(5,7),day+'.md')
     await directory(dirname(path))
@@ -94,7 +94,22 @@ export class DailyWorkLog {
     }
     // Publication precedes the checkpoint. After a crash, an existing date file
     // is preserved and acknowledged, never regenerated or appended twice.
-    state={version:1,nextDay:shiftDay(day),lastDay:day,lastStatus:status,timezone:this.config.timezone,processedAt:new Date(now).toISOString()}
+    // Catch-up can write several diaries, but curate once using one continuous
+    // completion window. A created file is not the curation checkpoint.
+    let curationCutoff=state.curationCutoff
+    if(this.curate&&(day===due||state.curationPending)){
+     if(this.closed)break
+     const pending=state.curationPending??{cutoff:now,firstReviewDay}
+     if(!state.curationPending){
+      state={...state,curationPending:pending}
+      await atomicWrite(stateFile,JSON.stringify(state)+'\n')
+     }
+     await this.curate({day,timezone:this.config.timezone,cutoff:pending.cutoff,after:curationCutoff,firstReviewDay:pending.firstReviewDay})
+     if(this.closed)break
+     curationCutoff=pending.cutoff
+    }
+    state={version:1,nextDay:shiftDay(day),lastDay:day,lastStatus:status,timezone:this.config.timezone,processedAt:new Date(now).toISOString(),
+     ...curationCutoff===undefined?this.curate?{curationFirstDay:firstReviewDay}:{}:{curationCutoff}}
     await atomicWrite(stateFile,JSON.stringify(state)+'\n');results.push({day,status,...status!=='empty'?{path}:{}})
    }
    return results

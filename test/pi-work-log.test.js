@@ -84,7 +84,9 @@ test('default Host service summarizes committed ordinary Pi conversation with on
  const f=await memoryHost(t,()=>({text:'已核对测试范围'}),{hostConfig:{workLog:{time:'00:00',timezone:'UTC'}}})
  const handle=await f.agent('daily-work-log-user');await f.say(handle.agent,'请核对测试范围');await handle.dispose()
  const calls=f.requests.length,service=f.host.ctx.get('workLog');assert.ok(service)
- await service.attach({tasks:{store:storeFixture()}})
+ const curated=[]
+ await service.attach({tasks:{store:storeFixture(),curateDailyReview:async options=>curated.push(options)}})
+ assert.equal(curated.length,1);assert.equal(curated[0].timezone,'UTC');assert.ok(curated[0].signal instanceof AbortSignal)
  assert.equal(service.runner.lastError,null);assert.equal(f.requests.length,calls+1)
  const day=localStamp(Date.now(),'UTC').day,path=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md')
  const body=await readFile(path,'utf8');assert.doesNotMatch(body,/请核对测试范围|已核对测试范围/);assert.match(body,/来源：/);assert.doesNotMatch(body,/local-fixture/);assert.match(body,/未完成语义总结/)
@@ -209,3 +211,34 @@ test('derived diary retains evidence pointers without raw copies in success or f
  for(const kind of ['progress','plans'])assert.throws(()=>parseSummary(JSON.stringify({progress:[],plans:[],blockers:[],[kind]:[{text:'unsupported inference',basis:'inferred',evidenceIds:['e0']}]}),input),{code:'WORK_LOG_SUMMARY_INVALID'});
  assert.equal(parseSummary(JSON.stringify({progress:[],plans:[],blockers:[{text:'未验证：需回查原来源再确认阻塞是否解除',basis:'inferred',evidenceIds:['e0']}]}),input).blockers.length,1);
 });
+
+test('daily curation survives a restart, runs even without Markdown, and keeps a continuous cutoff',async t=>{
+ const f=await fixture(t,{now:'2026-11-10T23:58:59Z',collect:async()=>empty()})
+ const windows=[]
+ f.runner.curate=async options=>{windows.push(options);throw Object.assign(new Error('interrupted'),{code:'CURATION_INTERRUPTED'})}
+ await f.runner.tick();assert.deepEqual(windows,[])
+ f.setTime('2026-11-10T23:59:00Z')
+ await f.runner.tick();assert.equal(f.runner.lastError,'CURATION_INTERRUPTED')
+ assert.equal(windows.length,1)
+ await assert.rejects(readFile(f.file('2026-11-10')),{code:'ENOENT'})
+ await f.runner.close()
+ let clock=Date.parse('2026-11-11T00:03Z')
+ const other=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
+  clock:()=>clock,curate:async options=>{windows.push(options)}})
+ t.after(()=>other.close())
+ await other.tick();assert.deepEqual(windows[0],windows[1])
+ await other.tick();assert.equal(windows.length,2)
+ clock=Date.parse('2026-11-11T23:59Z')
+ await other.tick()
+ assert.equal(windows[2].day,'2026-11-11')
+ assert.equal(windows[2].after,windows[0].cutoff)
+})
+
+test('catch-up writes each diary but runs curation only once across missed dates',async t=>{
+ const windows=[],f=await fixture(t,{now:'2026-11-10T12:00Z',collect:async()=>empty()})
+ f.runner.curate=async options=>{windows.push(options)}
+ await f.runner.tick();assert.equal(windows.length,0)
+ f.setTime('2026-11-13T23:59Z')
+ assert.equal((await f.runner.tick()).length,4)
+ assert.deepEqual(windows.map(row=>[row.day,row.firstReviewDay]),[['2026-11-13','2026-11-10']])
+})

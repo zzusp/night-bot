@@ -43,7 +43,7 @@ export class MemoryMaintenance {
  constructor(reflection,config={},model){
   const hours=config?.intervalHours??168,interval=Math.round(hours*3600000)
   if(!config||typeof config!=='object'||Array.isArray(config)||config.enabled!==undefined&&typeof config.enabled!=='boolean'||typeof hours!=='number'||!Number.isSafeInteger(interval)||interval<1)throw failure('MEMORY_MAINTENANCE_CONFIG_INVALID')
-  this.owner=reflection;this.host=reflection.host;this.store=this.host.memory.store;this.config={...config,enabled:config.enabled===true};this.model=model;this.interval=interval;this.scope=memoryScope({actorId:'host'});this.directory=reflection.directory(this.scope);this.file=join(this.directory,'maintenance.json');this.targets=new Set();this.started=false;this.stopped=false;this.running=null;this.timer=null;this.lastError=null;this.current=null;this.routerManaged=false;this.queuedSelfCheck=null
+  this.owner=reflection;this.host=reflection.host;this.store=this.host.memory.store;this.config={...config,enabled:config.enabled===true};this.model=model;this.interval=interval;this.scope=memoryScope({actorId:'host'});this.directory=reflection.directory(this.scope);this.file=join(this.directory,'maintenance.json');this.targets=new Set();this.started=false;this.stopped=false;this.running=null;this.timer=null;this.lastError=null;this.current=null;this.routerManaged=false;this.queuedDailyReview=null
  }
  async state(){const value=await this.store.locked(this.scope,async()=>JSON.parse(await readRegular(this.file)??'null'));if(value&&(value.version!==1||!Number.isFinite(value.nextDueAt)||!Number.isSafeInteger(value.revision)))throw failure('MEMORY_MAINTENANCE_STATE_INVALID');return value}
  async start({routerManaged=false}={}){
@@ -67,30 +67,31 @@ export class MemoryMaintenance {
   clearTimeout(this.timer);if(this.routerManaged||this.stopped||!this.started||!this.current)return
   this.timer=setTimeout(()=>this.trigger('periodic'),Math.min(this.lastError&&this.current.nextDueAt<=Date.now()?this.interval:Math.max(0,this.current.nextDueAt-Date.now()),2147483647));this.timer.unref?.()
  }
- scheduleSelfCheck(at,nextDueAt){
+ scheduleDailyReview(at,nextDueAt,signal){
   if(this.stopped)return
   this.routerManaged=true
   clearTimeout(this.timer)
-  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(nextDueAt)||nextDueAt<=at||this.current?.lastSelfCheckAt>=at)return
-  if(!this.queuedSelfCheck||at>this.queuedSelfCheck.at)this.queuedSelfCheck={at,nextDueAt}
-  if(!this.running)this.runSelfCheck()
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(nextDueAt)||nextDueAt<=at||this.current?.lastDailyReviewAt>=at)return
+  if(!this.queuedDailyReview||at>this.queuedDailyReview.at)this.queuedDailyReview={at,nextDueAt,signal}
+  return this.running??this.runDailyReview()
  }
- runSelfCheck(){
-  if(this.stopped||!this.queuedSelfCheck)return
-  const occurrence=this.queuedSelfCheck;this.queuedSelfCheck=null
-  return this.trigger('router-self-check',occurrence)
+ runDailyReview(){
+  if(this.stopped||!this.queuedDailyReview)return
+  const occurrence=this.queuedDailyReview;this.queuedDailyReview=null
+  return this.trigger('daily-work-log',occurrence)
  }
  trigger(reason='periodic',occurrence){
   if(this.stopped||!this.started&&!occurrence||this.routerManaged&&!occurrence)return this.running
   if(this.running)return this.running
   clearTimeout(this.timer)
   const targets=new Set(this.targets);this.targets.clear()
-  const job=this.host.agents.withoutInitiator(()=>withLock(join(this.directory,'maintenance-lock'),async()=>{if(occurrence)await refreshTemperature(this.owner,occurrence.at).catch(error=>this.host.logger.warn('memory temperature: '+(error.code??'MEMORY_TEMPERATURE_REFRESH_FAILED')));if(this.owner.config.enabled!==false)await this.review(reason,targets,occurrence)})).catch(error=>{this.lastError=typeof error.code==='string'?error.code:this.lastError??'MEMORY_MAINTENANCE_FAILED';this.host.logger.warn('memory maintenance: '+this.lastError)}).finally(()=>{this.owner.jobs.delete(job);this.running=null;if(this.queuedSelfCheck&&!this.stopped)this.runSelfCheck();else if(this.targets.size&&!this.stopped&&!this.routerManaged)this.trigger('change');else this.arm()})
+  this.activeSignal=occurrence?.signal?AbortSignal.any([this.owner.abort.signal,occurrence.signal]):this.owner.abort.signal
+  const job=this.host.agents.withoutInitiator(()=>withLock(join(this.directory,'maintenance-lock'),async()=>{this.activeSignal.throwIfAborted();if(occurrence)await refreshTemperature(this.owner,occurrence.at).catch(error=>this.host.logger.warn('memory temperature: '+(error.code??'MEMORY_TEMPERATURE_REFRESH_FAILED')));if(this.owner.config.enabled!==false)await this.review(reason,targets,occurrence)})).catch(error=>{this.lastError=typeof error.code==='string'?error.code:this.lastError??'MEMORY_MAINTENANCE_FAILED';this.host.logger.warn('memory maintenance: '+this.lastError)}).finally(()=>{this.owner.jobs.delete(job);this.running=null;this.activeSignal=undefined;if(this.queuedDailyReview&&!this.stopped)this.runDailyReview();else if(this.targets.size&&!this.stopped&&!this.routerManaged)this.trigger('change');else this.arm()})
   this.running=job;this.owner.jobs.add(job);return job
  }
  async stop(){this.stopped=true;clearTimeout(this.timer);await this.running}
  async infer(resolved,input,instructions,schema,invalidCode){
-  const signal=this.owner.abort.signal
+  const signal=this.activeSignal??this.owner.abort.signal
   let correction=''
   for(const attempt of [1,2]){
    let result,problem
@@ -113,7 +114,7 @@ export class MemoryMaintenance {
    const current=await this.state(),evolution=await this.owner.state(this.scope),view=await this.store.transaction(this.scope,s=>snapshot(s,evolution));return {schedule:current??{version:1,revision:view.revision,nextDueAt:occurrence?.nextDueAt??Date.now()+this.interval,lastRunId:null,status:'idle'},evolution,view}
   })
    const {schedule,evolution,view}=baseline;this.current=schedule
-   if(reason==='periodic'&&schedule.nextDueAt>Date.now()||occurrence&&schedule.lastSelfCheckAt>=occurrence.at)return
+   if(reason==='periodic'&&schedule.nextDueAt>Date.now()||occurrence&&schedule.lastDailyReviewAt>=occurrence.at)return
    const runId=randomUUID(),startedAt=new Date().toISOString();let applied=false,stage='prepare',group
    const diagnostics=error=>({stage,...stage==='plan'?{group}:{},...error.maintenanceFailure})
    try{
@@ -142,7 +143,7 @@ export class MemoryMaintenance {
     const prepared=new Map()
     try{
      if(metadata.length){
-      const resolved=await this.host.nativePiProvider.official.resolve({... (this.model??this.host.get('agentDefaultModel').currentSelection()),signal:this.owner.abort.signal})
+      const resolved=await this.host.nativePiProvider.official.resolve({... (this.model??this.host.get('agentDefaultModel').currentSelection()),signal:(this.activeSignal??this.owner.abort.signal)})
       const recorded=await readUsage(this.store,this.scope)
       const usage=recorded?{readCount:recorded.readCount,searchCount:recorded.searchCount,loadCount:recorded.loadCount,entryTrackingSince:recorded.entryTrackingSince??null,skillEntryTrackingSince:recorded.skillEntryTrackingSince??null,memoryLastUsedAt:recorded.memoryLastUsedAt,skillLastUsedAt:recorded.skillLastUsedAt,skills:metadata.filter(item=>item.kind==='skill').map(item=>{const row=recorded.skillEntries?.[hash(item.key)];return {id:item.id,loadCount:row?.loadCount??(recorded.skillEntryTrackingSince?0:null),lastUsedAt:row?.lastUsedAt??null}}),entries:metadata.filter(item=>item.kind!=='skill').map(item=>{const row=recorded.entries?.[hash(byId.get(item.id).entry.id)];return {id:item.id,readCount:row?.readCount??(recorded.entryTrackingSince?0:null),searchCount:row?.searchCount??(recorded.entryTrackingSince?0:null),lastAccessAt:row?.lastAccess?.at??null}})}:null
       stage='index'
@@ -162,16 +163,16 @@ export class MemoryMaintenance {
        actions.push(...plan.actions);report.deferred.push(...plan.deferred.map(checkedText))
       }
      }
-     this.owner.abort.signal.throwIfAborted()
+     (this.activeSignal??this.owner.abort.signal).throwIfAborted()
      stage='skill'
      for(const action of actions.filter(value=>value.kind==='skill'))for(const output of action.outputs){
       skillOutput.parse(output)
       if(!evolution.skills[output.key])await this.owner.ensureSkillNameAvailable(evolution,output.key)
-      const generated=await this.owner.generateSkill({key:output.key,candidate:output,evidence:action.evidence.map(id=>{const item=byId.get(id);return item?.entry?{id,text:item.entry.text}:item?.skill?{id,guidance:learnedSkillGuidance(item.skill)}:{id}}),source:{maintenanceRunId:runId}},{model:this.model,signal:this.owner.abort.signal})
+      const generated=await this.owner.generateSkill({key:output.key,candidate:output,evidence:action.evidence.map(id=>{const item=byId.get(id);return item?.entry?{id,text:item.entry.text}:item?.skill?{id,guidance:learnedSkillGuidance(item.skill)}:{id}}),source:{maintenanceRunId:runId}},{model:this.model,signal:(this.activeSignal??this.owner.abort.signal)})
       prepared.set(output,generated)
      }
     }catch(error){
-     if(!occurrence||!cleanup.length||this.owner.abort.signal.aborted)throw error
+     if(!occurrence||!cleanup.length||(this.activeSignal??this.owner.abort.signal).aborted)throw error
      report.code=error.code??'MEMORY_MAINTENANCE_FAILED';report.failure=diagnostics(error);report.deferred=[];actions=cleanup;prepared.clear()
     }
     stage='apply'
@@ -179,7 +180,7 @@ export class MemoryMaintenance {
      if(hash(JSON.stringify(await this.owner.state(this.scope)))!==evolutionHash)throw failure('REFLECTION_REVISION_CONFLICT')
      let invalidPlan
      const apply=()=>this.store.transaction(this.scope,s=>{
-      this.owner.abort.signal.throwIfAborted()
+      (this.activeSignal??this.owner.abort.signal).throwIfAborted()
       if(s.meta.revision!==view.revision)throw failure('MEMORY_SCOPE_CHANGED')
       try{return this.apply(s,structuredClone(evolution),byId,actions,structuredClone(report),schedule,prepared,occurrence)}
       catch(error){invalidPlan=error;throw error}
@@ -195,12 +196,12 @@ export class MemoryMaintenance {
     if(this.lastError)this.host.logger.warn('memory maintenance: '+this.lastError)
     for(const review of result.reviews)for(const source of this.owner.sources)if(source.onReview&&await source.store.query({kind:'task.get',taskId:review.taskId})){source.archivePending.set(hash(review.eventId),{scope:this.scope,report:review});if(await this.owner.archiveReview(source,review.taskId,review,this.scope))source.archivePending.delete(hash(review.eventId))}
    }catch(error){
-    this.lastError=typeof error.code==='string'?error.code:this.owner.abort.signal.aborted?'MEMORY_MAINTENANCE_CANCELLED':'MEMORY_MAINTENANCE_FAILED'
+    this.lastError=typeof error.code==='string'?error.code:(this.activeSignal??this.owner.abort.signal).aborted?'MEMORY_MAINTENANCE_CANCELLED':'MEMORY_MAINTENANCE_FAILED'
     if(applied){this.current={...this.current,status:'applied-archive-pending',code:this.lastError};await atomicWrite(this.file,json(this.current));throw error}
     if(error.committed){this.current={...schedule,nextDueAt:Date.now()+this.interval,status:'uncertain',code:this.lastError};throw error}
-    const cancelled=this.owner.abort.signal.aborted,status=cancelled?'cancelled':'failed'
+    const cancelled=(this.activeSignal??this.owner.abort.signal).aborted,status=cancelled?'cancelled':'failed'
     const report={version:1,runId,reason,...occurrence?{occurrenceAt:occurrence.at}:{},startedAt,status,code:this.lastError,failure:diagnostics(error)}
-    this.current={...schedule,lastRunId:runId,status,code:this.lastError,nextDueAt:occurrence?.nextDueAt??(cancelled?schedule.nextDueAt:Date.now()+this.interval),...occurrence&&!cancelled?{lastSelfCheckAt:occurrence.at}:{}}
+    this.current={...schedule,lastRunId:runId,status,code:this.lastError,nextDueAt:occurrence?.nextDueAt??(cancelled?schedule.nextDueAt:Date.now()+this.interval),...occurrence&&!cancelled?{lastDailyReviewAt:occurrence.at}:{}}
     await atomicWrite(join(this.directory,'maintenance',runId+'.json'),json(report));await atomicWrite(this.file,json(this.current));throw error
    }
  }
@@ -323,7 +324,7 @@ export class MemoryMaintenance {
   }
   if(removedExperience.size)evolution.forgetGeneration=(evolution.forgetGeneration??0)+1
   report.status=report.code?'applied-cleanup-only':report.changes.length?'applied':report.deferred.length?'deferred':'unchanged';report.completedAt=new Date().toISOString();report.revisionAfter=s.meta.revision+Number(report.changes.length>0)
-  const next={version:1,revision:report.revisionAfter,nextDueAt:occurrence?.nextDueAt??(report.reason==='periodic'?Date.now()+this.interval:schedule.nextDueAt),...(occurrence||schedule.lastSelfCheckAt!==undefined)?{lastSelfCheckAt:occurrence?.at??schedule.lastSelfCheckAt}:{},lastRunId:report.runId,status:report.status,...report.code?{code:report.code}:{},deferredCount:report.deferred.length}
+  const next={version:1,revision:report.revisionAfter,nextDueAt:occurrence?.nextDueAt??(report.reason==='periodic'?Date.now()+this.interval:schedule.nextDueAt),...(occurrence||schedule.lastDailyReviewAt!==undefined)?{lastDailyReviewAt:occurrence?.at??schedule.lastDailyReviewAt}:{},lastRunId:report.runId,status:report.status,...report.code?{code:report.code}:{},deferredCount:report.deferred.length}
   s.writes.push(['evolution/state.json',json(evolution)],['evolution/maintenance/'+report.runId+'.json',json(report)],['evolution/maintenance.json',json(next)])
   for(const [id,review]of changedReviews)s.writes.push(['evolution/reviews/'+id+'.json',json(review)])
   if(report.changes.length)s.mark();return {next,reviews:[...changedReviews.values()]}

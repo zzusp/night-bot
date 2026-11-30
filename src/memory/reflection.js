@@ -102,7 +102,7 @@ export default class Reflection extends Service {
       const revoked=previous?.forgetGeneration!==undefined&&previous.forgetGeneration!==generation&&(refresh||previous.lessons===undefined)
       const forgetGeneration=previous?previous.forgetGeneration:generation
       let inputRecord=previous?.input,input,snapshot,lessons=refresh?undefined:structuredClone(previous?.lessons),reactivations=refresh?undefined:structuredClone(previous?.reactivations),reactivationAt=refresh?undefined:previous?.reactivationAt,preparationError
-      const signal=this.abort.signal
+      const signal=source.signal?AbortSignal.any([this.abort.signal,source.signal]):this.abort.signal
       if(!revoked)try{
         const executions=await source.store.query({kind:'execution.list',taskId:task.taskId}),operations=await source.store.query({kind:'operation.list',taskId:task.taskId})
         const progress=source.selfCheck&&source.readProgress?await source.readProgress(task):undefined
