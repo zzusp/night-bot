@@ -26,6 +26,10 @@ CREATE INDEX IF NOT EXISTS dynamic_source_link_source ON dynamic_source_links(js
 CREATE UNIQUE INDEX IF NOT EXISTS dynamic_router_event ON dynamic_router_inbox(json_extract(body,'$.conversationId'),json_extract(body,'$.eventId'));
 CREATE UNIQUE INDEX IF NOT EXISTS dynamic_dependency_pair ON dynamic_dependencies(json_extract(body,'$.taskId'),json_extract(body,'$.prerequisiteTaskId'));
 `
+const deliverableQueueRow = `json_extract(body,'$.state')='pending'
+  AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL`
+export const routerPendingQueueIndex = `CREATE INDEX IF NOT EXISTS dynamic_router_pending_queue
+ ON dynamic_router_inbox(json_extract(body,'$.conversationId')) WHERE ${deliverableQueueRow};`
 // 以派生索引筛出还需要核对的行，不为巡检解码整份 Router 历史。
 const outcomeCandidates = `json_extract(body,'$.trackOutcome')=1 AND json_extract(body,'$.suppressChannelOutcome') IS NOT 1
  AND (json_extract(body,'$.state')='pending' OR json_extract(body,'$.state')='consumed' AND (json_extract(body,'$.outcomeDisposition.kind')='not-reported' OR json_extract(body,'$.reuseDecisionPending')=1))`
@@ -1369,8 +1373,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         SELECT json_extract(body,'$.conversationId') AS id, json_extract(body,'$.createdAt') AS at,
           json_extract(body,'$.kind') IN ('source.message','operator.message') AS userMessage
         FROM dynamic_router_inbox
-        WHERE json_extract(body,'$.state')='pending' AND json_extract(body,'$.conversationId') IN (SELECT value FROM json_each(?))
-          AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL
+        WHERE ${deliverableQueueRow} AND json_extract(body,'$.conversationId') IN (SELECT value FROM json_each(?))
       ) SELECT id, min(CASE WHEN userMessage THEN at END) AS userAt,
         min(CASE WHEN NOT userMessage THEN at END) AS internalAt FROM eligible GROUP BY id`).all(JSON.stringify(q.conversationIds))
     }
@@ -1380,8 +1383,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           CASE WHEN json_extract(body,'$.kind') IN ('source.message','operator.message') THEN 1
             WHEN json_extract(body,'$.createdAt')<=? THEN 0 ELSE 2 END AS priority
         FROM dynamic_router_inbox
-        WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending'
-          AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL
+        WHERE ${deliverableQueueRow} AND json_extract(body,'$.conversationId')=?
       ) SELECT cursor,body,priority FROM eligible WHERE (priority,cursor)>(?,?) ORDER BY priority,cursor LIMIT 30`)
         .all(q.priorityBefore??null,q.conversationId,q.afterPriority??-1,q.after??0)
       const last=page.at(-1)
