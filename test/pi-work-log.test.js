@@ -354,3 +354,51 @@ test('a transient real maintenance read failure is retried in the same daily win
  assert.equal(saved.cutoff,failed.occurrence.cutoff)
  assert.equal((await maintenance.state()).lastDailyReviewAt,failed.occurrence.cutoff)
 })
+
+test('a transient read failure during apply retries the same window from a fresh snapshot',async t=>{
+ const inputs=[]
+ const host=await memoryHost(t,body=>{
+  const request=JSON.stringify(body.messages)
+  if(request.includes('NIGHT_BOT_MEMORY_MAINTENANCE_INDEX'))inputs.push(request)
+  return {text:'{"groups":[],"deferred":[]}'}
+ })
+ const reflection=host.host.ctx.reflection,maintenance=reflection.maintenance
+ const scope=maintenance.scope,store=host.host.ctx.memory.store
+ const source={sessionId:'fixture-session',messageId:'fixture-source'}
+ const content=summary=>'Summary: '+summary+'\n\n**Why:** Fixture evidence.\n\n**How to apply:** Recheck the input.'
+ await store.remember(scope,{topic:'facts',key:'retry-apply',text:content('Before retry.'),source})
+ const read=reflection.state.bind(reflection)
+ let reads=0
+ reflection.state=async (...args)=>{
+  if(++reads===2)throw Object.assign(Error('temporarily unavailable during apply'),{code:'EAGAIN'})
+  return read(...args)
+ }
+ const f=await fixture(t)
+ let attempts=0
+ f.runner.curate=async({cutoff})=>{
+  attempts++
+  await maintenance.scheduleDailyReview(cutoff,cutoff+86400000)
+  return []
+ }
+ await f.runner.tickCuration()
+ assert.equal(f.runner.lastCurationError,'EAGAIN')
+ const file=join(f.paths.state,'work-log','curation.json')
+ const failed=JSON.parse(await readFile(file,'utf8'))
+ assert.ok(failed.occurrence)
+ const report=await maintenance.state()
+ assert.equal(report.status,'retryable')
+ assert.equal(report.lastDailyReviewAt,undefined)
+ assert.equal(inputs.length,1)
+ await store.remember(scope,{topic:'facts',key:'retry-apply',expectedRevision:1,text:content('After retry.'),source:{...source,messageId:'fixture-new-source'}})
+ const diary=f.runner.tick(),retry=f.runner.curating
+ assert.deepEqual((await diary).map(row=>row.status),['written'])
+ await retry
+ assert.equal(f.runner.lastCurationError,null)
+ assert.equal(attempts,2)
+ assert.equal(inputs.length,2,'retry generates a new plan')
+ assert.match(inputs[0],/Before retry/)
+ assert.match(inputs[1],/After retry/)
+ assert.equal((await maintenance.state()).lastDailyReviewAt,failed.occurrence.cutoff)
+ await f.runner.tickCuration()
+ assert.equal(attempts,2,'durably completed window is not run again')
+})
