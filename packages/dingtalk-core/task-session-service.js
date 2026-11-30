@@ -1375,7 +1375,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       metadata:{scheduleEventId:event.id},signal:exec.signal
     })
   }
-  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal}){
+  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,sourceText}){
     const channels=ctx.get('channels'),target=channels.routerDeliveryTarget(scopeId)
     if(!target){
       if(kind==='schedule-reply')fail('ROUTER_SCHEDULE_DESTINATION_UNAVAILABLE')
@@ -1393,21 +1393,22 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(!residentStore.getGroup(scopeId))await residentStore.subscribe({groupId:scopeId,name:origin.conversationName??(origin.conversationType==='chat-room'?'未命名群聊':'未命名单聊')})
     signal.throwIfAborted()
     if(kind==='cross-channel-reply'){
-      const current=channels.resolveRouterGroupDestination(metadata.destinationName)
+      const current=channels.resolveRouterGroupDestination(metadata.destinationName,sourceText)
       if(current.scopeId!==scopeId)return {status:current.status??'destination-unavailable'}
     }
     const {result}=await command('notification.prepare',{notificationId:outboundId,routerGeneration:generation,
       kind,taskId:null,requirementRevision:1,payload},'prepare-notification:'+outboundId)
     void deliverNotifications();return kind==='schedule-reply'?result:{notification:{id:result.notification.id,state:result.notification.state}}
   }
-  async function sendCrossChannel(conversationId,generation,{eventId,destination,text},exec){
-    const bound=await query('router.cross-channel-request',{conversationId,eventId})
-    if(!bound||!hasNamedDeliveryDestination(bound.source,destination))return {status:'destination-not-in-request'}
-    const resolved=ctx.get('channels').resolveRouterGroupDestination(destination)
+  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,text},exec){
+    const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
+    const destinationSource=bound?.destinationSource??bound?.source
+    if(!hasNamedDeliveryDestination(destinationSource,destination))return {status:'destination-not-in-request'}
+    const resolved=ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text)
     if(!resolved.scopeId)return resolved
     if(resolved.scopeId===conversationId)return {status:'use-origin-reply'}
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
-      outboundId:crossChannelReplyId(bound.request.effectId,resolved.scopeId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal})
+      outboundId:crossChannelReplyId(bound.request.effectId,resolved.scopeId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text})
   }
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>{
@@ -1771,10 +1772,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     if(notification.kind==='cross-channel-reply'){
       if(['unknown','starting'].includes(notification.state))return true
-      const p=notification.payload,r=p.crossChannelRequest,source=await query('source.get',{sourceId:r.sourceId})
-      return source?.groupId===r.conversationId&&source.version===r.sourceVersion
-        &&!source.retracted&&!source.authorizationRevoked&&!source.triageHold&&!source.archiveRestoreHold
-        &&!(await query('source.has-newer-version',{groupId:source.groupId,messageId:source.messageId,messageVersion:source.version}))
+      return query('router.cross-channel-source-current',{request:notification.payload.crossChannelRequest})
     }
     if(['triage-reply','router-reply','platform-reply'].includes(notification.kind)||notification.kind==='status'&&notification.payload.taskDelivery){
       const parent=notification.payload.artifact?await query('notification.get',{notificationId:notification.payload.deliveryId}):notification

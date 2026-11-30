@@ -1254,7 +1254,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.task-index')return queryTaskIndex(db,q,{dependenciesReady})
     if(q.kind==='router.reply-history')return queryReplyHistory(db,q)
     if(q.kind==='router.source-history')return querySourceHistory(db,q)
-    if(q.kind==='router.cross-channel-request')return crossChannelRequest(q.conversationId,q.eventId)
+    if(q.kind==='router.cross-channel-source-current')return crossChannelSourceCurrent(q.request)
+    if(q.kind==='router.cross-channel-request')return crossChannelRequest(q.conversationId,q.eventId,q.destinationSourceId)
     if(q.kind==='router.source-latest'){const source=read('sources',q.sourceId,true);return !!source&&source.groupId===q.conversationId&&source.version===q.messageVersion&&latest(source)}
     if(q.kind==='router.source-current')return queryCurrentSource(db,q)
     if(q.kind==='triage.pending')return rows('triage').filter(row=>row.state==='pending'&&(!q.conversationId||row.conversationId===q.conversationId)).map(row=>read('sources',row.sourceId)).filter(row=>!row.routed&&!row.authorizationRevoked&&!row.triageHold&&!row.archiveRestoreHold&&latest(row)).slice(0,bounded(q.limit))
@@ -1354,9 +1355,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function crossChannelSourceCurrent(request){
     if(!request?.sourceId)return false
     const source=read('sources',request.sourceId,true)
-    return source?.version===request.sourceVersion&&!!activeChannelSource(source,request.conversationId)
+    if(source?.version!==request.sourceVersion||!activeChannelSource(source,request.conversationId))return false
+    if(request.destinationSourceId===undefined)return true
+    const context=read('sources',request.destinationSourceId,true)
+    return context?.version===request.destinationSourceVersion&&isCrossChannelDestinationContext(context,source,request.conversationId)
   }
-  function crossChannelRequest(conversationId,eventId){
+  function isCrossChannelDestinationContext(context,source,conversationId){
+    return !!activeChannelSource(context,conversationId)&&context.actorId===source.actorId&&context.sourceId!==source.sourceId
+      &&Date.parse(context.receivedAt??context.timestamp)<=Date.parse(source.receivedAt??source.timestamp)
+  }
+  function crossChannelRequest(conversationId,eventId,destinationSourceId){
     const row=read('router_inbox',required(eventId),true)
     if(!row||row.conversationId!==conversationId||row.state!=='pending'||row.sharedHold||row.deliveryHold||row.suppressChannelOutcome)return null
     let sourceId,sourceVersion,effectId=row.id
@@ -1375,14 +1383,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       effectId=event.id
     }else return null
     const request={conversationId,eventId,sourceId,sourceVersion,effectId}
-    return crossChannelSourceCurrent(request)?{request,source:read('sources',sourceId)}:null
+    if(!crossChannelSourceCurrent(request))return null
+    const source=read('sources',sourceId)
+    if(destinationSourceId===undefined)return {request,source}
+    const context=read('sources',destinationSourceId,true)
+    if(!isCrossChannelDestinationContext(context,source,conversationId))return null
+    return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context}
   }
   function assertCrossChannelReply(id,p,generation){
     const request=p.crossChannelRequest,d=p.channelDestination
     if(!request||!d)fail('ROUTER_CROSS_CHANNEL_REPLY_INVALID')
     conversationOf({conversationId:request.conversationId,generation})
-    const current=crossChannelRequest(request.conversationId,request.eventId)
-    if(!current||digest(request)!==digest(current.request)||!hasNamedDeliveryDestination(current.source,p.destinationName)
+    const current=crossChannelRequest(request.conversationId,request.eventId,request.destinationSourceId)
+    if(!current||digest(request)!==digest(current.request)||!hasNamedDeliveryDestination(current.destinationSource??current.source,p.destinationName)
       ||p.conversationId===request.conversationId||typeof p.conversationId!=='string'||typeof p.text!=='string'||!p.text.trim()
       ||typeof d.channelId!=='string'||typeof d.conversationId!=='string'||d.type!=='chat-room'
       ||p.actorId||p.sourceId||p.sourceRef||p.sourceMessageId||p.replyToMessageId||p.replyToActorId||p.atAll||p.artifactFiles||p.taskDelivery

@@ -46,11 +46,23 @@ export default class Channels extends Service {
   routerDeliveryTargets(){
     return [...this.contexts.keys()].filter(id=>this.routerDeliveryTarget(id)).map(id=>this.routerOrigin(id))
   }
-  resolveRouterGroupDestination(name){
+  resolveRouterGroupDestination(name,sourceText){
     const match=normalizeDeliveryDestination(name)
-    const scopes=match?this.routerDeliveryTargets().filter(item=>item.conversationType==='chat-room'
-      &&[item.conversationName,item.conversationId].some(value=>normalizeDeliveryDestination(value)===match)):[]
-    return scopes.length===1?{scopeId:scopes[0].scopeId}:{status:scopes.length?'ambiguous':'destination-unavailable'}
+    if(!match)return {status:'destination-unavailable'}
+    // Resolve before checking connectivity: a disabled or paused namesake must
+    // not silently turn another group into an unambiguous destination.
+    const groups=[...this.contexts.keys()].map(id=>this.routerOrigin(id)).filter(item=>item.conversationType==='chat-room')
+    const scopes=groups.filter(item=>normalizeDeliveryDestination(item.conversationName)===match
+      ||(item.conversationId===name&&sourceText.includes(name)))
+    if(scopes.length!==1)return {status:scopes.length?'ambiguous':'destination-unavailable'}
+    const candidate=scopes[0]
+    const request=normalizeDeliveryDestination(sourceText)
+    const moreSpecific=groups.some(group=>group.scopeId!==candidate.scopeId&&[group.conversationName,group.conversationId].some(value=>{
+      const other=normalizeDeliveryDestination(value)
+      return other.length>match.length&&other.includes(match)&&request.includes(other)
+    }))
+    if(moreSpecific)return {status:'ambiguous'}
+    return this.routerDeliveryTarget(candidate.scopeId)?{scopeId:candidate.scopeId}:{status:'destination-unavailable'}
   }
   responsibility(){return undefined}
   replySurface(id){return this.transports.get(this.contexts.get(id)?.channelId)?.capabilities?.replySurface}

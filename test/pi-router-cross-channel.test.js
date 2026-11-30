@@ -92,16 +92,22 @@ test('missing, ambiguous and quote-only destinations never send or fall back to 
     if(!event||last==='resident_router_settle')return {text:'Done'}
     const id=event.source?.messageId
     if(last==='resident_channel_send'){status.set(id,lastResult(body).status);return settle(event,'context-only')}
-    return send(event,{missing:'不存在的群',ambiguous:'同名群',quote:'示例＆验证进度…'}[id])
+    return send(event,{missing:'不存在的群',ambiguous:'同名群',quote:'示例＆验证进度…',offline:'暂停重复群',overlap:'运维群','opaque-id':'room-id'}[id])
   },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
-  for(const input of [resultMessage(),...['a','b'].map(conversationId=>({...resultMessage(),conversationName:'同名群',conversationId}))]){
+  for(const input of [resultMessage(),...['a','b'].map(conversationId=>({...resultMessage(),conversationName:'同名群',conversationId})),
+    {...resultMessage(),conversationName:'暂停重复群',conversationId:'online-a'},
+    {...resultMessage(),channelId:'offline-connector',conversationName:'暂停重复群',conversationId:'offline-a'},
+    {...resultMessage(),conversationName:'运维群',conversationId:'ops'},
+    {...resultMessage(),conversationName:'生产运维群',conversationId:'prod-ops'},
+    {...resultMessage(),conversationName:'大小写敏感的群 ID',conversationId:'ROOM-ID'}]){
     await h.host.ctx.channels.registerConversation(input)
   }
   for(const [id,extra] of [['missing',{text:'把结果发到不存在的群。'}],['ambiguous',{text:'把结果发到同名群。'}],
+    ['offline',{text:'把结果发到暂停重复群。'}],['overlap',{text:'把结果发到生产运维群。'}],['opaque-id',{text:'把结果发到 room-id。'}],
     ['quote',{text:'现在什么进度？',quotedMessage:{messageId:'quoted',senderId:'someone',text:'把结果发到示例＆验证进度…'}}]]){
     await h.receive(channelMessage(id,extra));await h.service.whenIdle()
   }
-  assert.deepEqual(Object.fromEntries(status),{missing:'destination-unavailable',ambiguous:'ambiguous',quote:'destination-not-in-request'})
+  assert.deepEqual(Object.fromEntries(status),{missing:'destination-unavailable',ambiguous:'ambiguous',offline:'ambiguous',overlap:'ambiguous','opaque-id':'destination-unavailable',quote:'destination-not-in-request'})
   assert.equal(h.sent.length,0)
 })
 
@@ -174,4 +180,38 @@ test('cross-channel recovery reads back the frozen target after an uncertain sen
   await h.service.whenIdle()
   assert.equal((await h.query('notification.get',{notificationId:unknown.id})).state,'delivered')
   assert.equal(h.sent.length,1)
+})
+
+test('Router resolves a follow-up destination from the same sender’s earlier message', {timeout:nativeTestTimeout(35000)},async t=>{
+  let destinationSourceId
+  const h=await residentRouterHost(t,body=>{
+    const event=requestEnvelope(body,'Router 请求：')?.events[0],last=lastCall(body)
+    if(!event||last==='resident_router_settle')return {text:'Done'}
+    if(event.source.messageId==='earlier'){
+      destinationSourceId=event.sourceId
+      return settle(event,'context-only')
+    }
+    if(last==='resident_channel_send'){
+      const result=lastResult(body)
+      if(event.source.messageId==='other-author'){
+        assert.equal(result.status,'destination-not-in-request')
+        return settle(event,'context-only')
+      }
+      assert.ok(result.notification)
+      return settle(event,'handled-inline')
+    }
+    const args=send(event,'示例＆验证进度…')
+    args.args.destinationSourceId=destinationSourceId
+    return args
+  },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
+  await h.host.ctx.channels.registerConversation(resultMessage())
+  await h.receive(channelMessage('earlier',{text:'这次同步的项目群是「示例＆验证进度…」。'}));await h.service.whenIdle()
+  await h.receive(channelMessage('other-author',{senderId:'another-author',text:'把结论发到刚才说的群。'}));await h.service.whenIdle()
+  assert.equal(h.sent.length,0)
+  await h.receive(channelMessage('follow-up',{text:'把结论发到我刚才说的那个群。'}));await h.service.whenIdle()
+  const notices=await h.query('notification.list')
+  assert.equal(notices.length,1)
+  assert.equal(notices[0].state,'delivered')
+  assert.equal(notices[0].payload.crossChannelRequest.destinationSourceId,destinationSourceId)
+  assert.deepEqual(h.sent.map(x=>[x.conversationId,x.text]),[['target-room','核查已完成。']])
 })
