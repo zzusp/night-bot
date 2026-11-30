@@ -11,6 +11,7 @@ export const hasNamedDeliveryDestination=(source,name)=>{
  const target=normalizeDeliveryDestination(name)
  return !!target&&normalizeDeliveryDestination(source?.text).includes(target)
 }
+export const assessmentOperationId=event=>'apply-outcome-assessment:'+event.id+':'+event.outcomeAssessment.key
 export const blockedReplyId=(conversationId,eventId)=>replyId([conversationId,'continued-blocked-reply',eventId])
 const stoppedExecution=event=>event?.kind==='task.inspection'&&event.reason==='execution-failed'&&event.expected?.drained===true&&(!!event.sessionId||!!event.brief?.technicalFailure)
 export const isTaskOutcome=event=>event?.kind==='task.completed'||event?.kind==='task.blocked'&&event.resultSource==='pi-task-result'||stoppedExecution(event)

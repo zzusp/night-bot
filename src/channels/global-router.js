@@ -91,7 +91,7 @@ export function mountScopedRouterTools(ctx,setupBusiness,active){
   memory?.bindRecallSources(scopeOf(ctx),actor=>snapshot()?.recall?.(actor)??[])
 }
 
-export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,agentPreset='night-bot',recordStage}){
+export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,outcomeAssessment,agentPreset='night-bot',recordStage}){
   const agents=ctx.get('agents'), persistence=ctx.get('sessionPersistence')
   const query=(kind,args={})=>store.query({kind,...args})
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
@@ -279,6 +279,17 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,a
       for(const packetId of new Set(eventIds.map(id=>packetOf.get(id))))await command('router.shared.hold',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,packetId,eventIds:eventIds.filter(id=>packetOf.get(id)===packetId)})
       inbox=inbox.filter(event=>!eventIds.includes(event.id))
       errors.set(conversationId,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
+    }
+    if(outcomeAssessment&&!pending){
+      const ready=[]
+      for(const event of inbox)if(await outcomeAssessment.ready(conversationId,event))ready.push(event)
+      // Read the newest user requests before applying a queued assessment, so
+      // task supplements can invalidate the reviewed snapshot before any action.
+      if(inbox.length===30&&ready.length<30){
+        const freshId=await query('router.independent-source',{conversationId,eventIds:inbox.map(event=>event.id)})
+        if(freshId){const [fresh]=await query('router.batch-events',{conversationId,eventIds:[freshId]});if(fresh?.state==='pending')ready.push(fresh)}
+      }
+      inbox=[...ready.filter(event=>event.kind==='source.message'),...ready.filter(event=>event.kind!=='source.message')]
     }
     if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return alreadyAdmitted.length>0}
     let batch=routerModelBatch(row,inbox),packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))

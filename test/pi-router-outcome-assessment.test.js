@@ -1,0 +1,129 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {saveRouterPrinciples,readRouterPrinciples} from '../src/settings/execution-principles.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
+
+const call=(tool,args)=>({tool,args})
+const latestTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const settle=(events,extra={})=>call('resident_router_settle',{eventIds:events.map(e=>e.id),operationId:'settle:'+events.map(e=>e.id).join(','),...extra})
+const answer='已经核实两种导入格式。'
+const principle='先核实两种格式，再结案。'
+
+test('Router stays responsive through both stages, discards a stale decision and sends only the checked reply', {timeout:nativeTestTimeout(45000)},async t=>{
+ const reviewing=Promise.withResolvers(),deciding=Promise.withResolvers(),releaseReview=Promise.withResolvers(),releaseDecision=Promise.withResolvers()
+ t.after(()=>{releaseReview.resolve();releaseDecision.resolve()})
+ let source,reviewCalls=0,decisionCalls=0,assessment,applied
+ const handled=new Set()
+ const h=await residentRouterHost(t,async body=>{
+  const texts=requestText(body),system=texts.join('\n'),tools=requestTools(body),last=latestTool(body)
+  if(system.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+   assert.deepEqual(tools,[]);assert.match(system,new RegExp(principle));assert.match(system,/核查两种导入格式/)
+   reviewCalls++;reviewing.resolve();await releaseReview.promise
+   return {text:JSON.stringify({met:['两种格式均有核对记录'],gaps:[]})}
+  }
+  if(system.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
+   assert.deepEqual(tools,[]);assert.match(system,/两种格式均有核对记录/);assert.match(system,/删除重复未确认/)
+   const round=++decisionCalls
+   deciding.resolve();await releaseDecision.promise
+   return {text:JSON.stringify({action:'reply',text:round===1?'旧工作原则下的答复，不应发出。':answer})}
+  }
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Work done'}
+   return call('task_result',{decision:{action:'complete',summary:'导入格式已核实。',evidence:['两种格式均有核对记录'],limitations:['不相关的内部环境说明。']}})
+  }
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  const fresh=events.find(event=>event.source)
+  const result=events.find(event=>event.kind==='task.completed')
+  if(result){
+   assessment=result.outcomeAssessment
+   assert.equal(assessment?.decision.text,answer)
+   if(last==='resident_router_reply'){applied=true;return settle(events)}
+   return call('resident_router_reply',{sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,
+    operationId:'send-checked-result',text:'不要发送这段 Router 临时重写的内容。'})
+  }
+  if(fresh?.source.messageId==='work'){
+   source=fresh
+   if(last==='resident_task_plan')return settle(events)
+   return call('resident_task_plan',{operationId:'plan',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[
+    {taskId:'import-check',title:'核查导入',objective:'核查两种导入格式',requirements:['两种格式均须验证'],handoff:'核查两种导入格式。'}],dependencies:[]})
+  }
+  if(fresh){
+   handled.add(fresh.source.messageId)
+   return settle(events,{noTaskDispositions:[{eventId:fresh.id,sourceQuote:fresh.source.text,outcome:'context-only',reason:'Independent background'}]})
+  }
+  return settle(events)
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true})
+ const paths=h.host.ctx.runtimePaths,existing=await readRouterPrinciples(paths)
+ await saveRouterPrinciples(paths,{text:principle,expectedVersion:existing.version})
+ await h.receive(channelMessage('work',{text:'核查两种导入格式。'}))
+ await reviewing.promise
+ assert.equal(decisionCalls,0)
+ await h.receive(channelMessage('during-review'));await eventually(()=>handled.has('during-review'),'Router stays responsive during review')
+ assert.equal(h.sent.length,0)
+ releaseReview.resolve();await deciding.promise
+ await h.receive(channelMessage('during-decision'));await eventually(()=>handled.has('during-decision'),'Router stays responsive during decision')
+ assert.equal(h.sent.length,0)
+ const current=await readRouterPrinciples(paths)
+ await saveRouterPrinciples(paths,{text:principle+' 使用最新规则。',expectedVersion:current.version})
+ releaseDecision.resolve()
+ await eventually(()=>applied,'Router submitted background decision')
+ await h.service.whenIdle()
+ assert.equal(reviewCalls,2);assert.equal(decisionCalls,2)
+ assert.deepEqual(h.sent.map(x=>x.text),[answer])
+})
+
+test('missing requirement makes Router continue the same goal and cannot send a premature reply', {timeout:nativeTestTimeout(45000)},async t=>{
+ let source,rounds=0,firstTried=false,sentFinal=false
+ const reviewed=new Set(),decided=new Set()
+ const h=await residentRouterHost(t,body=>{
+  const texts=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
+  if(texts.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+   const input=JSON.parse(body.messages.at(-1).content)
+   reviewed.add(input.eventId)
+   assert.match(texts,/两种格式/)
+   return {text:JSON.stringify(input.result.summary==='只验了格式 A。'?{met:['格式 A 已验'],gaps:[{item:'格式 B 还没有验收',nextStep:'运行格式 B 的验收'}]}:{met:['两种格式都已通过'],gaps:[]})}
+  }
+  if(texts.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
+   const input=JSON.parse(body.messages.at(-1).content)
+   decided.add(input.eventId)
+   return {text:JSON.stringify(input.review.gaps.length?{action:'continue',taskId:'two-formats',handoff:'运行格式 B 的验收。'}:{action:'reply',text:'两种格式都通过了。'})}
+  }
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Work finished'}
+   rounds++
+   if(rounds>1)assert.match(texts,/运行格式 B 的验收/)
+   return call('task_result',{decision:{action:'complete',summary:rounds===1?'只验了格式 A。':'两种格式都通过验收。',evidence:[],limitations:[]}})
+  }
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  const result=events.find(row=>row.outcomeAssessment)
+  if(result){
+   const reply=()=>call('resident_router_reply',{operationId:'reply-'+result.id,sourceId:source.sourceId,messageVersion:source.messageVersion,
+    outcomeEventId:result.taskEventId,text:'还有很多未确认，暂不下结论。'})
+   if(result.outcomeAssessment.decision.action==='continue'){
+    if(last==='resident_task_action')return settle(events)
+    if(!firstTried){firstTried=true;return reply()}
+    assert.match(body.messages.at(-1).content,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
+    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',expectedRequirementRevision:1,expectedControlRevision:1})
+   }
+   if(last==='resident_router_reply'){sentFinal=true;return settle(events)}
+   return reply()
+  }
+  const fresh=events.find(row=>row.source)
+  if(fresh?.source.messageId==='work'){
+   source=fresh
+   if(last==='resident_task_plan')return settle(events)
+   return call('resident_task_plan',{operationId:'plan-both',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[
+    {taskId:'two-formats',title:'验收两种格式',objective:'验收两种格式',requirements:['格式 A','格式 B'],handoff:'验收两种格式。'}],dependencies:[]})
+  }
+  return settle(events)
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true})
+ await h.receive(channelMessage('work',{text:'验收两种格式，做完告诉我。'}))
+ await eventually(()=>sentFinal,'Router resumes original Work and sends only final result')
+ await h.service.whenIdle()
+ assert.equal(rounds,2)
+ assert.equal(reviewed.size,2);assert.deepEqual(decided,reviewed)
+ assert.deepEqual(h.sent.map(x=>x.text),['两种格式都通过了。'])
+})

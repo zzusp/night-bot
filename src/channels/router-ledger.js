@@ -7,7 +7,7 @@ import {inspectionIsCurrent,taskWaitIdentity,MIN_WAIT_RECHECK_MS} from '../tasks
 import {checkArrangementRange,queryArrangementHistory} from './router-arrangement-history.js'
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
-import {crossChannelReplyId,hasNamedDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
+import {assessmentOperationId,crossChannelReplyId,hasNamedDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -503,6 +503,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(row.suppressChannelOutcome===true||event?.suppressChannelOutcome===true)return {kind:'channel-delivery-suppressed'}
     const task=read('tasks',row.taskId,true),binding=outcomeBinding(task,event,row.conversationId)
     if(!binding)return {kind:'superseded'}
+    if(row.outcomeAssessment?.decision.action==='wait')return {kind:'router-awaiting-team'}
+    if(row.outcomeAssessment?.decision.action==='silent')return {kind:'router-chose-no-reply'}
+    if(row.outcomeDisposition?.kind==='router-continued')return row.outcomeDisposition
     if(row.outcomeDisposition?.kind==='router-chose-no-reply')return row.outcomeDisposition
     const sources=(task.sourceRefs??[]).map(id=>read('sources',id,true)).filter(Boolean)
     const ids=event.kind==='task.completed'?sources.map(source=>completionReplyId(row.conversationId,event.id,source.sourceId,source.version))
@@ -660,6 +663,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         saveTask(task)
         return changed({task,wakeId})
       })
+    }
+    if(kind==='router.assessment.record'){
+      const current=assessmentInput(a.conversationId,a.eventId)
+      if(!current||current.key!==a.key)return changed({status:'stale'})
+      const row=read('router_inbox',a.eventId)
+      row.outcomeAssessment={key:a.key,principlesVersion:a.principlesVersion,review:a.review,decision:a.decision}
+      write('router_inbox',row)
+      return changed({status:'recorded'})
     }
     if(kind==='router.lookup.submit'){
       if(a.selfCheckEventId!==undefined){
@@ -1126,6 +1137,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(row.trackOutcome===true){
           const choice=sharedOutcomes.get(eventId)
           row.outcomeDisposition=outcomeDisposition(row,event)
+          const action=row.outcomeAssessment?.decision.action
+          if(action==='continue'||action==='delegate'){
+            const operationId='router-operation:'+hash([row.conversationId,assessmentOperationId(row)])
+            const applied=read('router_actions','router-action:'+hash([row.conversationId,operationId]),true)
+            if(!applied&&assessmentInput(row.conversationId,row.id)?.key===row.outcomeAssessment.key)fail('ROUTER_OUTCOME_ACTION_REQUIRED')
+            if(applied)row.outcomeDisposition={kind:'router-continued',operationId}
+          }
           if(choice?.replyOriginal===false&&row.outcomeDisposition.kind==='not-reported'&&currentReuseAudiences(read('tasks',row.taskId,true)).length)
             row.outcomeDisposition={kind:'router-chose-no-reply'}
           for(const id of queueReuseOutcomes(row,event,choice))reuseConversations.add(id)
@@ -1252,6 +1270,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     if(q.kind==='router.arrangement-history')return queryArrangementHistory(db,q)
     if(q.kind==='router.task-index')return queryTaskIndex(db,q,{dependenciesReady})
+    if(q.kind==='router.assessment-input')return assessmentInput(q.conversationId,q.eventId)
     if(q.kind==='router.reply-history')return queryReplyHistory(db,q)
     if(q.kind==='router.source-history')return querySourceHistory(db,q)
     if(q.kind==='router.cross-channel-source-current')return crossChannelSourceCurrent(q.request)
@@ -1351,6 +1370,30 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ||p.recipientActorIds?.length||p.completionBinding||p.blockedBinding
       ||id!=='router-operation:'+hash([GLOBAL_ROUTER_SCOPE,JSON.stringify(['schedule-reply',row.taskEventId??row.id,p.conversationId])]))
       fail('ROUTER_SCHEDULE_REPLY_INVALID')
+  }
+  function assessmentInput(conversationId,eventId){
+    const row=read('router_inbox',required(eventId),true)
+    if(!row||row.conversationId!==conversationId||row.state!=='pending'||!row.trackOutcome
+      ||row.suppressChannelOutcome||row.sharedHold||row.deliveryHold)return null
+    const task=read('tasks',row.taskId,true),event=readEvent(row.taskEventId)
+    if(!outcomeBinding(task,event,conversationId)||scheduledSource(task))return null
+    const original=read('sources',outcomeOriginId(task),true)
+    if(!activeChannelSource(original,conversationId))return null
+    const handoffs=(task.metadata?.routerHandoffs??[]).filter(ref=>ref.requirementRevision===task.requirementRevision
+      &&ref.contextRevision<=(task.contextRevision??0)&&ref.sourceId!==original.sourceId&&task.sourceRefs.includes(ref.sourceId))
+    const updates=[...new Map(handoffs.map(ref=>[ref.sourceId,ref])).values()].flatMap(ref=>{
+      const source=read('sources',ref.sourceId,true)
+      return activeChannelSource(source,conversationId)&&source.version===ref.messageVersion?[{sourceId:source.sourceId,version:source.version,text:source.text}]:[]
+    })
+    const team=teamOutcome(task,event)
+    const allowedTaskIds=[task.taskId,...(team?.members??[]).map(member=>member.taskId).filter(id=>id!==task.taskId)]
+    const revisions={requirement:task.requirementRevision,control:task.controlRevision,context:task.contextRevision??0,
+      run:task.runSequence??0,lease:task.leaseEpoch??0}
+    const evidence={eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
+      requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
+      result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
+      team,allowedTaskIds,revisions}
+    return {key:hash(evidence),evidence}
   }
   function crossChannelSourceCurrent(request){
     if(!request?.sourceId)return false
