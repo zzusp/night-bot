@@ -1429,7 +1429,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       :decision.action!==action||action==='continue'&&decision.taskId!==taskId)fail('ROUTER_OUTCOME_ASSESSMENT_SCOPE')
     if(notificationId){
       const replacement=row.assessmentReplacement
-      if(replacement&&(delivery.kind!==replacement.kind||delivery.conversationId!==replacement.conversationId
+      if(replacement&&((delivery.kind==='cross-channel-reply')!==(replacement.kind==='cross-channel-reply')
+        ||delivery.conversationId!==replacement.conversationId
         ||delivery.sourceId!==replacement.sourceId||delivery.sourceVersion!==replacement.sourceVersion
         ||normalizeDeliveryDestination(delivery.destinationName)!==normalizeDeliveryDestination(replacement.destinationName)||delivery.crossChannelRequest?.destinationSourceId!==replacement.destinationSourceId))fail('ROUTER_OUTCOME_ASSESSMENT_DESTINATION')
       // The effect marker and the actual freeze commit or roll back together.
@@ -1474,7 +1475,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       kind:event.kind,taskId:binding.taskId,taskEventId:event.id,trackOutcome:true,
       assessmentReplacement:{kind:notification.kind,conversationId:p.conversationId,...p.sourceId?{sourceId:p.sourceId,sourceVersion:p.sourceVersion}:{},
         ...p.destinationName?{destinationName:p.destinationName}:{},
-        attachmentCount:p.artifactFiles?.length??0,
+        attachmentCount:p.artifactFiles?.length??0,...notification.state==='delivered'?{textAlreadyDelivered:true}:{},
         ...p.crossChannelRequest?.destinationSourceId?{destinationSourceId:p.crossChannelRequest.destinationSourceId}:{}}
     }).conversationId
   }
@@ -1510,7 +1511,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
       result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
       team,...row.assessmentReplacement?{unsentReply:{destinationName:row.assessmentReplacement.destinationName??null,
-        attachmentCount:row.assessmentReplacement.attachmentCount??0}}:{},
+        attachmentCount:row.assessmentReplacement.attachmentCount??0,...row.assessmentReplacement.textAlreadyDelivered?{textAlreadyDelivered:true}:{}}}:{},
       allowedTaskIds,revisions,taskState:{status:task.status,drained:task.status==='completed'||task.drained,
         requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}}
     return {key:hash(evidence),evidence}

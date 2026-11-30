@@ -276,8 +276,8 @@ test('Router resolves a follow-up destination from the same sender’s earlier m
   assert.deepEqual(h.sent.map(x=>[x.conversationId,x.text]),[['target-room','核查已完成。']])
 })
 
-for(const variant of ['origin','renamed-group','attachments','silent'])test('a reopened teammate invalidates an unsent reply across restart: '+variant, {timeout:nativeTestTimeout(45000)},async t=>{
-  const cross=variant==='renamed-group',files=variant==='attachments',silent=variant==='silent',filesSent=[]
+for(const variant of ['origin','renamed-group','attachments','delayed-file','silent'])test('a reopened teammate invalidates an unsent reply across restart: '+variant, {timeout:nativeTestTimeout(45000)},async t=>{
+  const delayed=variant==='delayed-file',cross=variant==='renamed-group',files=variant==='attachments'||delayed,silent=variant==='silent',filesSent=[]
   const releasePeer=Promise.withResolvers();t.after(()=>releasePeer.resolve())
   let available=false,peerRuns=0,finalRuns=0,original,reviews=0
   let h,replacementId
@@ -292,6 +292,7 @@ for(const variant of ['origin','renamed-group','attachments','silent'])test('a r
     }
     if(prompt.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
       const input=JSON.parse(body.messages.at(-1).content)
+      if(delayed&&input.unsentReply)assert.equal(input.unsentReply.textAlreadyDelivered,true)
       return {text:JSON.stringify(input.review.gaps.length?{action:'wait'}:silent&&input.unsentReply?{action:'silent'}:{action:'reply',text:input.review.met[0]})}
     }
     if(tools.includes('task_result')){
@@ -315,24 +316,30 @@ for(const variant of ['origin','renamed-group','attachments','silent'])test('a r
       if(['resident_router_reply','resident_channel_send'].includes(last))return settle(event)
       if(event.replaceUnsentReply)replacementId=event.id
       if(event.outcomeAssessment.decision.action==='silent')return settle(event)
-      if(event.replaceUnsentReply)assert.deepEqual(event.replaceUnsentReply,cross?{destinationName:'示例＆验证进度…',tool:'resident_channel_send'}:{tool:'resident_router_reply'})
+      if(event.replaceUnsentReply)assert.deepEqual(event.replaceUnsentReply,cross?{destinationName:'示例＆验证进度…',tool:'resident_channel_send'}:{tool:'resident_router_reply',...delayed?{textAlreadyDelivered:true}:{}})
       if(cross)return send(event,'示例＆验证进度…',event.outcomeAssessment.decision.text)
-      const task=files?await h.query('task.get',{taskId:event.taskId}):null
+      const withFile=files&&!(delayed&&event.replaceUnsentReply)
+      const task=withFile?await h.query('task.get',{taskId:event.taskId}):null
       return call('resident_router_reply',{operationId:'report-export',sourceId:original.sourceId,messageVersion:original.messageVersion,
-        text:event.outcomeAssessment.decision.text,...files?{completionEventId:event.taskEventId,taskDelivery:{
+        text:event.outcomeAssessment.decision.text,...withFile?{completionEventId:event.taskEventId,taskDelivery:{
           taskId:event.taskId,requirementRevision:task.requirementRevision,artifactIds:task.completion.result.artifactFiles.map(file=>file.artifact.artifactId)
         }}:{outcomeEventId:event.taskEventId}})
     }
     return settle(event)
   },{config:{globalRouter:true,asyncOutcomeAssessment:true,maxConcurrentTasks:1},strictModelDecisions:true,
-    canSend:()=>available,...files?{transportCapabilities:{files:['chat-room']},async sendFile(envelope){
+    canSend:row=>available||delayed&&!row.payload.artifact,...files?{transportCapabilities:{files:['chat-room']},async sendFile(envelope){
       filesSent.push(envelope);return {messageId:'synthetic-file'}
     },async readbackFile(){return {visible:true,messageId:'synthetic-file'}}}:{},channelIds:['resident-fixture','other-connector']})
   if(cross)await h.host.ctx.channels.registerConversation(resultMessage())
   const message=channelMessage('work',{text:'验证导出功能，'+(cross?'结果发到「示例＆验证进度…」。':'结果回复到这里。')})
   await h.receive(message);await h.service.whenIdle()
-  let old
-  await eventually(async()=>{const rows=await h.query('notification.list');old=rows.find(row=>!row.payload.artifact);return old?.state==='prepared'&&(!files||rows.some(row=>row.payload.deliveryId===old.id&&row.payload.artifact))},'original answer is in outbox')
+  let old,oldFile
+  await eventually(async()=>{
+    const rows=await h.query('notification.list')
+    old=rows.find(row=>!row.payload.artifact)
+    oldFile=rows.find(row=>row.payload.artifact&&row.payload.deliveryId===old?.id)
+    return old?.state===(delayed?'delivered':'prepared')&&(!files||oldFile?.state==='prepared')
+  },'old attachment queued, with or without the parent already sent')
   await h.service.whenIdle()
   assert.equal(old.payload.text,'导出功能正常。')
   const peer=await h.query('task.get',{taskId:'verify-export'})
@@ -345,17 +352,19 @@ for(const variant of ['origin','renamed-group','attachments','silent'])test('a r
   }
   available=true
   await h.restart()
+  if(delayed)assert.equal((await h.query('notification.get',{notificationId:old.id})).state,'delivered')
   let retired
-  await eventually(async()=>{retired=await h.query('notification.get',{notificationId:old.id});return retired.state==='superseded'},'outbox rejects old team evidence')
+  await eventually(async()=>{retired=await h.query('notification.get',{notificationId:delayed?oldFile.id:old.id});return retired.state==='superseded'},'outbox rejects old team evidence')
   assert.equal(retired.sendAttemptCount??0,0)
-  assert.equal(h.sent.length,0)
+  assert.equal(h.sent.length,delayed?1:0)
+  assert.equal(filesSent.length,0)
   releasePeer.resolve()
   const origin=h.host.ctx.channels.identity(message).sessionId
   if(silent)await eventually(async()=>replacementId&&(await h.query('router.batch-events',{conversationId:origin,eventIds:[replacementId]}))[0]?.state==='consumed','Router decides not to resend')
-  else await eventually(()=>h.sent.length===1&&(!files||filesSent.length===1),'send only the replacement reply')
+  else await eventually(()=>h.sent.length===(delayed?2:1)&&(!files||filesSent.length===(delayed?0:1)),'send only the replacement reply').catch(async error=>{t.diagnostic(JSON.stringify({sent:h.sent.map(row=>row.text),filesSent:filesSent.length,alerts:h.service.listAlerts(),results:h.results.map(row=>[row.name,row.result.content?.[0]?.text?.slice(0,450)]),notices:(await h.query('notification.list')).map(row=>[row.id,row.state]),replacementId}));throw error})
   await h.service.whenIdle()
   assert.equal(finalRuns,1);assert.equal(peerRuns,2);assert.ok(reviews>=2)
-  assert.deepEqual(h.sent.map(({text})=>text),silent?[]:['复核后发现导出有问题。'])
+  assert.deepEqual(h.sent.map(({text})=>text),silent?[]:[...delayed?['导出功能正常。']:[],'复核后发现导出有问题。'])
   if(cross)assert.equal(h.sent[0].conversationId,'target-room')
   const notices=await h.query('notification.list')
   assert.equal(notices.filter(notice=>notice.state==='delivered').length,silent?0:files?2:1)
@@ -366,6 +375,6 @@ for(const variant of ['origin','renamed-group','attachments','silent'])test('a r
     assert.equal(oldFile.sendAttemptCount??0,0)
   }
   await h.restart();await h.service.whenIdle()
-  assert.equal(h.sent.length,silent?0:1)
-  assert.equal(filesSent.length,files?1:0)
+  assert.equal(h.sent.length,silent?0:delayed?2:1)
+  assert.equal(filesSent.length,files&&!delayed?1:0)
 })

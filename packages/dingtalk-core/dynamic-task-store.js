@@ -2114,14 +2114,18 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if (kind === 'notification.start') {
         if (notification.state !== 'prepared') return changed({ notification })
         if(notification.archiveRestoreHold)fail('TASK_ARCHIVE_RESTORE_REVIEW_REQUIRED')
-        const assessmentStatus=notification.assessmentDelivery&&routerLedger.assessmentDeliveryStatus(notification.assessmentDelivery)
+        const {artifact,deliveryId}=notification.payload
+        const assessed=artifact&&deliveryId?get('dynamic_notifications',deliveryId,true):notification
+        const assessment=assessed?.assessmentDelivery
+        const assessmentStatus=assessment&&routerLedger.assessmentDeliveryStatus(assessment)
         if(assessmentStatus&&assessmentStatus!=='current'){
           const assessmentConversationId=assessmentStatus==='stale-team'&&(notification.sendAttemptCount??0)===0
-            ?routerLedger.requeueAssessmentDelivery(notification):undefined
-          // Retire the exact unsent bundle, not files or receipts from other deliveries.
-          const notifications=[notification,...(notification.payload.artifactFiles??[]).map(file=>
-            get('dynamic_notifications',notification.id+':file:'+file.artifact.artifactId,true)).filter(part=>
-            part?.payload.deliveryId===notification.id&&part.state==='prepared'&&!part.ack&&!part.receipt&&(part.sendAttemptCount??0)===0)]
+            ?routerLedger.requeueAssessmentDelivery(assessed):undefined
+          // Delivered or uncertain siblings keep their receipts. Only not-yet-sent parts are retired.
+          const notifications=[notification,...(assessed.payload.artifactFiles??[]).map(file=>
+            get('dynamic_notifications',assessed.id+':file:'+file.artifact.artifactId,true)).filter(part=>
+            part?.id!==notification.id&&part?.payload.deliveryId===assessed.id&&part.state==='prepared'
+            &&!part.ack&&!part.receipt&&(part.sendAttemptCount??0)===0)]
           for(const part of notifications){
             part.state='superseded';part.reason='stale_assessment';part.updatedAt=stamp
             put('dynamic_notifications',part)
