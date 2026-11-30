@@ -172,8 +172,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const available=await query('router.inbox',{conversationId:row.id,eventIds:packet.source.eventIds,deliverable:true})
     const byId=new Map(available.map(event=>[event.id,event]))
     const batch=packet.source.eventIds.map(id=>byId.get(id))
-    if(!batch.length||batch.some(event=>!event||event.reviewedPacketIds?.includes(packet.id))
-      ||!matchesRouterPacket(owner,routerPacketViews(row,batch),packet))return false
+    if(!batch.length||batch.some(event=>!event||event.reviewedPacketIds?.includes(packet.id)))return false
+    if(batch.length===1&&await reconcileAssessedOutcome(row,batch[0]))return true
+    if(!matchesRouterPacket(owner,routerPacketViews(row,batch),packet))return false
     // Resume Pi's exact committed checkpoint. Never replay uncertain tools or
     // reuse a checkpoint after another channel has advanced the shared leaf.
     try{await owner.checkRouterBatch({packet,failedEntryId:tail.id})}
@@ -246,15 +247,20 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return true
   }
 
+  async function reconcileAssessedOutcome(row,event){
+    if(!outcomeAssessment||!event.outcomeAssessment)return false
+    const effectId=event.assessmentNotificationId??event.assessmentActionReceipt
+    if(!effectId)return false
+    // The committed outbox or task action is enough to settle the exact item.
+    // Recovery does not rerun the model, dispatch work, or send a message.
+    const receipt=await command('router.assessment.reconcile',{conversationId:row.id,generation:row.generation,
+      sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,effectId},'router-assessment-reconcile:'+hash([event.id,effectId,row.generation]))
+    return receipt.result.settled
+  }
+
   async function recoverAssessedOutcome(row,event,packetId){
     if(!outcomeAssessment||!event.outcomeAssessment)return false
-    // A durable outbox receipt is sufficient to finish the exact inbox item.
-    // There is no new model turn or send; the outbox still owns delivery.
-    if(event.assessmentNotificationId){
-      const receipt=await command('router.assessment.reconcile',{conversationId:row.id,generation:row.generation,
-        sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id},'router-assessment-reconcile:'+hash([event.id,event.assessmentNotificationId]))
-      if(receipt.result.settled)return true
-    }
+    if(await reconcileAssessedOutcome(row,event))return true
     return outcomeAssessment.retryStalePacket(row.id,row.generation,GLOBAL_ROUTER_SESSION,event,packetId)
   }
 

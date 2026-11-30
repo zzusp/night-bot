@@ -323,7 +323,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function inboxEvent(row){
     const source=row.sourceId?read('sources',row.sourceId):undefined,conclusion=triageConclusion(row,source)
     const schedule=row.schedule??(['task.completed','task.blocked'].includes(row.kind)?scheduledSource(read('tasks',row.taskId,true)):null)
-    return {...row,source,...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent:row.taskEventId?readEvent(row.taskEventId):undefined,...conclusion?{triageConclusion:conclusion}:{}}
+    const assessmentActionReceipt=row.state==='pending'?assessedOperation(row):null
+    return {...row,source,...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent:row.taskEventId?readEvent(row.taskEventId):undefined,...conclusion?{triageConclusion:conclusion}:{}}
   }
   function dependencyRecheckTarget(a){
     const conversation=conversationOf(a)
@@ -550,7 +551,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const prior = read('router_actions',id,true), requestDigest = digest(request)
     if (prior) { if (prior.requestDigest !== requestDigest) fail('ROUTER_OPERATION_CONFLICT'); return changed(prior.result) }
     const value = action()
-    write('router_actions',{id,conversationId:a.conversationId,operationId:a.operationId,requestDigest,result:value.result})
+    write('router_actions',{id,conversationId:a.conversationId,operationId:a.operationId,requestDigest,result:value.result,
+      ...a.assessmentRef?{assessmentRef:a.assessmentRef}:{}})
     if(value.result?.task?.inspection?.resolvedOperationId===a.operationId)settleResolvedInspections(value.result.task)
     return value
   }
@@ -857,10 +859,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.assessment.reconcile'){
       const conversation=conversationOf(a),row=read('router_inbox',required(a.eventId),true)
       if(conversation.sharedSessionId!==a.sessionId||row?.conversationId!==conversation.id||row.state!=='pending'
-        ||row.sourceId||!row.trackOutcome||row.sharedHold||row.deliveryHold||!assessmentNotice(row))
-        return changed({settled:false})
+        ||row.sourceId||!row.trackOutcome||row.sharedHold||row.deliveryHold)return changed({settled:false})
+      const effect=assessmentNotice(row)?.id??assessedOperation(row)
+      if(!effect||effect!==a.effectId)return changed({settled:false})
       const settled=command('router.settle',{conversationId:row.conversationId,generation:conversation.generation,eventIds:[row.id],
-        operationId:'reconcile-assessment:'+hash([row.id,row.assessmentNotificationId])},commandId)
+        operationId:'reconcile-assessment:'+hash([row.id,effect])},commandId)
       return changed({...settled.result,settled:true})
     }
     if(kind==='router.assessment.retry'){
@@ -1454,8 +1457,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const assessmentTaskRevisions=task=>({requirement:task.requirementRevision,control:task.controlRevision,context:task.contextRevision??0,
     run:task.runSequence??0,lease:task.leaseEpoch??0})
   function assessedOperation(row){
+    const assessment=row.outcomeAssessment,decision=assessment?.decision
+    if(!['continue','delegate'].includes(decision?.action))return null
     const operationId='router-operation:'+hash([row.conversationId,assessmentOperationId(row)])
-    return read('router_actions','router-action:'+hash([row.conversationId,operationId]),true)?operationId:null
+    const receipt=read('router_actions','router-action:'+hash([row.conversationId,operationId]),true),ref=receipt?.assessmentRef
+    if(ref?.eventId!==row.id||ref.conversationId!==row.conversationId||ref.key!==assessment.key||ref.principlesVersion!==assessment.principlesVersion)return null
+    const applied=decision.action==='continue'?receipt.result?.task?.taskId===decision.taskId:receipt.result?.tasks?.length===1
+    return applied?operationId:null
   }
   function assessmentInput(conversationId,eventId){
     const row=read('router_inbox',required(eventId),true)

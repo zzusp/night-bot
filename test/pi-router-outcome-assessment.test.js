@@ -133,6 +133,74 @@ test('missing requirement makes Router continue the same goal and cannot send a 
 })
 
 
+for(const action of ['continue','delegate'])test('cold restart settles a committed assessment '+action+' without replay', {timeout:nativeTestTimeout(45000)},async t=>{
+ const committed=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const nextTaskId=action==='continue'?'original':'verification'
+ let source,initialRuns=0,followUpRuns=0,actionCalls=0
+ const h=await residentRouterHost(t,body=>{
+  const text=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
+  if(text.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+   const {result}=JSON.parse(body.messages.at(-1).content)
+   return {text:JSON.stringify(result.summary==='格式 B 未验证。'?{met:[],gaps:[{item:'缺格式 B 的结果',nextStep:'核对格式 B'}]}:{met:['格式 B 已验证'],gaps:[]})}
+  }
+  if(text.includes('NIGHT_ROUTER_OUTCOME_DECIDE')){
+   const {review}=JSON.parse(body.messages.at(-1).content)
+   return {text:JSON.stringify(review.gaps.length?{action,handoff:'核对格式 B。',...action==='continue'?{taskId:'original'}:{}}:{action:'reply',text:'格式 B 已验证。'})}
+  }
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   const followUp=text.includes('核对格式 B。')
+   if(followUp)followUpRuns++;else initialRuns++
+   return call('task_result',{decision:{action:'complete',summary:followUp?'格式 B 已验证。':'格式 B 未验证。',evidence:[],limitations:[]}})
+  }
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  const result=events.find(event=>event.outcomeAssessment)
+  const plan=(taskId,handoff)=>call('resident_task_plan',{operationId:'plan-'+taskId,sourceId:source.sourceId,
+   messageVersion:source.messageVersion,tasks:[{taskId,title:'验证两种格式',objective:'验证两种格式',requirements:[],handoff}],dependencies:[]})
+  if(result?.outcomeAssessment.decision.action==='reply'){
+   if(last==='resident_router_reply')return settle(events)
+   return call('resident_router_reply',{operationId:'reply-'+result.id,sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,text:'格式 B 已验证。'})
+  }
+  if(result){
+   if(['resident_task_action','resident_task_plan'].includes(last))return settle(events)
+   actionCalls++
+   return action==='delegate'?plan(nextTaskId,'核对格式 B。'):call('resident_task_action',{
+    operationId:'continue',taskId:nextTaskId,kind:'reopen',expectedRequirementRevision:1,expectedControlRevision:1})
+  }
+  const fresh=events.find(event=>event.source)
+  if(fresh?.source.messageId==='work'){
+   source=fresh
+   return last==='resident_task_plan'?settle(events):plan('original','验证两种格式。')
+  }
+  return settle(events)
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:store=>({...store,async command(request){
+  const receipt=await store.command(request)
+  if(['router.task-action','router.plan'].includes(request.kind)&&request.args.assessmentRef){
+   committed.resolve(request.args.assessmentRef)
+   await release.promise
+  }
+  return receipt
+ }})})
+ await h.receive(channelMessage('work',{text:'验收两种格式，做完告诉我。'}))
+ const ref=await committed.promise
+ const agent=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION),closing=h.close()
+ try{await eventually(()=>agent.lifecycle.signal.aborted,'Router stops before receiving the durable action receipt')}
+ finally{release.resolve();await closing}
+ await h.restart()
+ await eventually(()=>h.sent.length===1,'follow-up finishes and sends the final reply')
+ await h.service.whenIdle()
+ const [prior]=await h.query('router.batch-events',{conversationId:ref.conversationId,eventIds:[ref.eventId]})
+ assert.equal(prior.state,'consumed')
+ assert.equal(prior.sharedHold,undefined)
+ assert.equal(prior.outcomeDisposition.kind,'router-continued')
+ assert.equal(actionCalls,1)
+ assert.equal(initialRuns,1)
+ assert.equal(followUpRuns,1)
+ assert.deepEqual(h.sent.map(x=>x.text),['格式 B 已验证。'])
+})
+
 test('assessment retries itself after both a short delay and a cooldown', async t=>{
  const timers=new Map(),queued=new Map(),wakes=[],delays=[]
  const h=await residentRouterHost(t,()=>({text:'Idle'}))
