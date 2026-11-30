@@ -246,6 +246,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return true
   }
 
+  async function recoverAssessedOutcome(row,event,packetId){
+    if(!outcomeAssessment||!event.outcomeAssessment)return false
+    // A durable outbox receipt is sufficient to finish the exact inbox item.
+    // There is no new model turn or send; the outbox still owns delivery.
+    if(event.assessmentNotificationId){
+      const receipt=await command('router.assessment.reconcile',{conversationId:row.id,generation:row.generation,
+        sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id},'router-assessment-reconcile:'+hash([event.id,event.assessmentNotificationId]))
+      if(receipt.result.settled)return true
+    }
+    return outcomeAssessment.retryStalePacket(row.id,row.generation,GLOBAL_ROUTER_SESSION,event,packetId)
+  }
+
   async function drain(conversationId){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const owner=await open()
@@ -298,8 +310,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       handledAdmitted=true
       const holds=[]
       for(const event of admitted){
-        if(!pending&&outcomeAssessment&&event.outcomeAssessment&&
-          await outcomeAssessment.retryStalePacket(conversationId,row.generation,GLOBAL_ROUTER_SESSION,event,packetOf.get(event.id)))continue
+        if(!pending&&await recoverAssessedOutcome(row,event,packetOf.get(event.id)))continue
         holds.push(event.id)
       }
       for(const packetId of new Set(holds.map(id=>packetOf.get(id))))await command('router.shared.hold',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,packetId,eventIds:holds.filter(id=>packetOf.get(id)===packetId)})
@@ -348,9 +359,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(unreconciled.length){
       const ids=[]
       for(const event of unreconciled){
-        const original=batch.find(item=>item.id===event.id)
-        if(outcomeAssessment&&original.outcomeAssessment&&await outcomeAssessment.retryStalePacket(
-          conversationId,row.generation,GLOBAL_ROUTER_SESSION,original,packet.id))continue
+        if(await recoverAssessedOutcome(row,event,packet.id))continue
         ids.push(event.id)
       }
       if(!ids.length)return true

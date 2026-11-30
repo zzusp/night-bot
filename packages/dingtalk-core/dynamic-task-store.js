@@ -1904,8 +1904,8 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       const task = ['triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','topic-reply', 'fixed-topic-reply', 'routing-clarification'].includes(a.kind) ? null : get('dynamic_tasks', a.taskId), id = text(a.notificationId, 'notificationId')
       if (!['question','status','triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','topic-reply','fixed-topic-reply','routing-clarification'].includes(a.kind)) fail('DYNAMIC_ARGUMENT_INVALID', 'kind')
       integer(a.requirementRevision, 'requirementRevision')
-      if(a.assessmentRef)routerLedger.assertAssessmentEffect(a.assessmentRef,
-        a.kind==='cross-channel-reply'?a.payload?.crossChannelRequest?.conversationId:a.payload?.conversationId,'notify',undefined,id)
+      const assessmentDelivery=a.assessmentRef?routerLedger.assertAssessmentEffect(a.assessmentRef,
+        a.kind==='cross-channel-reply'?a.payload?.crossChannelRequest?.conversationId:a.payload?.conversationId,'notify',undefined,id):undefined
       // 在实际冻结事务中再次核对当前代际和来源。
       if(a.kind==='schedule-reply'){
         if(a.taskId||!Number.isSafeInteger(a.routerGeneration))fail('ROUTER_SCHEDULE_REPLY_INVALID')
@@ -2003,7 +2003,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         owner.milestoneNotification={...m,notificationId:id,reachedAt:stamp,checkpointLease:owner.leaseEpoch}
         saveTask(owner)
       }else if(body.payload.milestoneTaskId!==undefined)fail('TASK_MILESTONE_INVALID')
-      const notification = { id, notificationId: id, ...body, payloadDigest: digest(body), state: 'prepared', createdAt: stamp, updatedAt: stamp }
+      const notification = { id, notificationId: id, ...body, ...assessmentDelivery?{assessmentDelivery}:{}, payloadDigest: digest(body), state: 'prepared', createdAt: stamp, updatedAt: stamp }
       if(notification.payload.taskDelivery!==undefined)assertTaskDelivery(notification,{allowArchived:false})
       const notifications = groupNotificationParts(notification, a.payload.artifactFiles)
       if(a.attachmentDeliveryUnsupported===true){
@@ -2114,6 +2114,10 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if (kind === 'notification.start') {
         if (notification.state !== 'prepared') return changed({ notification })
         if(notification.archiveRestoreHold)fail('TASK_ARCHIVE_RESTORE_REVIEW_REQUIRED')
+        if(notification.assessmentDelivery&&!routerLedger.assessmentDeliveryCurrent(notification.assessmentDelivery)){
+          notification.state='superseded';notification.reason='stale_assessment';notification.updatedAt=stamp
+          put('dynamic_notifications',notification);return {result:{notification},dispatchEligible:false}
+        }
         if(notification.kind==='cross-channel-reply'&&!routerLedger.crossChannelSourceCurrent(notification.payload.crossChannelRequest)){
           notification.state='superseded';notification.updatedAt=stamp
           put('dynamic_notifications',notification);return changed({notification})

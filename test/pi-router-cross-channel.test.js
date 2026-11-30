@@ -111,7 +111,8 @@ test('missing, ambiguous and quote-only destinations never send or fall back to 
   assert.equal(h.sent.length,0)
 })
 
-for(const transportState of ['ready','busy','disconnected'])test('Work result uses the authorized group outbox when transport is '+transportState, {timeout:nativeTestTimeout(40000)},async t=>{
+for(const transportState of ['ready','busy','disconnected','revised','crash-after-freeze'])test('Work result uses the authorized group outbox when transport is '+transportState, {timeout:nativeTestTimeout(40000)},async t=>{
+  const frozen=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve())
   let workRuns=0,completed,notificationId,verifiedReceiptGate=false,available=transportState==='ready'
   const h=await residentRouterHost(t,body=>{
     const tools=requestTools(body),last=lastCall(body)
@@ -130,7 +131,7 @@ for(const transportState of ['ready','busy','disconnected'])test('Work result us
       if(last==='resident_router_settle'){
         if(!/ROUTER_OUTCOME_REPLY_REQUIRED/.test(body.messages.at(-1).content))return {text:'Done'}
         verifiedReceiptGate=true
-        return send(event,'示例＆验证进度…','导出功能正常。')
+        return send(event,'示例＆验证进度…',workRuns>1?'已按新要求复核。':'导出功能正常。')
       }
       if(last==='resident_channel_send'){
         completed=event
@@ -145,11 +146,33 @@ for(const transportState of ['ready','busy','disconnected'])test('Work result us
       tasks:[{taskId:'check-export',title:'Check export',objective:'Check export',requirements:[],handoff:'Check export in the fixture.'}],dependencies:[]
     })
     return settle(event)
-  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,canSend:notification=>notification.kind!=='cross-channel-reply'||available,channelIds:['resident-fixture','other-connector']})
+  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:transportState==='crash-after-freeze'?store=>({...store,async command(request){
+    const receipt=await store.command(request)
+    if(request.kind==='notification.prepare'&&request.args.kind==='cross-channel-reply'&&request.args.assessmentRef){
+      frozen.resolve({ref:request.args.assessmentRef,id:receipt.result.notification.id})
+      await release.promise
+    }
+    return receipt
+  }}):undefined,canSend:notification=>notification.kind!=='cross-channel-reply'||available,channelIds:['resident-fixture','other-connector']})
   await h.host.ctx.channels.registerConversation(resultMessage())
   if(transportState==='disconnected')h.host.ctx.channels.transports.delete('other-connector')
   const message=channelMessage('work',{text:'验证导出功能，结果请发到「示例＆验证进度…」。'})
   await h.receive(message)
+  if(transportState==='crash-after-freeze'){
+    const {ref,id}=await frozen.promise
+    const agent=h.host.ctx.agents.get('router-global-v1')
+    const closing=h.close()
+    try{await eventually(()=>agent.lifecycle.signal.aborted,'Router stopped before the settle tool')}
+    finally{release.resolve();await closing}
+    available=true;await h.restart();await h.service.whenIdle()
+    const [result]=await h.query('router.batch-events',{conversationId:ref.conversationId,eventIds:[ref.eventId]})
+    assert.equal((await h.query('notification.get',{notificationId:id})).state,'delivered')
+    assert.equal(result.state,'consumed')
+    assert.equal(result.outcomeDisposition.notificationId,id)
+    assert.equal(workRuns,1)
+    assert.deepEqual(h.sent.map(x=>[x.conversationId,x.text]),[['target-room','导出功能正常。']])
+    return
+  }
   await eventually(()=>notificationId,'Router freezes Work result for the target')
   await h.service.whenIdle()
   assert.equal(workRuns,1)
@@ -159,6 +182,22 @@ for(const transportState of ['ready','busy','disconnected'])test('Work result us
     const [pending]=await h.query('notification.list')
     assert.equal(pending.id,notificationId);assert.equal(pending.state,'prepared')
     assert.equal(pending.sendAttemptCount??0,0)
+    if(transportState==='revised'){
+      const oldId=notificationId, oldTask=await h.query('task.get',{taskId:'check-export'})
+      await h.store.command({id:'reopen-export-fixture',kind:'task.reopen',args:{
+        taskId:oldTask.taskId,expectedRequirementRevision:oldTask.requirementRevision,expectedControlRevision:oldTask.controlRevision,
+        objective:'Recheck corrected export scope',requirements:['New requirement']}})
+      available=true
+      await h.service.recover()
+      await eventually(()=>notificationId!==oldId,'new task result uses a new notification ID')
+      await h.service.whenIdle()
+      const old=await h.query('notification.get',{notificationId:oldId})
+      assert.equal(old.state,'superseded')
+      assert.equal(old.reason,'stale_assessment')
+      assert.equal(old.sendAttemptCount??0,0)
+      assert.deepEqual(h.sent.map(x=>[x.conversationId,x.text]),[['target-room','已按新要求复核。']])
+      return
+    }
     available=true
     if(transportState==='disconnected')await h.restart()
     else await h.service.recover()
