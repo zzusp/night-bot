@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { createDwsAdapter, dispatchOutbox, dwsIdempotencyKey, formatDwsReplyText, matchesOutbound } from '../packages/dingtalk-core/dws-adapter.js'
+import { createDwsAdapter, dispatchOutbox, dwsIdempotencyKey, formatDwsGroupReplyText, formatDwsReplyText, matchesOutbound } from '../packages/dingtalk-core/dws-adapter.js'
 import { assertGroupReply, persistedUuidSendRejectionProof, sendWorkflowNotification } from '../packages/dingtalk-core/group-message.js'
 
 test('DWS only unmarks literal identifiers and paths in a new single-line prose reply', () => {
@@ -58,6 +58,26 @@ test('group send and quoted reply remove blank lines at the DWS boundary without
       assert.equal(args.includes('--at-open-dingtalk-ids'),recipients.length>0)
       if(recipients.length)assert.equal(args[args.indexOf('--at-open-dingtalk-ids')+1],recipients.join(','))
       assert.equal(notification.payload.text,text)
+    }
+  }
+})
+
+test('DingTalk starts with the body, without dropping later dividers or breaking existing reference links', () => {
+  const adapter = createDwsAdapter({runner:{}})
+  const base = {groupId:'room',idempotencyKey:'new-request',replyToMessageId:'original',replyToSenderOpenDingTalkId:'peer'}
+  const body = '已完成。\n\n___\n\n下一段。'
+  const reference = '[文档]: https://example.com/docs\n\n请看[文档]。'
+  for (const [method, flag] of [['compileGroupSend','--markdown'],['compileGroupReply','--content']]) {
+    for (const ids of [[],['peer']]) {
+      const rendered = text => {
+        const args = adapter[method]({...base,text:formatDwsGroupReplyText(text),atOpenDingTalkIds:ids})
+        return args[args.indexOf(flag)+1]
+      }
+      assert.equal(rendered('\r\n---\r\n\r\n * * *\r\n__ __ __\r\n'+body), (ids.length?'<@peer> ':'')+body)
+      assert.equal(rendered('请看[文档]。\n\n[文档]: https://example.com/docs'), (ids.length?'<@peer> ':'')+'请看[文档]。\n\n[文档]: https://example.com/docs')
+      assert.equal(rendered(reference), (ids.length?'<@peer>\n\n':'')+reference)
+      const literal = '```text\n***\n```'
+      assert.equal(rendered(literal), (ids.length?'<@peer>\n':'')+literal)
     }
   }
 })

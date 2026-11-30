@@ -140,8 +140,11 @@ test('real DWS runner -> adapter -> bridge -> plugin -> unified application -> d
   assert.equal(facts['private-live-self'].actorId,selfIdentity.principal);assert.equal(facts['private-message'].actorId,peerActor)
   assert.ok(![...channels.contexts.values()].some(context=>context.messageFacts?.['foreign-peer']))
   const groupActor=channels.identity(input).principal
+  const formatGroupReply=channels.transports.get('dingtalk-dws').formatNewReplyText
+  const groupText=formatGroupReply('\n\n---\n\n群聊回复。\n\n保留正文段落。')
+  assert.equal(groupText,'群聊回复。\n\n保留正文段落。')
   const groupReply={id:'group-send-key',payload:{conversationId:groupId,actorId:groupActor,
-    recipientActorIds:[groupActor],text:'\n\n群聊回复。\n\n保留正文段落。',sourceMessageId:event.message_id}}
+    recipientActorIds:[groupActor],text:groupText,sourceMessageId:event.message_id}}
   await channels.transportCall('send',groupReply)
   const groupSend=calls.find(args=>args.includes('--ref-msg-id'))
   assert.ok(groupSend)

@@ -41,15 +41,25 @@ function stripLeadingBlankLines(text) {
   return text.replace(/^(?:[ \t]*(?:\r\n|[\r\n]))+/u, '')
 }
 
+export function formatDwsGroupReplyText(text) {
+  text = stripLeadingBlankLines(text)
+  const openingDivider = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*(?:\r\n|[\r\n]|$)/u
+  for (let match; (match = openingDivider.exec(text));) {
+    text = stripLeadingBlankLines(text.slice(match[0].length))
+  }
+  return formatDwsReplyText(text)
+}
+
 function nativeMentionSeparator(text) {
   const [first, second = ''] = text.split(/\r\n?|\n/u, 2)
   const orderedStart = /^ {0,3}(\d{1,9})[.)][ \t]/u.exec(first)
   // A blank line is only needed when Markdown would otherwise change the opening block.
-  if (/^(?: {4}| {0,3}\t| {0,3}-{2,}[ \t]*$)/u.test(first)
+  if (/^ {0,3}\[(?:\\.|[^\]\\])+\]:/u.test(first)
+    || /^(?: {4}| {0,3}\t| {0,3}-{2,}[ \t]*$)/u.test(first)
     || (orderedStart && Number(orderedStart[1]) !== 1)
     || /^ {0,3}(?:=+|-+)[ \t]*$/u.test(second)
     || (first.includes('|') && /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\||$)/u.test(second))) return '\n\n'
-  return orderedStart || /^ {0,3}(?:#{1,6}(?:\s|$)|>|[`]{3,}|~{3,}|[-+*](?:[ \t]|$)|<(?:!--|\/?[A-Za-z]))/u.test(first)
+  return orderedStart || /^ {0,3}([*_])(?:[ \t]*\1){2,}[ \t]*$/u.test(first) || /^ {0,3}(?:#{1,6}(?:\s|$)|>|[`]{3,}|~{3,}|[-+*](?:[ \t]|$)|<(?:!--|\/?[A-Za-z]))/u.test(first)
     ? '\n' : ' '
 }
 
