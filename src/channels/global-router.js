@@ -277,7 +277,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return outcomeAssessment.retryStalePacket(row.id,row.generation,GLOBAL_ROUTER_SESSION,event,packetId)
   }
 
-  async function drain(conversationId){
+  async function drain(conversationId,acceptFreshBatch){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const owner=await open()
     const pending=pendingBusinessInputs(owner.agent)[0]
@@ -363,7 +363,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       // that can run is not starved by newer messages in this same scope.
       inbox=waited.length&&!prioritizeUsers?waited:users.length?users:internal
     }
-    let batch=routerModelBatch(row,inbox),packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
+    let batch=routerModelBatch(row,inbox)
+    if(!pending&&acceptFreshBatch&&!acceptFreshBatch(batch[0]))return true
+    let packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
     if(pending){
       batch=inbox.filter(event=>pending.source.eventIds.includes(event.id))
       if(!batch.length||!matchesRouterPacket(owner,routerPacketViews(row,batch),pending)){
@@ -416,22 +418,36 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   function pump(){
     if(runner||operator||closed)return
     runner=(async()=>{
+      const checkedHeads=new Map()
       while(requests.size&&!closed){
-        let id=resumeNext
+        let id=resumeNext,acceptFreshBatch,deferred=false
         resumeNext=undefined
         if(!requests.has(id)){
           const candidates=[...requests.keys()]
+          const now=Date.now()
           const heads=candidates.length>1?await query('router.queue-heads',{conversationIds:candidates}).catch(error=>{
             ctx.logger?.warn?.(error.code??'ROUTER_QUEUE_HEADS_FAILED');return []
           }):[]
-          id=selectRouterConversation(heads,Date.now(),prioritizeUsers)??candidates[0]
+          const ranked=heads.map(head=>checkedHeads.get(head.id)??head)
+          id=selectRouterConversation(ranked,now,prioritizeUsers)??candidates[0]
+          if(ranked.length>1)acceptFreshBatch=event=>{
+            // The SQL heads are only hints. An outcome waiting for assessment
+            // must not lend its priority to a newer event in its scope.
+            const actual={id,[isUserMessage(event)?'userAt':'internalAt']:event.createdAt}
+            const selected=selectRouterConversation(ranked.map(row=>row.id===id?actual:row),now,prioritizeUsers)
+            if(selected===id)return true
+            checkedHeads.set(id,actual)
+            deferred=true
+            return false
+          }
         }
         if(closed)break
         const job=requests.get(id)
         if(!job)continue
         requests.delete(id);job.running=true;requests.set(id,job)
         let more=false,error
-        try{more=await drain(id)}catch(cause){error=cause;errors.set(id,cause)}
+        try{more=await drain(id,acceptFreshBatch)}catch(cause){error=cause;errors.set(id,cause)}
+        if(!deferred)checkedHeads.clear()
         requests.delete(id)
         if(!error&&!closed&&(more||job.dirty)){job.dirty=false;job.running=false;requests.set(id,job)}
         else if(error)job.reject(error)
