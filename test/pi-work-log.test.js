@@ -284,3 +284,73 @@ test('pending completion identities survive restart and retry outside the origin
  assert.equal(windows[0].cutoff,windows[0].after)
  assert.equal(windows[0].maintain,false)
 })
+
+test('pausing daily work keeps a pending completion without backfilling paused dates',async t=>{
+ const f=await fixture(t,{collect:async()=>empty()})
+ const pending=[{taskId:'task',commandId:'completed-1'}],calls=[]
+ f.runner.curate=async()=>pending
+ await f.runner.tickCuration();await f.runner.close()
+ const saved=JSON.parse(await readFile(join(f.paths.state,'work-log','curation.json'),'utf8'))
+ const disabled=new DailyWorkLog({paths:f.paths,config:{...f.runner.config,enabled:false},
+  collect:async()=>empty(),curate:async()=>assert.fail('disabled runs no curation'),clock:()=>Date.parse('2026-11-11T12:00Z')})
+ await disabled.start();await disabled.close()
+ let now=Date.parse('2026-11-13T12:00Z')
+ const resumed=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
+  curate:async options=>{calls.push(options);return []},clock:()=>now})
+ t.after(()=>resumed.close())
+ await resumed.tickCuration()
+ assert.deepEqual(calls[0].pendingTasks,pending)
+ assert.equal(calls[0].after,saved.cutoff)
+ assert.equal(calls[0].maintain,false)
+ assert.equal(calls[0].firstReviewDay,'2026-11-13')
+ now=Date.parse('2026-11-13T23:59Z')
+ await resumed.tickCuration()
+ assert.deepEqual(calls.map(x=>[x.day,x.maintain]),[['2026-11-10',false],['2026-11-13',true]])
+ assert.deepEqual(calls[1].pendingTasks,[])
+ assert.equal(calls[1].after,Date.parse('2026-11-13T12:00Z'),'earlier completions on the resume day are not backfilled')
+})
+
+test('pausing and resuming preserves the original floor of an in-progress window',async t=>{
+ const f=await fixture(t,{collect:async()=>empty()}),calls=[]
+ f.runner.curate=async()=>{throw Error('interrupted')}
+ await f.runner.tickCuration();await f.runner.close()
+ const disabled=new DailyWorkLog({paths:f.paths,config:{...f.runner.config,enabled:false},
+  collect:async()=>empty(),curate:async()=>assert.fail('disabled runs no curation'),clock:()=>Date.parse('2026-11-11T12:00Z')})
+ await disabled.start();await disabled.close()
+ let now=Date.parse('2026-11-13T12:00Z')
+ const resumed=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
+  curate:async o=>{calls.push(o);return []},clock:()=>now})
+ t.after(()=>resumed.close())
+ await resumed.tickCuration();assert.equal(calls[0].after,undefined)
+ now=Date.parse('2026-11-13T23:59Z');await resumed.tickCuration()
+ assert.deepEqual(calls.map(o=>[o.day,o.firstReviewDay]),[['2026-11-10','2026-11-10'],['2026-11-13','2026-11-13']])
+})
+
+test('a transient real maintenance read failure is retried in the same daily window',async t=>{
+ const host=await memoryHost(t,()=>({text:'{"groups":[],"deferred":[]}'}))
+ const reflection=host.host.ctx.reflection,maintenance=reflection.maintenance
+ const read=reflection.state.bind(reflection)
+ let first=true
+ reflection.state=async scope=>{
+  if(first){first=false;throw Object.assign(Error('temporarily unavailable'),{code:'FIXTURE_MAINTENANCE_READ_FAILED'})}
+  return read(scope)
+ }
+ const f=await fixture(t)
+ f.runner.curate=async({cutoff})=>{
+  await maintenance.scheduleDailyReview(cutoff,cutoff+86400000)
+  return []
+ }
+ await f.runner.tickCuration()
+ assert.equal(f.runner.lastCurationError,'FIXTURE_MAINTENANCE_READ_FAILED')
+ const file=join(f.paths.state,'work-log','curation.json')
+ const failed=JSON.parse(await readFile(file,'utf8'))
+ assert.equal(failed.nextDay,'2026-11-10')
+ assert.ok(failed.occurrence)
+ assert.deepEqual((await f.runner.tick()).map(row=>row.status),['written'])
+ await f.runner.curating
+ assert.equal(f.runner.lastCurationError,null)
+ const saved=JSON.parse(await readFile(file,'utf8'))
+ assert.equal(saved.nextDay,'2026-11-11')
+ assert.equal(saved.cutoff,failed.occurrence.cutoff)
+ assert.equal((await maintenance.state()).lastDailyReviewAt,failed.occurrence.cutoff)
+})

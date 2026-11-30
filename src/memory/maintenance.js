@@ -43,7 +43,7 @@ export class MemoryMaintenance {
  constructor(reflection,config={},model){
   const hours=config?.intervalHours??168,interval=Math.round(hours*3600000)
   if(!config||typeof config!=='object'||Array.isArray(config)||config.enabled!==undefined&&typeof config.enabled!=='boolean'||typeof hours!=='number'||!Number.isSafeInteger(interval)||interval<1)throw failure('MEMORY_MAINTENANCE_CONFIG_INVALID')
-  this.owner=reflection;this.host=reflection.host;this.store=this.host.memory.store;this.config={...config,enabled:config.enabled===true};this.model=model;this.interval=interval;this.scope=memoryScope({actorId:'host'});this.directory=reflection.directory(this.scope);this.file=join(this.directory,'maintenance.json');this.targets=new Set();this.started=false;this.stopped=false;this.running=null;this.timer=null;this.lastError=null;this.current=null;this.routerManaged=false;this.queuedDailyReview=null
+  this.owner=reflection;this.host=reflection.host;this.store=this.host.memory.store;this.config={...config,enabled:config.enabled===true};this.model=model;this.interval=interval;this.scope=memoryScope({actorId:'host'});this.directory=reflection.directory(this.scope);this.file=join(this.directory,'maintenance.json');this.targets=new Set();this.started=false;this.stopped=false;this.running=null;this.timer=null;this.lastError=null;this.current=null;this.routerManaged=false
  }
  async state(){const value=await this.store.locked(this.scope,async()=>JSON.parse(await readRegular(this.file)??'null'));if(value&&(value.version!==1||!Number.isFinite(value.nextDueAt)||!Number.isSafeInteger(value.revision)))throw failure('MEMORY_MAINTENANCE_STATE_INVALID');return value}
  async start({routerManaged=false}={}){
@@ -67,18 +67,19 @@ export class MemoryMaintenance {
   clearTimeout(this.timer);if(this.routerManaged||this.stopped||!this.started||!this.current)return
   this.timer=setTimeout(()=>this.trigger('periodic'),Math.min(this.lastError&&this.current.nextDueAt<=Date.now()?this.interval:Math.max(0,this.current.nextDueAt-Date.now()),2147483647));this.timer.unref?.()
  }
- scheduleDailyReview(at,nextDueAt,signal){
-  if(this.stopped)return
+ async scheduleDailyReview(at,nextDueAt,signal){
+  if(this.owner.config.enabled===false)return
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(nextDueAt)||nextDueAt<=at)throw failure('MEMORY_DAILY_REVIEW_INVALID')
   this.routerManaged=true
   clearTimeout(this.timer)
-  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(nextDueAt)||nextDueAt<=at||this.current?.lastDailyReviewAt>=at)return
-  if(!this.queuedDailyReview||at>this.queuedDailyReview.at)this.queuedDailyReview={at,nextDueAt,signal}
-  return this.running??this.runDailyReview()
- }
- runDailyReview(){
-  if(this.stopped||!this.queuedDailyReview)return
-  const occurrence=this.queuedDailyReview;this.queuedDailyReview=null
-  return this.trigger('daily-work-log',occurrence)
+  while(this.running)await this.running
+  signal?.throwIfAborted()
+  if(this.stopped)throw failure('MEMORY_DAILY_REVIEW_STOPPED')
+  const error=await this.trigger('daily-work-log',{at,nextDueAt,signal})
+  signal?.throwIfAborted()
+  // A terminal outcome may be a saved report of a failed model run. Do
+  // not acknowledge startup, read or write failures that saved no report.
+  if(!((await this.state())?.lastDailyReviewAt>=at))throw error??failure('MEMORY_DAILY_REVIEW_UNCOMMITTED')
  }
  trigger(reason='periodic',occurrence){
   if(this.stopped||!this.started&&!occurrence||this.routerManaged&&!occurrence)return this.running
@@ -86,7 +87,7 @@ export class MemoryMaintenance {
   clearTimeout(this.timer)
   const targets=new Set(this.targets);this.targets.clear()
   this.activeSignal=occurrence?.signal?AbortSignal.any([this.owner.abort.signal,occurrence.signal]):this.owner.abort.signal
-  const job=this.host.agents.withoutInitiator(()=>withLock(join(this.directory,'maintenance-lock'),async()=>{this.activeSignal.throwIfAborted();if(occurrence)await refreshTemperature(this.owner,occurrence.at).catch(error=>this.host.logger.warn('memory temperature: '+(error.code??'MEMORY_TEMPERATURE_REFRESH_FAILED')));if(this.owner.config.enabled!==false)await this.review(reason,targets,occurrence)})).catch(error=>{this.lastError=typeof error.code==='string'?error.code:this.lastError??'MEMORY_MAINTENANCE_FAILED';this.host.logger.warn('memory maintenance: '+this.lastError)}).finally(()=>{this.owner.jobs.delete(job);this.running=null;this.activeSignal=undefined;if(this.queuedDailyReview&&!this.stopped)this.runDailyReview();else if(this.targets.size&&!this.stopped&&!this.routerManaged)this.trigger('change');else this.arm()})
+  const job=this.host.agents.withoutInitiator(()=>withLock(join(this.directory,'maintenance-lock'),async()=>{this.activeSignal.throwIfAborted();if(occurrence)await refreshTemperature(this.owner,occurrence.at);if(this.owner.config.enabled!==false)await this.review(reason,targets,occurrence)})).catch(error=>{this.lastError=typeof error.code==='string'?error.code:this.lastError??'MEMORY_MAINTENANCE_FAILED';this.host.logger.warn('memory maintenance: '+this.lastError);return error}).finally(()=>{this.owner.jobs.delete(job);this.running=null;this.activeSignal=undefined;if(this.targets.size&&!this.stopped&&!this.routerManaged)this.trigger('change');else this.arm()})
   this.running=job;this.owner.jobs.add(job);return job
  }
  async stop(){this.stopped=true;clearTimeout(this.timer);await this.running}

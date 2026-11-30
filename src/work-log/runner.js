@@ -51,12 +51,12 @@ export class DailyWorkLog {
  async start(){
   if(this.closed)return
   if(!this.config.enabled){
-   const disable=(name,lock,invalid)=>this.checkpoint(name,lock,invalid,async(state,save)=>{
-    await save({version:1,nextDay:localStamp(this.clock(),this.config.timezone).day,disabled:true})
+   const disable=(name,lock,invalid,{preserve=false}={})=>this.checkpoint(name,lock,invalid,async(state,save)=>{
+    await save({...preserve?state:{},version:1,nextDay:localStamp(this.clock(),this.config.timezone).day,disabled:true})
    })
    this.running=disable('scheduler.json','.lock','WORK_LOG_CHECKPOINT_INVALID')
     .catch(error=>this.reportError('lastError',error)).finally(()=>{this.running=undefined})
-   if(this.curate)this.curating=disable('curation.json','.curation-lock','WORK_LOG_CURATION_CHECKPOINT_INVALID')
+   if(this.curate)this.curating=disable('curation.json','.curation-lock','WORK_LOG_CURATION_CHECKPOINT_INVALID',{preserve:true})
     .catch(error=>this.reportError('lastCurationError',error)).finally(()=>{this.curating=undefined})
    await Promise.all([this.running,this.curating]);return
   }
@@ -126,29 +126,40 @@ export class DailyWorkLog {
    const now=this.clock(),timezone=this.config.timezone,due=lastDueDay(now,this.config)
    const today=localStamp(now,timezone).day
    let state=prior
-   if(!state||state.disabled){state={version:1,nextDay:today,firstReviewDay:today};await save(state)}
+   if(!state||state.disabled){
+    const {disabled:_,...retained}=state??{}
+    // Pause does not forget exact pending completions or an unfinished
+    // window. New windows start on the day automation is enabled again.
+    state={...retained,version:1,nextDay:today,firstReviewDay:today,...prior?.disabled?{resumeAfter:now}:{},
+     ...retained.occurrence?{occurrence:{...retained.occurrence,firstReviewDay:retained.occurrence.firstReviewDay??retained.firstReviewDay}}:{}}
+    await save(state)
+   }
    const validCutoff=value=>Number.isSafeInteger(value)&&value>=0
    const validPending=items=>Array.isArray(items)&&items.every(item=>typeof item?.taskId==='string'&&item.taskId&&typeof item.commandId==='string'&&item.commandId)
-   if(!validDay(state.firstReviewDay)
+   if(!validDay(state.firstReviewDay)||state.resumeAfter!==undefined&&!validCutoff(state.resumeAfter)
      ||state.cutoff!==undefined&&(!validCutoff(state.cutoff)||!validDay(state.lastDay))
      ||state.pendingTasks!==undefined&&(!validPending(state.pendingTasks)||state.pendingTasks.length&&!validCutoff(state.cutoff))
-     ||state.occurrence!==undefined&&(!validDay(state.occurrence?.day)||!validCutoff(state.occurrence?.cutoff)||typeof state.occurrence?.timezone!=='string'))
+     ||state.occurrence!==undefined&&(!validDay(state.occurrence?.day)||!validCutoff(state.occurrence?.cutoff)||typeof state.occurrence?.timezone!=='string'
+       ||state.occurrence.firstReviewDay!==undefined&&!validDay(state.occurrence.firstReviewDay)
+       ||state.occurrence.resumeAfter!==undefined&&!validCutoff(state.occurrence.resumeAfter)))
     throw failure('WORK_LOG_CURATION_CHECKPOINT_INVALID')
    let occurrence=state.occurrence
    if(!occurrence&&state.nextDay<=due){
-    occurrence={day:due,cutoff:now,timezone}
+    occurrence={day:due,cutoff:now,timezone,firstReviewDay:state.firstReviewDay,resumeAfter:state.resumeAfter}
     state={...state,occurrence};await save(state)
    }
    if(this.closed||!occurrence&&!state.pendingTasks?.length)return
    // The diary has its own lock and checkpoint. A failed review can neither
    // delay a later diary nor advance this window.
+   const after=occurrence?.resumeAfter===undefined?state.cutoff:Math.max(state.cutoff??0,occurrence.resumeAfter)
    const pendingTasks=await this.curate({day:occurrence?.day??state.lastDay,timezone:occurrence?.timezone??timezone,
-    cutoff:occurrence?.cutoff??state.cutoff,after:state.cutoff,firstReviewDay:state.firstReviewDay,
+    cutoff:occurrence?.cutoff??state.cutoff,after,firstReviewDay:occurrence?.firstReviewDay??state.firstReviewDay,
     pendingTasks:state.pendingTasks??[],maintain:!!occurrence})
    if(this.closed)return
    if(pendingTasks!==undefined&&!validPending(pendingTasks))throw failure('WORK_LOG_CURATION_RESULT_INVALID')
    const {occurrence:_,...committed}=state
-   await save({...committed,...occurrence?{nextDay:shiftDay(occurrence.day),lastDay:occurrence.day,cutoff:occurrence.cutoff}:{},
+   const nextDay=occurrence&&shiftDay(occurrence.day)
+   await save({...committed,...occurrence?{nextDay:nextDay>state.nextDay?nextDay:state.nextDay,lastDay:occurrence.day,cutoff:occurrence.cutoff}:{},
     pendingTasks:pendingTasks??[]})
   })
  }

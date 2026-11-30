@@ -1284,7 +1284,7 @@ test('daily review retains a completed task across the cutoff until its session 
   assert.equal(reviewed.length,0)
   assert.equal(maintained,1,'an unfinished review does not block normal maintenance')
   release.resolve();await h.service.whenIdle()
-  assert.deepEqual(await h.service.curateDailyReview({...opt,after:cutoff,pendingTasks,maintain:false}),[])
+  assert.deepEqual(await h.service.curateDailyReview({...opt,after:cutoff,pendingTasks,maintain:false,firstReviewDay:'2099-01-01'}),[])
   assert.deepEqual(reviewed.map(event=>event.commandId),[task.completion.commandId])
   assert.equal(maintained,1,'pending-only retry does not run maintenance again')
  }finally{release.resolve()}

@@ -1326,7 +1326,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         const at=Date.parse(task.completion?.at),commandId=task.completion?.commandId
         if(task.status!=='completed'||!commandId||!Number.isFinite(at)||at>cutoff)continue
         if(retained.get(task.taskId)!==commandId
-          &&(Number.isSafeInteger(after)?at<=after:localStamp(at,timezone)?.day<firstReviewDay))continue
+          &&(!maintain||Number.isSafeInteger(after)&&at<=after||localStamp(at,timezone)?.day<firstReviewDay))continue
         const identity={taskId:task.taskId,commandId}
         // task.complete precedes task.drained. Keep the exact completion across
         // windows until the workspace can safely yield its final evidence.
