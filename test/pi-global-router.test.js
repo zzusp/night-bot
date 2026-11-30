@@ -1256,3 +1256,36 @@ test('two-hour self-check cannot directly mutate shared memory',{timeout:nativeT
  assert.equal(denied?.result?.isError,true)
  assert.match(JSON.stringify(denied.result),/ROUTER_SELF_CHECK_READ_SCOPE/)
 })
+
+test('daily review retains a completed task across the cutoff until its session has drained',{timeout:nativeTestTimeout(45000)},async t=>{
+ const drain=Promise.withResolvers(),release=Promise.withResolvers(),reviewed=[]
+ t.after(()=>release.resolve())
+ const h=await residentRouterHost(t,body=>{
+  if(taskInput(body))return decision('Standalone task complete')
+  const input=requestEnvelope(body,'Router 请求：')
+  return input&&lastCall(body)!=='resident_router_settle'?settle(input):{text:'Done'}
+ },{config:{globalRouter:true},wrapStore:store=>({...store,async command(action){
+  if(action.kind==='task.drained'){drain.resolve();await release.promise}
+  return store.command(action)
+ }})})
+ const {taskId}=await h.service.createTask({requestId:'review-drain-boundary',objective:'Verify a review window'})
+ await drain.promise
+ const task=await h.query('task.get',{taskId})
+ const reflection=h.host.ctx.reflection
+ let maintained=0
+ reflection.review=async(_source,event)=>{reviewed.push(event);return true}
+ reflection.maintenance.scheduleDailyReview=async()=>{maintained++}
+ const cutoff=Date.parse(task.completion.at),opt={timezone:'UTC',cutoff,firstReviewDay:'2026-01-01'}
+ try{
+  assert.equal(task.status,'completed')
+  assert.equal(task.drained,false)
+  const pendingTasks=await h.service.curateDailyReview(opt)
+  assert.deepEqual(pendingTasks,[{taskId,commandId:task.completion.commandId}])
+  assert.equal(reviewed.length,0)
+  assert.equal(maintained,1,'an unfinished review does not block normal maintenance')
+  release.resolve();await h.service.whenIdle()
+  assert.deepEqual(await h.service.curateDailyReview({...opt,after:cutoff,pendingTasks,maintain:false}),[])
+  assert.deepEqual(reviewed.map(event=>event.commandId),[task.completion.commandId])
+  assert.equal(maintained,1,'pending-only retry does not run maintenance again')
+ }finally{release.resolve()}
+})

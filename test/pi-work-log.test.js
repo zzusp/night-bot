@@ -85,7 +85,8 @@ test('default Host service summarizes committed ordinary Pi conversation with on
  const handle=await f.agent('daily-work-log-user');await f.say(handle.agent,'请核对测试范围');await handle.dispose()
  const calls=f.requests.length,service=f.host.ctx.get('workLog');assert.ok(service)
  const curated=[]
- await service.attach({tasks:{store:storeFixture(),curateDailyReview:async options=>curated.push(options)}})
+ await service.attach({tasks:{store:storeFixture(),curateDailyReview:async options=>{curated.push(options);return []}}})
+ await service.runner.tickCuration()
  assert.equal(curated.length,1);assert.equal(curated[0].timezone,'UTC');assert.ok(curated[0].signal instanceof AbortSignal)
  assert.equal(service.runner.lastError,null);assert.equal(f.requests.length,calls+1)
  const day=localStamp(Date.now(),'UTC').day,path=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md')
@@ -216,9 +217,10 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
  const f=await fixture(t,{now:'2026-11-10T23:58:59Z',collect:async()=>empty()})
  const windows=[]
  f.runner.curate=async options=>{windows.push(options);throw Object.assign(new Error('interrupted'),{code:'CURATION_INTERRUPTED'})}
- await f.runner.tick();assert.deepEqual(windows,[])
+ await f.runner.tick();await f.runner.tickCuration();assert.deepEqual(windows,[])
  f.setTime('2026-11-10T23:59:00Z')
- await f.runner.tick();assert.equal(f.runner.lastError,'CURATION_INTERRUPTED')
+ const diary=f.runner.tick(),curation=f.runner.curating
+ await Promise.all([diary,curation]);assert.equal(f.runner.lastCurationError,'CURATION_INTERRUPTED');assert.equal(f.runner.lastError,null)
  assert.equal(windows.length,1)
  await assert.rejects(readFile(f.file('2026-11-10')),{code:'ENOENT'})
  await f.runner.close()
@@ -226,10 +228,10 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
  const other=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
   clock:()=>clock,curate:async options=>{windows.push(options)}})
  t.after(()=>other.close())
- await other.tick();assert.deepEqual(windows[0],windows[1])
- await other.tick();assert.equal(windows.length,2)
+ await other.tickCuration();assert.deepEqual(windows[0],windows[1])
+ await other.tickCuration();assert.equal(windows.length,2)
  clock=Date.parse('2026-11-11T23:59Z')
- await other.tick()
+ await other.tickCuration()
  assert.equal(windows[2].day,'2026-11-11')
  assert.equal(windows[2].after,windows[0].cutoff)
 })
@@ -237,8 +239,48 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
 test('catch-up writes each diary but runs curation only once across missed dates',async t=>{
  const windows=[],f=await fixture(t,{now:'2026-11-10T12:00Z',collect:async()=>empty()})
  f.runner.curate=async options=>{windows.push(options)}
- await f.runner.tick();assert.equal(windows.length,0)
+ await f.runner.tick();await f.runner.tickCuration();assert.equal(windows.length,0)
  f.setTime('2026-11-13T23:59Z')
  assert.equal((await f.runner.tick()).length,4)
+ await f.runner.tickCuration()
  assert.deepEqual(windows.map(row=>[row.day,row.firstReviewDay]),[['2026-11-13','2026-11-10']])
+})
+
+
+test('a failed or still-running curation never blocks later diaries',async t=>{
+ const f=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers(),reviewed=[]
+ f.runner.curate=async({day})=>{
+  reviewed.push(day)
+  if(reviewed.length===1){entered.resolve();await release.promise}
+  throw Object.assign(new Error('review unavailable'),{code:'CURATION_UNAVAILABLE'})
+ }
+ try{
+  await f.runner.tick();await entered.promise
+  f.setTime('2026-11-11T23:59Z')
+  assert.deepEqual((await f.runner.tick()).map(row=>row.day),['2026-11-11'])
+  assert.ok(await readFile(f.file('2026-11-11'),'utf8'))
+ }finally{const curation=f.runner.curating;release.resolve();await curation}
+ assert.equal(f.runner.lastCurationError,'CURATION_UNAVAILABLE')
+ f.setTime('2026-11-12T23:59Z')
+ const later=f.runner.tick(),curation=f.runner.curating
+ assert.deepEqual((await later).map(row=>row.day),['2026-11-12'])
+ await curation
+ assert.deepEqual(reviewed,['2026-11-10','2026-11-10'])
+})
+
+test('pending completion identities survive restart and retry outside the original window',async t=>{
+ const f=await fixture(t,{collect:async()=>empty()})
+ const pending=[{taskId:'task',commandId:'completed-1'}]
+ f.runner.curate=async()=>pending
+ await f.runner.tickCuration()
+ await f.runner.close()
+ const windows=[]
+ const next=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
+  clock:()=>Date.parse('2026-11-11T00:01Z'),curate:async o=>{windows.push(o);return []}})
+ t.after(()=>next.close())
+ await next.tickCuration();await next.tickCuration()
+ assert.equal(windows.length,1)
+ assert.deepEqual(windows[0].pendingTasks,pending)
+ assert.equal(windows[0].cutoff,windows[0].after)
+ assert.equal(windows[0].maintain,false)
 })

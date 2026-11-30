@@ -1314,30 +1314,41 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     notify:undefined})
   const lookupTimezone=groupId=>residentStore.getGroup(groupId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone
   readonlyLookups=createRouterReadonlyLookups({ctx,query,command,timezone:lookupTimezone,models:()=>roleModels('router'),schedule:groupId=>kickGroup(groupId)})
-  function curateDailyReview({timezone,cutoff,after,firstReviewDay,signal}){
-    if(closed||config.globalRouter!==true||!reflection||reflection.config?.enabled===false)return
+  function curateDailyReview({timezone,cutoff,after,firstReviewDay,pendingTasks=[],maintain=true,signal}){
+    if(closed||config.globalRouter!==true||!reflection||reflection.config?.enabled===false)return pendingTasks
     return dailyReviewFlight??=(async()=>{
-      const tasks=await query('task.list')
-      let pending=false
+      const tasks=maintain?await query('task.list'):await mapIndependentReads(pendingTasks,readConcurrency(),row=>query('task.get',{taskId:row.taskId}))
+      const pending=[]
+      const retained=new Map(pendingTasks.map(row=>[row.taskId,row.commandId]))
       for(const task of tasks){
-        if(closed||signal?.aborted)return
-        const at=Date.parse(task.completion?.at)
-        if(task.status!=='completed'||!Number.isFinite(at)||at>cutoff
-          ||(Number.isSafeInteger(after)?at<=after:localStamp(at,timezone)?.day<firstReviewDay))continue
-        const conversationId=(await workScope(task))??selfCheckTaskScope(task)
-        if(!conversationId)continue
-        const completion=()=>query('router.daily-review.completion',{conversationId,taskId:task.taskId})
-        const event=await completion()
-        if(!event||event.commandId!==task.completion.commandId)continue
-        const reviewed=await reflection.review({store,selfCheck:true,ownerActorId:config.ownerActorId,model:roleModels('router'),signal,
-          readProgress:task=>routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:40}).catch(()=>({coverage:'unavailable',activities:[]})),
-          validate:async()=>!closed&&!signal?.aborted&&(await completion())?.id===event.id,
-          onReview:archives?(id,report)=>archives.recordReview(id,report):undefined},event)
-        if(!reviewed)pending=true
+        if(closed||signal?.aborted)return pendingTasks
+        if(!task)continue
+        const at=Date.parse(task.completion?.at),commandId=task.completion?.commandId
+        if(task.status!=='completed'||!commandId||!Number.isFinite(at)||at>cutoff)continue
+        if(retained.get(task.taskId)!==commandId
+          &&(Number.isSafeInteger(after)?at<=after:localStamp(at,timezone)?.day<firstReviewDay))continue
+        const identity={taskId:task.taskId,commandId}
+        // task.complete precedes task.drained. Keep the exact completion across
+        // windows until the workspace can safely yield its final evidence.
+        if(!task.drained){pending.push(identity);continue}
+        try{
+          const conversationId=(await workScope(task))??selfCheckTaskScope(task)
+          if(!conversationId)continue
+          const completion=()=>query('router.daily-review.completion',{conversationId,taskId:task.taskId})
+          const event=await completion()
+          if(!event||event.commandId!==commandId)continue
+          if(!await reflection.review({store,selfCheck:true,ownerActorId:config.ownerActorId,model:roleModels('router'),signal,
+            readProgress:task=>routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:40}).catch(()=>({coverage:'unavailable',activities:[]})),
+            validate:async()=>!closed&&!signal?.aborted&&(await completion())?.id===event.id,
+            onReview:archives?(id,report)=>archives.recordReview(id,report):undefined},event))pending.push(identity)
+        }catch(error){
+          pending.push(identity)
+          ctx.logger?.warn?.(error.code??'DAILY_TASK_REVIEW_FAILED')
+        }
       }
-      if(closed||signal?.aborted)return
-      if(pending)fail('DAILY_REVIEW_RETRY_PENDING')
-      await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal)
+      if(closed||signal?.aborted)return pendingTasks
+      if(maintain)await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal)
+      return pending
     })().finally(()=>{dailyReviewFlight=undefined})
   }
   function continueStandaloneSelfCheck(args){
