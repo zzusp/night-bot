@@ -2,6 +2,7 @@ import {Service} from '@deepseek-ai/cordis'
 import {z} from 'zod'
 import {join} from 'node:path'
 import {hash} from '../memory/format.js'
+import {normalizeDeliveryDestination} from './router-task-context.js'
 import {notificationAudience} from '../../packages/dingtalk-core/group-notification.js'
 import {isDeepStrictEqual} from 'node:util'
 import {failure,privateDirectory,readRegular,atomicWrite,withLock} from '../runtime/files.js'
@@ -44,6 +45,12 @@ export default class Channels extends Service {
   }
   routerDeliveryTargets(){
     return [...this.contexts.keys()].filter(id=>this.routerDeliveryTarget(id)).map(id=>this.routerOrigin(id))
+  }
+  resolveRouterGroupDestination(name){
+    const match=normalizeDeliveryDestination(name)
+    const scopes=match?this.routerDeliveryTargets().filter(item=>item.conversationType==='chat-room'
+      &&[item.conversationName,item.conversationId].some(value=>normalizeDeliveryDestination(value)===match)):[]
+    return scopes.length===1?{scopeId:scopes[0].scopeId}:{status:scopes.length?'ambiguous':'destination-unavailable'}
   }
   responsibility(){return undefined}
   replySurface(id){return this.transports.get(this.contexts.get(id)?.channelId)?.capabilities?.replySurface}
@@ -219,8 +226,8 @@ export default class Channels extends Service {
   deliveryEnvelope(notification){
     const payload=notification.payload??notification,context=this.groupContext(payload.conversationId)
     if(!context)return undefined
-    if(notification.kind==='schedule-reply'){
-      const d=payload.scheduleDestination
+    if(['schedule-reply','cross-channel-reply'].includes(notification.kind)){
+      const d=payload.scheduleDestination??payload.channelDestination
       if(!d||context.channelId!==d.channelId||context.conversationId!==d.conversationId||context.type!==d.type
         ||context.type==='chat'&&this.privateScopeActor(context,payload.conversationId)!==payload.actorId)return undefined
     }
