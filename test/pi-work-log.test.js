@@ -4,7 +4,7 @@ import {mkdtemp,readFile,writeFile,mkdir,readdir,symlink,link,rm} from 'node:fs/
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {DailyWorkLog} from '../src/work-log/runner.js'
-import {localStamp,lastDueDay,inDay,dayCutoff} from '../src/work-log/calendar.js'
+import {localStamp,lastDueDay,inDay,dayCutoff,shiftDay} from '../src/work-log/calendar.js'
 import {collectRouterDay} from '../src/work-log/router-evidence.js'
 import {reflectionInput} from '../src/memory/reflection-input.js'
 import {GLOBAL_ROUTER_SESSION,GLOBAL_ROUTER_SCOPE} from '../src/channels/router-identity.js'
@@ -16,17 +16,26 @@ import {createLaunchEnvironmentSnapshot} from '../src/native-environment.js'
 import {memoryHost} from './fixtures/memory-host.js'
 const empty=()=>({active:false,messages:[],progress:[],plans:[],blockers:[],notes:[]})
 const active=()=>({...empty(),active:true,messages:[{id:'source-1',text:'核对部署进度'}]})
-async function fixture(t,{now='2026-11-10T23:59:00Z',collect=async()=>active(),config={}}={}){
+async function fixture(t,{now,collect=async()=>active(),config={}}={}){
  const root=await mkdtemp(join(tmpdir(),'night-work-log-'));t.after(()=>rm(root,{recursive:true,force:true}))
- const paths={state:join(root,'data/state'),data:join(root,'data'),workLogs:join(root,'data/work-logs')};let time=Date.parse(now)
- const runner=new DailyWorkLog({paths,config:{enabled:true,time:'23:59',timezone:'UTC',...config},collect,clock:()=>time});t.after(()=>runner.close())
+ const paths={state:join(root,'data/state'),data:join(root,'data'),workLogs:join(root,'data/work-logs')};let time=Date.parse(now??'2026-11-11T00:00:00Z')
+ const runner=new DailyWorkLog({paths,config:{enabled:true,time:'00:00',timezone:'UTC',...config},collect,clock:()=>time});t.after(()=>runner.close())
+ if(now===undefined){
+  await mkdir(join(paths.state,'work-log'),{recursive:true})
+  const checkpoint={version:1,nextDay:'2026-11-10'}
+  await writeFile(join(paths.state,'work-log','scheduler.json'),JSON.stringify(checkpoint))
+  await writeFile(join(paths.state,'work-log','curation.json'),JSON.stringify({...checkpoint,firstReviewDay:checkpoint.nextDay}))
+ }
  return {root,paths,runner,setTime:value=>{time=Date.parse(value)},file:day=>join(paths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md')}
 }
 
 test('local dates respect midnight, DST gaps and repeated hours',()=>{
  assert.equal(localStamp('2026-11-10T16:00:00Z','Asia/Shanghai').day,'2026-11-11')
- assert.equal(lastDueDay(Date.parse('2026-03-08T07:00:00Z'),{timezone:'America/New_York',time:'02:30'}),'2026-03-08')
- for(const at of ['2026-11-01T05:31:00Z','2026-11-01T06:31:00Z'])assert.equal(lastDueDay(Date.parse(at),{timezone:'America/New_York',time:'01:30'}),'2026-11-01')
+ assert.equal(lastDueDay(Date.parse('2026-03-08T07:00:00Z'),{timezone:'America/New_York',time:'02:30'}),'2026-03-07')
+ for(const at of ['2026-11-01T05:31:00Z','2026-11-01T06:31:00Z'])assert.equal(lastDueDay(Date.parse(at),{timezone:'America/New_York',time:'01:30'}),'2026-10-31')
+ const schedule={timezone:'Asia/Shanghai',time:'08:00'}
+ assert.equal(lastDueDay(Date.parse('2026-12-01T07:59:59+08:00'),schedule),'2026-11-29')
+ assert.equal(lastDueDay(Date.parse('2026-12-01T08:00:00+08:00'),schedule),'2026-11-30')
  assert.equal(inDay('2026-11-10T16:00:00Z','2026-11-10','Asia/Shanghai',Date.parse('2026-11-11T00:00Z')),false)
 })
 test('existing directory ancestry including the volume root remains usable',async t=>{
@@ -41,14 +50,14 @@ test('existing directory ancestry including the volume root remains usable',asyn
 test('first activation waits until configured time and skips empty Markdown, restart catches missed dates',async t=>{
  const calls=[],f=await fixture(t,{now:'2026-11-10T10:00:00Z',collect:async({day})=>{calls.push(day);return day==='2026-11-10'?empty():active()}})
  await f.runner.tick();assert.deepEqual(calls,[])
- f.setTime('2026-11-11T23:59:00Z');const rows=await f.runner.tick()
+ f.setTime('2026-11-12T00:00:00Z');const rows=await f.runner.tick()
  assert.deepEqual(rows.map(row=>[row.day,row.status]),[['2026-11-10','empty'],['2026-11-11','written']])
  await assert.rejects(readFile(f.file('2026-11-10')),{code:'ENOENT'});assert.match(await readFile(f.file('2026-11-11'),'utf8'),/当天工作进展/)
  assert.deepEqual(await f.runner.tick(),[])
 })
 test('concurrent runners, restart and changing run time cannot duplicate or replace a day',async t=>{
  let calls=0;const f=await fixture(t,{collect:async()=>{calls++;return active()}})
- const other=new DailyWorkLog({paths:f.paths,config:{enabled:true,time:'00:00',timezone:'UTC'},collect:async()=>{calls++;return active()},clock:()=>Date.parse('2026-11-10T23:59Z')});t.after(()=>other.close())
+ const other=new DailyWorkLog({paths:f.paths,config:{enabled:true,time:'00:00',timezone:'UTC'},collect:async()=>{calls++;return active()},clock:()=>Date.parse('2026-11-11T00:00Z')});t.after(()=>other.close())
  await Promise.all([f.runner.tick(),other.tick()]);assert.equal(calls,1)
  const body=await readFile(f.file('2026-11-10'),'utf8');await writeFile(join(f.paths.state,'work-log/scheduler.json'),JSON.stringify({version:1,nextDay:'2026-11-10'}))
  assert.equal((await other.tick())[0].status,'existing');assert.equal(calls,1);assert.equal(await readFile(f.file('2026-11-10'),'utf8'),body)
@@ -89,10 +98,12 @@ test('default Host service summarizes committed ordinary Pi conversation with on
  const calls=f.requests.length,service=f.host.ctx.get('workLog');assert.ok(service)
  const curated=[]
  await service.attach({tasks:{store:storeFixture(),curateDailyReview:async options=>{curated.push(options);return []}}})
- await service.runner.tickCuration()
+ const day=localStamp(Date.now(),'UTC').day
+ service.runner.clock=()=>Date.parse(shiftDay(day)+'T00:00Z')
+ await service.runner.tick();await service.runner.tickCuration()
  assert.equal(curated.length,1);assert.equal(curated[0].timezone,'UTC');assert.ok(curated[0].signal instanceof AbortSignal)
  assert.equal(service.runner.lastError,null);assert.equal(f.requests.length,calls+1)
- const day=localStamp(Date.now(),'UTC').day,path=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md')
+ const path=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md')
  const body=await readFile(path,'utf8');assert.doesNotMatch(body,/请核对测试范围|已核对测试范围/);assert.match(body,/来源：/);assert.doesNotMatch(body,/local-fixture/);assert.match(body,/未完成语义总结/)
  await service.close();assert.equal(service.runner.timer,undefined)
 })
@@ -143,7 +154,9 @@ test('disabled startup records no diary and re-enabling does not backfill the di
  let calls=0;const f=await fixture(t,{collect:async()=>{calls++;return active()}})
  await f.runner.tick()
  const disabled=new DailyWorkLog({paths:f.paths,config:{enabled:false,time:'23:59',timezone:'UTC'},collect:async()=>{throw Error('disabled must not collect')},clock:()=>Date.parse('2026-11-11T12:00Z')});await disabled.start();await disabled.close()
- const enabled=new DailyWorkLog({paths:f.paths,config:{enabled:true,time:'23:59',timezone:'UTC'},collect:async()=>{calls++;return active()},clock:()=>Date.parse('2026-11-13T23:59Z')});t.after(()=>enabled.close())
+ let clock=Date.parse('2026-11-13T23:59Z')
+ const enabled=new DailyWorkLog({paths:f.paths,config:{enabled:true,time:'00:00',timezone:'UTC'},collect:async()=>{calls++;return active()},clock:()=>clock});t.after(()=>enabled.close())
+ assert.deepEqual(await enabled.tick(),[]);clock=Date.parse('2026-11-14T00:00Z')
  assert.deepEqual((await enabled.tick()).map(row=>row.day),['2026-11-13']);assert.equal(calls,2)
  await assert.rejects(readFile(f.file('2026-11-12')),{code:'ENOENT'})
 })
@@ -163,12 +176,14 @@ test('tool-free semantic recap covers explicit chat plans and issues, redacts bo
  const f=await memoryHost(t,body=>body.messages.some(row=>JSON.stringify(row.content).includes('NIGHT_BOT_DAILY_WORK_LOG'))?{text:JSON.stringify({progress:[{text:'排查登录问题，测试已通过',evidenceIds:['e0'],basis:'recorded'}],plans:[{text:'用户提出明天复查登录',evidenceIds:['e0'],basis:'recorded'}],blockers:[{text:'仍需用户确认发布窗口 local-fixture',evidenceIds:['e0'],basis:'inferred'}]})}:{text:'已记录排查进展'},{hostConfig:{workLog:{time:'00:00',timezone:'UTC'}}})
  const handle=await f.agent('work-log-summary');await f.say(handle.agent,'登录测试已通过；明天复查登录。发布窗口待确认。local-fixture');await handle.dispose()
  const calls=f.requests.length,service=f.host.ctx.get('workLog');await service.attach({tasks:{store:storeFixture()}})
+ const day=localStamp(Date.now(),'UTC').day,clock=()=>Date.parse(shiftDay(day)+'T00:00Z')
+ service.runner.clock=clock;await service.runner.tick()
  assert.equal(f.requests.length,calls+1)
  const request=f.requests.at(-1);assert.ok(!request.tools?.length);assert.ok(!JSON.stringify(request).includes('local-fixture'))
- const day=localStamp(Date.now(),'UTC').day,file=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md'),body=await readFile(file,'utf8')
+ const file=join(f.host.ctx.runtimePaths.workLogs,day.slice(0,4),day.slice(5,7),day+'.md'),body=await readFile(file,'utf8')
  assert.match(body,/用户提出明天复查登录/);assert.match(body,/【推断，待核实】/);assert.match(JSON.stringify(request),/NIGHT_CONTEXT_RETENTION/);assert.doesNotMatch(body,/登录测试已通过；明天复查登录/);assert.match(body,/工作复盘总结/);assert.doesNotMatch(body,/local-fixture/)
  await service.runner.tick();assert.equal(f.requests.length,calls+1)
- await service.close();const restart=new DailyWorkLog({paths:f.host.ctx.runtimePaths,config:{enabled:true,time:'00:00',timezone:'UTC'},collect:async()=>{throw Error('must not resummarize')}});await restart.tick();assert.equal(restart.lastError,null);await restart.close()
+ await service.close();const restart=new DailyWorkLog({paths:f.host.ctx.runtimePaths,config:{enabled:true,time:'00:00',timezone:'UTC'},clock,collect:async()=>{throw Error('must not resummarize')}});await restart.tick();assert.equal(restart.lastError,null);await restart.close()
 })
 test('summary inputs are bounded per category, scrubbed and references validated; unavailability visibly falls back',async()=>{
  const evidence={...active(),messages:Array.from({length:31},(_,i)=>({id:String(i),text:'opaque-secret'})),plans:[{id:'p',text:'明天复查'}]}
@@ -221,7 +236,7 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
  const windows=[]
  f.runner.curate=async options=>{windows.push(options);throw Object.assign(new Error('interrupted'),{code:'CURATION_INTERRUPTED'})}
  await f.runner.tick();await f.runner.tickCuration();assert.deepEqual(windows,[])
- f.setTime('2026-11-10T23:59:00Z')
+ f.setTime('2026-11-11T00:00:00Z')
  const diary=f.runner.tick(),curation=f.runner.curating
  await Promise.all([diary,curation]);assert.equal(f.runner.lastCurationError,'CURATION_INTERRUPTED');assert.equal(f.runner.lastError,null)
  assert.equal(windows.length,1)
@@ -233,7 +248,7 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
  t.after(()=>other.close())
  await other.tickCuration();assert.deepEqual(windows[0],windows[1])
  await other.tickCuration();assert.equal(windows.length,2)
- clock=Date.parse('2026-11-11T23:59Z')
+ clock=Date.parse('2026-11-12T00:00Z')
  await other.tickCuration()
  assert.equal(windows[2].day,'2026-11-11')
  assert.equal(windows[2].after,undefined)
@@ -243,13 +258,13 @@ test('catch-up curates missed dates separately with a new cutoff per day',async 
  const windows=[],f=await fixture(t,{now:'2026-11-10T12:00Z',collect:async()=>empty()})
  f.runner.curate=async options=>{windows.push(options)}
  await f.runner.tick();await f.runner.tickCuration();assert.equal(windows.length,0)
- f.setTime('2026-11-13T23:59Z')
+ f.setTime('2026-11-14T00:00Z')
  assert.equal((await f.runner.tick()).length,4)
  await f.runner.curating
  for(let i=0;i<4;i++)await f.runner.tickCuration()
  assert.deepEqual(windows.map(row=>row.day),['2026-11-10','2026-11-11','2026-11-12','2026-11-13'])
  assert.deepEqual(windows.map(row=>new Date(row.cutoff).toISOString()),[
-  '2026-11-10T23:59:59.999Z','2026-11-11T23:59:59.999Z','2026-11-12T23:59:59.999Z','2026-11-13T23:59:00.000Z'])
+  '2026-11-10T23:59:59.999Z','2026-11-11T23:59:59.999Z','2026-11-12T23:59:59.999Z','2026-11-13T23:59:59.999Z'])
 })
 
 
@@ -262,12 +277,12 @@ test('a failed or still-running curation never blocks later diaries',async t=>{
  }
  try{
   await f.runner.tick();await entered.promise
-  f.setTime('2026-11-11T23:59Z')
+  f.setTime('2026-11-12T00:00Z')
   assert.deepEqual((await f.runner.tick()).map(row=>row.day),['2026-11-11'])
   assert.ok(await readFile(f.file('2026-11-11'),'utf8'))
  }finally{const curation=f.runner.curating;release.resolve();await curation}
  assert.equal(f.runner.lastCurationError,'CURATION_UNAVAILABLE')
- f.setTime('2026-11-12T23:59Z')
+ f.setTime('2026-11-13T00:00Z')
  const later=f.runner.tick(),curation=f.runner.curating
  assert.deepEqual((await later).map(row=>row.day),['2026-11-12'])
  await curation
@@ -309,7 +324,7 @@ test('pausing daily work keeps a pending completion without backfilling paused d
  assert.equal(calls[0].after,saved.cutoff)
  assert.equal(calls[0].maintain,false)
  assert.equal(calls[0].firstReviewDay,'2026-11-13')
- now=Date.parse('2026-11-13T23:59Z')
+ now=Date.parse('2026-11-14T00:00Z')
  await resumed.tickCuration()
  assert.deepEqual(calls.map(x=>[x.day,x.maintain]),[['2026-11-10',false],['2026-11-13',true]])
  assert.deepEqual(calls[1].pendingTasks,[])
@@ -328,7 +343,7 @@ test('pausing and resuming preserves the original floor of an in-progress window
   curate:async o=>{calls.push(o);return []},clock:()=>now})
  t.after(()=>resumed.close())
  await resumed.tickCuration();assert.equal(calls[0].after,undefined)
- now=Date.parse('2026-11-13T23:59Z');await resumed.tickCuration()
+ now=Date.parse('2026-11-14T00:00Z');await resumed.tickCuration()
  assert.deepEqual(calls.map(o=>[o.day,o.firstReviewDay]),[['2026-11-10','2026-11-10'],['2026-11-13','2026-11-13']])
 })
 
@@ -431,6 +446,50 @@ test('cross-midnight reports and Router evidence keep only the named local day',
  assert.match(report,/router-30/)
  assert.doesNotMatch(report,/router-01|task-01|new-blocker|raw argument/)
  assert.equal(new Date(dayCutoff(Date.parse('2026-03-09T12:00:00Z'),'2026-03-08','America/New_York')).toISOString(),'2026-03-09T03:59:59.999Z')
+})
+
+test('both daily jobs wait for the day to close and include its last minute, not the next day',async t=>{
+ const day='2026-11-30',timezone='Asia/Shanghai',nextDay='2026-12-01'
+ const late='2026-11-30T23:59:30+08:00',midnight='2026-12-01T00:00:00+08:00'
+ const events=[],header={id:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE,generation:1,runtimeOwner:'conversation-router'}
+ const routerRows=[],persistence={list:async()=>[],stat:async id=>id===GLOBAL_ROUTER_SESSION?{header}:null,readNative:async()=>({header,entries:routerRows})}
+ const store=storeFixture({events})
+ const diary=[],review=[],release=Promise.withResolvers(),entered=Promise.withResolvers()
+ const take=async options=>{
+  const evidence=await collectWorkLogEvidence({...options,store,persistence})
+  return {evidence,ids:evidence.progress.map(row=>row.id)}
+ }
+ const f=await fixture(t,{now:'2026-11-30T23:59:00+08:00',config:{timezone},collect:async options=>{
+  entered.resolve();await release.promise
+  const {evidence,ids}=await take(options);diary.push([options.day,ids]);return evidence
+ }})
+ f.runner.curate=async options=>{await release.promise;const {ids}=await take(options);review.push([options.day,options.cutoff,ids]);return []}
+ t.after(()=>release.resolve())
+ assert.deepEqual(await f.runner.tick(),[]);await f.runner.tickCuration()
+ assert.deepEqual(diary,[]);assert.deepEqual(review,[])
+ for(const [suffix,at] of [['30',late],['01',midnight]]){
+  events.push({id:'task-'+suffix,kind:'task.completed',taskId:'task',recordedAt:at})
+  routerRows.push({id:'router-'+suffix,timestamp:at,type:'message',message:{role:'toolResult',toolName:'resident_task_plan'}})
+ }
+ f.setTime(midnight)
+ const writing=f.runner.tick(),curating=f.runner.curating
+ try{await entered.promise;f.setTime(nextDay+'T00:03:00+08:00')}finally{release.resolve()}
+ assert.deepEqual((await writing).map(row=>row.day),[day]);await curating
+ assert.deepEqual(diary,[[day,['router-30','task-30']]])
+ assert.deepEqual(review,[[day,Date.parse(midnight)-1,['router-30','task-30']]])
+ const body=await readFile(f.file(day),'utf8');assert.match(body,/task-30/);assert.doesNotMatch(body,/task-01|router-01/)
+ assert.deepEqual(await f.runner.tick(),[]);await f.runner.tickCuration();assert.equal(review.length,1)
+})
+
+test('report model receives a task ID instead of a next-day rename on a creation record',async()=>{
+ const day='2026-11-30',timezone='Asia/Shanghai',observedAt=Date.parse('2026-12-01T01:00:00+08:00')
+ const store=storeFixture({tasks:[
+  {taskId:'renamed-task',title:'Next-day renamed title',createdAt:'2026-11-30T10:00:00+08:00',updatedAt:'2026-12-01T00:00:30+08:00'},
+  {taskId:'untouched-task',title:'Same-day title',createdAt:'2026-11-30T13:00:00+08:00'}]})
+ const evidence=await collectWorkLogEvidence({day,timezone,cutoff:dayCutoff(observedAt,day,timezone),observedAt,store})
+ const input=summaryInput(evidence)
+ assert.deepEqual(input.facts.map(row=>[row.source,row.title]),[['renamed-task','renamed-task'],['untouched-task','Same-day title']])
+ assert.doesNotMatch(JSON.stringify(input),/Next-day renamed title/)
 })
 
 test('daily task evidence excludes tool results, execution and user amendments from other dates',()=>{

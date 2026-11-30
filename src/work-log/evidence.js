@@ -8,11 +8,11 @@ const summary=value=>typeof value==='string'?value:typeof value?.summary==='stri
  * current state is explicitly separated from historical catch-up evidence. */
 export async function collectWorkLogEvidence({store,persistence,schedule,day,timezone,cutoff=Date.now(),observedAt=cutoff}){
  const result={messages:[],progress:[],plans:[],blockers:[],notes:[]},today=localStamp(observedAt,timezone).day
- const titleAtDay=task=>task&&inDay(task.updatedAt??task.createdAt,day,timezone,cutoff)?task.title:'事项'
+ const titleAtDay=task=>task&&inDay(task.updatedAt??task.createdAt,day,timezone,cutoff)?task.title:task?.taskId??'事项'
  const sources=await store.query({kind:'source.list'}),allTasks=await store.query({kind:'task.list',archived:'all'}),held=new Set(allTasks.filter(task=>task.archiveRestore?.reviewRequired).map(task=>task.taskId)),tasks=allTasks.filter(task=>!held.has(task.taskId))
  for(const source of sources)if(source.channel!=='internal'&&inDay(source.receivedAt??source.timestamp,day,timezone,cutoff))result.messages.push({at:source.receivedAt??source.timestamp,id:source.sourceId,text:source.text})
  for(const task of tasks){
-  if(inDay(task.createdAt,day,timezone,cutoff))result.progress.push({at:task.createdAt,id:task.taskId,title:task.title,text:'已创建事项',kind:'created'})
+  if(inDay(task.createdAt,day,timezone,cutoff))result.progress.push({at:task.createdAt,id:task.taskId,title:titleAtDay(task),text:'已创建事项',kind:'created'})
   let before,page
   do{
    page=await store.query({kind:'task.decisions',taskId:task.taskId,...before?{before}:{},limit:100})
@@ -53,10 +53,10 @@ export async function collectWorkLogEvidence({store,persistence,schedule,day,tim
   if(count)result.progress.push({at:day,id:task.taskId,title:titleAtDay(task),text:`已记录 ${count} 次执行模型响应；不据此判定任务完成`,kind:'activity'})
  }
  if(schedule)for(const row of await schedule.catalog()){
-  if(inDay(row.lastDelivery?.deliveredAt,day,timezone,cutoff))result.progress.push({at:row.lastDelivery.deliveredAt,id:row.id,title:row.title??'提醒',text:'提醒已登记入会话投递队列；不据此判定外部通知送达',kind:'scheduled'})
+  if(inDay(row.lastDelivery?.deliveredAt,day,timezone,cutoff))result.progress.push({at:row.lastDelivery.deliveredAt,id:row.id,title:(day===today?row.title:undefined)??'提醒',text:'提醒已登记入会话投递队列；不据此判定外部通知送达',kind:'scheduled'})
   if(day===today&&row.status==='active'&&localStamp(row.scheduledAt,timezone)?.day===shiftDay(day))result.plans.push({at:row.scheduledAt,id:row.id,text:row.title??'已登记排期'})
  }
- if(day!==today)result.notes.push('补记日志仅采用带原始时间的消息和工作记录；未用当前状态推断当日阻塞或次日安排。')
+ if(day!==today)result.notes.push('日志仅采用该日期的原始记录；未用当前状态推断当日阻塞或次日安排。')
  result.progress.unshift(...await collectRouterDay({persistence,day,timezone,cutoff}))
  result.active=result.messages.length>0||result.progress.length>0
  return result
@@ -92,6 +92,6 @@ export function renderWorkLog({day,timezone,cutoff,evidence,secrets=[]}){
  lines.push('## 次日工作安排','');write(evidence.plans,'排期');
  lines.push('## 遇到的问题或阻塞','','仅列当时来源，不代表当前仍受阻；未验证问题须回查核验。','');write(evidence.blockers,'阻塞');
  if(evidence.notes.length)lines.push('## 记录范围','',...evidence.notes.map(note=>'- '+clean(note)),'')
- lines.push('本日志是执行时刻的事实快照；截止时间后的活动不追加到本文件，已有日期文件不重写。','本日志由已保存的业务记录直接汇总；任务完成与消息送达分别以各自收据为准。','')
+ lines.push('本日志按记录所属日期汇总；截止时间后的活动不追加到本文件，已有日期文件不重写。','本日志由已保存的业务记录直接汇总；任务完成与消息送达分别以各自收据为准。','')
  return lines.join('\n')
 }
