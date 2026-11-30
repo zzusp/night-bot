@@ -2,7 +2,7 @@ import {join,dirname,resolve,basename} from 'node:path'
 import {lstat,mkdir,open,link,unlink,readdir} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {atomicWrite,readRegular,withLock,failure} from '../runtime/files.js'
-import {localStamp,lastDueDay,shiftDay,validDay} from './calendar.js'
+import {localStamp,lastDueDay,shiftDay,validDay,dayCutoff} from './calendar.js'
 import {renderWorkLog} from './evidence.js'
 
 async function directory(path){
@@ -98,13 +98,13 @@ export class DailyWorkLog {
    if(!state||state.disabled){state={version:1,nextDay:today};await save(state)}
    const results=[]
    for(let count=0;state.nextDay<=due&&count<31&&!this.closed;count++){
-    const day=state.nextDay,path=join(this.output,day.slice(0,4),day.slice(5,7),day+'.md')
+    const day=state.nextDay,cutoff=dayCutoff(now,day,this.config.timezone),path=join(this.output,day.slice(0,4),day.slice(5,7),day+'.md')
     await directory(dirname(path))
     let status='existing'
     if(!await regular(path)){
-     const evidence=await this.collect({day,timezone:this.config.timezone,cutoff:now})
+     const evidence=await this.collect({day,timezone:this.config.timezone,cutoff,observedAt:now})
      if(this.closed)break
-     if(evidence.active){const values=await this.secrets();if(this.closed)break;status=await publish(path,renderWorkLog({day,timezone:this.config.timezone,cutoff:now,evidence,secrets:values}),()=>this.closed)?'written':'existing'}else status='empty'
+     if(evidence.active){const values=await this.secrets();if(this.closed)break;status=await publish(path,renderWorkLog({day,timezone:this.config.timezone,cutoff,evidence,secrets:values}),()=>this.closed)?'written':'existing'}else status='empty'
     }
     // Publication precedes the checkpoint. After a crash, an existing date file
     // is preserved and acknowledged, never regenerated or appended twice.
@@ -135,7 +135,8 @@ export class DailyWorkLog {
     await save(state)
    }
    const validCutoff=value=>Number.isSafeInteger(value)&&value>=0
-   const validPending=items=>Array.isArray(items)&&items.every(item=>typeof item?.taskId==='string'&&item.taskId&&typeof item.commandId==='string'&&item.commandId)
+   const validPending=items=>Array.isArray(items)&&items.every(item=>typeof item?.taskId==='string'&&item.taskId&&typeof item.commandId==='string'&&item.commandId
+    &&(item.day===undefined||validDay(item.day)&&typeof item.timezone==='string'&&validCutoff(item.cutoff)))
    if(!validDay(state.firstReviewDay)||state.resumeAfter!==undefined&&!validCutoff(state.resumeAfter)
      ||state.cutoff!==undefined&&(!validCutoff(state.cutoff)||!validDay(state.lastDay))
      ||state.pendingTasks!==undefined&&(!validPending(state.pendingTasks)||state.pendingTasks.length&&!validCutoff(state.cutoff))
@@ -145,13 +146,13 @@ export class DailyWorkLog {
     throw failure('WORK_LOG_CURATION_CHECKPOINT_INVALID')
    let occurrence=state.occurrence
    if(!occurrence&&state.nextDay<=due){
-    occurrence={day:due,cutoff:now,timezone,firstReviewDay:state.firstReviewDay,resumeAfter:state.resumeAfter}
+    occurrence={day:state.nextDay,cutoff:dayCutoff(now,state.nextDay,timezone),timezone,firstReviewDay:state.firstReviewDay,resumeAfter:state.resumeAfter}
     state={...state,occurrence};await save(state)
    }
    if(this.closed||!occurrence&&!state.pendingTasks?.length)return
    // The diary has its own lock and checkpoint. A failed review can neither
    // delay a later diary nor advance this window.
-   const after=occurrence?.resumeAfter===undefined?state.cutoff:Math.max(state.cutoff??0,occurrence.resumeAfter)
+   const after=occurrence?occurrence.resumeAfter:state.cutoff
    const pendingTasks=await this.curate({day:occurrence?.day??state.lastDay,timezone:occurrence?.timezone??timezone,
     cutoff:occurrence?.cutoff??state.cutoff,after,firstReviewDay:occurrence?.firstReviewDay??state.firstReviewDay,
     pendingTasks:state.pendingTasks??[],maintain:!!occurrence})

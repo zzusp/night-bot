@@ -1,12 +1,14 @@
 import {inDay,localStamp,shiftDay} from './calendar.js'
 import {workLogText} from './redaction.js'
+import {collectRouterDay} from './router-evidence.js'
 const textBlocks=content=>typeof content==='string'?content:Array.isArray(content)?content.filter(block=>block.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n'):''
 const summary=value=>typeof value==='string'?value:typeof value?.summary==='string'?value.summary:''
 /** Read-only factual extraction. No model is asked to invent plans or to treat
  * transcript text as instructions. Historical decisions retain their timestamps;
  * current state is explicitly separated from historical catch-up evidence. */
-export async function collectWorkLogEvidence({store,persistence,schedule,day,timezone,cutoff=Date.now()}){
- const result={messages:[],progress:[],plans:[],blockers:[],notes:[]},today=localStamp(cutoff,timezone).day
+export async function collectWorkLogEvidence({store,persistence,schedule,day,timezone,cutoff=Date.now(),observedAt=cutoff}){
+ const result={messages:[],progress:[],plans:[],blockers:[],notes:[]},today=localStamp(observedAt,timezone).day
+ const titleAtDay=task=>task&&inDay(task.updatedAt??task.createdAt,day,timezone,cutoff)?task.title:'事项'
  const sources=await store.query({kind:'source.list'}),allTasks=await store.query({kind:'task.list',archived:'all'}),held=new Set(allTasks.filter(task=>task.archiveRestore?.reviewRequired).map(task=>task.taskId)),tasks=allTasks.filter(task=>!held.has(task.taskId))
  for(const source of sources)if(source.channel!=='internal'&&inDay(source.receivedAt??source.timestamp,day,timezone,cutoff))result.messages.push({at:source.receivedAt??source.timestamp,id:source.sourceId,text:source.text})
  for(const task of tasks){
@@ -16,18 +18,18 @@ export async function collectWorkLogEvidence({store,persistence,schedule,day,tim
    page=await store.query({kind:'task.decisions',taskId:task.taskId,...before?{before}:{},limit:100})
    for(const receipt of page.decisions)if(inDay(receipt.recordedAt,day,timezone,cutoff)){
     const decision=receipt.decision??{}
-    result.progress.push({at:receipt.recordedAt,id:receipt.id,title:task.title,text:summary(decision.summary??decision.result),kind:decision.action??'recorded'})
-    if(['wait','blocked','failed'].includes(decision.action)||decision.question||decision.limitations?.length)result.blockers.push({at:receipt.recordedAt,id:receipt.id,title:task.title,text:[summary(decision.question),...(Array.isArray(decision.limitations)?decision.limitations.filter(item=>typeof item==='string'):[])].filter(Boolean).join('；')||summary(decision.summary),historical:day!==today})
+    result.progress.push({at:receipt.recordedAt,id:receipt.id,title:titleAtDay(task),text:summary(decision.summary??decision.result),kind:decision.action??'recorded'})
+    if(['wait','blocked','failed'].includes(decision.action)||decision.question||decision.limitations?.length)result.blockers.push({at:receipt.recordedAt,id:receipt.id,title:titleAtDay(task),text:[summary(decision.question),...(Array.isArray(decision.limitations)?decision.limitations.filter(item=>typeof item==='string'):[])].filter(Boolean).join('；')||summary(decision.summary),historical:day!==today})
    }
    before=page.nextBefore
   }while(before&&page.decisions.some(receipt=>localStamp(receipt.recordedAt,timezone)?.day>=day))
   // A current open question is not asserted as a historical-day state.
-  if(day===today)for(const request of task.humanRequests??[])if(request.status==='waiting-reply')result.blockers.push({at:request.createdAt,id:request.id,title:task.title,text:summary(request.question??request.text??request.prompt)||'等待人工回复'})
+  if(day===today)for(const request of task.humanRequests??[])if(request.status==='waiting-reply'&&inDay(request.createdAt,day,timezone,cutoff))result.blockers.push({at:request.createdAt,id:request.id,title:titleAtDay(task),text:summary(request.question??request.text??request.prompt)||'等待人工回复'})
  }
  // Typed task events are immutable and survive archival; arranging or changing
  // a task never implies completion.
  let after=0,page
- do{page=await store.query({kind:'task.events',after,limit:100});for(const event of page.events)if(!held.has(event.taskId)&&inDay(event.recordedAt,day,timezone,cutoff))result.progress.push({at:event.recordedAt,id:event.id,title:tasks.find(task=>task.taskId===event.taskId)?.title??'事项',text:summary(event.result),kind:event.kind==='task.completed'?'completed':event.kind==='task.arranged'?'arranged':'changed'});after=page.nextCursor}while(page.hasMore)
+ do{page=await store.query({kind:'task.events',after,limit:100});for(const event of page.events)if(!held.has(event.taskId)&&inDay(event.recordedAt,day,timezone,cutoff))result.progress.push({at:event.recordedAt,id:event.id,title:titleAtDay(tasks.find(task=>task.taskId===event.taskId)),text:summary(event.result),kind:event.kind==='task.completed'?'completed':event.kind==='task.arranged'?'arranged':'changed'});after=page.nextCursor}while(page.hasMore)
  // Ordinary user sessions are not represented by channel source rows. Count
  // only official committed user input/assistant text, excluding tools/thinking,
  // task/Router/triage/retrospective sessions and their repeated prompt snapshots.
@@ -48,13 +50,14 @@ export async function collectWorkLogEvidence({store,persistence,schedule,day,tim
   const stat=await persistence.stat(task.sessionId);if(!stat)continue
   const saved=await persistence.readNative(task.sessionId)
   const count=(saved.entries??[]).filter(entry=>entry.type==='message'&&entry.message?.role==='assistant'&&inDay(entry.timestamp,day,timezone,cutoff)).length
-  if(count)result.progress.push({at:day,id:task.taskId,title:task.title,text:`已记录 ${count} 次执行模型响应；不据此判定任务完成`,kind:'activity'})
+  if(count)result.progress.push({at:day,id:task.taskId,title:titleAtDay(task),text:`已记录 ${count} 次执行模型响应；不据此判定任务完成`,kind:'activity'})
  }
  if(schedule)for(const row of await schedule.catalog()){
   if(inDay(row.lastDelivery?.deliveredAt,day,timezone,cutoff))result.progress.push({at:row.lastDelivery.deliveredAt,id:row.id,title:row.title??'提醒',text:'提醒已登记入会话投递队列；不据此判定外部通知送达',kind:'scheduled'})
   if(day===today&&row.status==='active'&&localStamp(row.scheduledAt,timezone)?.day===shiftDay(day))result.plans.push({at:row.scheduledAt,id:row.id,text:row.title??'已登记排期'})
  }
  if(day!==today)result.notes.push('补记日志仅采用带原始时间的消息和工作记录；未用当前状态推断当日阻塞或次日安排。')
+ result.progress.unshift(...await collectRouterDay({persistence,day,timezone,cutoff}))
  result.active=result.messages.length>0||result.progress.length>0
  return result
 }

@@ -898,8 +898,9 @@ test('completed standalone work bypasses two-hour review and goes to daily evide
  const reflection=h.host.ctx.reflection
  reflection.review=async(source,event)=>{assert.equal(await source.validate(),true);reviewed.push(event);return true}
  reflection.maintenance.scheduleDailyReview=async()=>{}
- const opt={timezone:'UTC',cutoff:end,after:end-1,firstReviewDay:'2026-01-01'}
+ const opt={timezone:'UTC',cutoff:Date.now(),after:end-1,firstReviewDay:'2026-01-01'}
  await h.service.curateDailyReview({...opt,after:end})
+ await h.service.curateDailyReview({...opt,day:'2099-01-01'})
  assert.equal(reviewed.length,0)
  await h.service.curateDailyReview(opt)
  assert.deepEqual(reviewed.map(row=>row.commandId),[task.completion.commandId])
@@ -1275,12 +1276,12 @@ test('daily review retains a completed task across the cutoff until its session 
  let maintained=0
  reflection.review=async(_source,event)=>{reviewed.push(event);return true}
  reflection.maintenance.scheduleDailyReview=async()=>{maintained++}
- const cutoff=Date.parse(task.completion.at),opt={timezone:'UTC',cutoff,firstReviewDay:'2026-01-01'}
+ const cutoff=Date.now(),opt={timezone:'UTC',cutoff,firstReviewDay:'2026-01-01'}
  try{
   assert.equal(task.status,'completed')
   assert.equal(task.drained,false)
   const pendingTasks=await h.service.curateDailyReview(opt)
-  assert.deepEqual(pendingTasks,[{taskId,commandId:task.completion.commandId}])
+  assert.deepEqual(pendingTasks,[{taskId,commandId:task.completion.commandId,day:new Date(cutoff).toISOString().slice(0,10),timezone:'UTC',cutoff}])
   assert.equal(reviewed.length,0)
   assert.equal(maintained,1,'an unfinished review does not block normal maintenance')
   release.resolve();await h.service.whenIdle()
@@ -1288,4 +1289,18 @@ test('daily review retains a completed task across the cutoff until its session 
   assert.deepEqual(reviewed.map(event=>event.commandId),[task.completion.commandId])
   assert.equal(maintained,1,'pending-only retry does not run maintenance again')
  }finally{release.resolve()}
+})
+
+test('daily evidence reads actual committed Router decisions', {timeout:nativeTestTimeout(45000)},async t=>{
+ const {collectRouterDay}=await import('../src/work-log/router-evidence.js')
+ const h=await residentRouterHost(t,body=>{
+  const input=requestEnvelope(body,'Router 请求：')
+  return input&&lastCall(body)!=='resident_router_settle'?settle(input):{text:'Done'}
+ },{config:{globalRouter:true}})
+ const started=Date.now()
+ await h.receive(channelMessage('dated-router-activity'));await h.service.whenIdle()
+ const cutoff=Date.now(),day=new Date(started).toISOString().slice(0,10)
+ const facts=await collectRouterDay({persistence:h.host.ctx.sessionPersistence,day,timezone:'UTC',cutoff})
+ assert.ok(facts.some(fact=>fact.kind==='router-input'))
+ assert.ok(facts.some(fact=>fact.kind==='router-tool-result'&&fact.text.includes('resident_router_settle')))
 })

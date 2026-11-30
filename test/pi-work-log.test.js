@@ -4,7 +4,10 @@ import {mkdtemp,readFile,writeFile,mkdir,readdir,symlink,link,rm} from 'node:fs/
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {DailyWorkLog} from '../src/work-log/runner.js'
-import {localStamp,lastDueDay,inDay} from '../src/work-log/calendar.js'
+import {localStamp,lastDueDay,inDay,dayCutoff} from '../src/work-log/calendar.js'
+import {collectRouterDay} from '../src/work-log/router-evidence.js'
+import {reflectionInput} from '../src/memory/reflection-input.js'
+import {GLOBAL_ROUTER_SESSION,GLOBAL_ROUTER_SCOPE} from '../src/channels/router-identity.js'
 import {collectWorkLogEvidence,renderWorkLog} from '../src/work-log/evidence.js'
 import {summaryInput,fitSummaryInput,parseSummary,summarizeWorkLog} from '../src/work-log/summary.js'
 import {workLogText,workLogSecrets} from '../src/work-log/redaction.js'
@@ -129,7 +132,7 @@ test('captured environment and unreferenced saved credential refs are scrubbed w
 
 test('restore-held task records stay out of the diary and reminder activity can create an otherwise quiet day',async()=>{
  const store=storeFixture({tasks:[{taskId:'held',title:'held material',createdAt:'2026-11-10T10:00Z',sessionId:'held-session',archiveRestore:{reviewRequired:true}}],events:[{id:'held-completion',taskId:'held',kind:'task.completed',recordedAt:'2026-11-10T10:00Z'}]})
- const persistence={list:async()=>[],stat:async()=>{throw Error('held session must not be read')}}
+ const persistence={list:async()=>[],stat:async id=>{if(id!==GLOBAL_ROUTER_SESSION)throw Error('held session must not be read')}}
  const schedule={catalog:async()=>[{id:'reminder',title:'已授权提醒',prompt:'PRIVATE_INTERNAL_FRAMING',status:'inactive',lastDelivery:{deliveredAt:'2026-11-10T12:00Z'}}]}
  const evidence=await collectWorkLogEvidence({store,persistence,schedule,day:'2026-11-10',timezone:'UTC',cutoff:Date.parse('2026-11-10T23:59Z')})
  assert.equal(evidence.active,true);assert.equal(evidence.progress.length,1);assert.equal(evidence.progress[0].kind,'scheduled');assert.ok(!JSON.stringify(evidence).includes('held material'));assert.ok(!JSON.stringify(evidence).includes('PRIVATE_INTERNAL_FRAMING'))
@@ -233,17 +236,20 @@ test('daily curation survives a restart, runs even without Markdown, and keeps a
  clock=Date.parse('2026-11-11T23:59Z')
  await other.tickCuration()
  assert.equal(windows[2].day,'2026-11-11')
- assert.equal(windows[2].after,windows[0].cutoff)
+ assert.equal(windows[2].after,undefined)
 })
 
-test('catch-up writes each diary but runs curation only once across missed dates',async t=>{
+test('catch-up curates missed dates separately with a new cutoff per day',async t=>{
  const windows=[],f=await fixture(t,{now:'2026-11-10T12:00Z',collect:async()=>empty()})
  f.runner.curate=async options=>{windows.push(options)}
  await f.runner.tick();await f.runner.tickCuration();assert.equal(windows.length,0)
  f.setTime('2026-11-13T23:59Z')
  assert.equal((await f.runner.tick()).length,4)
- await f.runner.tickCuration()
- assert.deepEqual(windows.map(row=>[row.day,row.firstReviewDay]),[['2026-11-13','2026-11-10']])
+ await f.runner.curating
+ for(let i=0;i<4;i++)await f.runner.tickCuration()
+ assert.deepEqual(windows.map(row=>row.day),['2026-11-10','2026-11-11','2026-11-12','2026-11-13'])
+ assert.deepEqual(windows.map(row=>new Date(row.cutoff).toISOString()),[
+  '2026-11-10T23:59:59.999Z','2026-11-11T23:59:59.999Z','2026-11-12T23:59:59.999Z','2026-11-13T23:59:00.000Z'])
 })
 
 
@@ -401,4 +407,63 @@ test('a transient read failure during apply retries the same window from a fresh
  assert.equal((await maintenance.state()).lastDailyReviewAt,failed.occurrence.cutoff)
  await f.runner.tickCuration()
  assert.equal(attempts,2,'durably completed window is not run again')
+})
+
+test('cross-midnight reports and Router evidence keep only the named local day',async()=>{
+ const day='2026-11-30',timezone='Asia/Shanghai',observedAt=Date.parse('2026-12-01T01:00:00+08:00')
+ const cutoff=dayCutoff(observedAt,day,timezone)
+ assert.equal(new Date(cutoff).toISOString(),'2026-11-30T15:59:59.999Z')
+ const header={id:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE,generation:1,runtimeOwner:'conversation-router'}
+ const routerResult=(id,timestamp)=>({id,timestamp,type:'message',message:{role:'toolResult',
+  toolName:'resident_task_plan',isError:true,content:'raw argument must not escape'}})
+ const persistence={list:async()=>[{header}],stat:async id=>id===GLOBAL_ROUTER_SESSION?{header}:null,
+  readNative:async()=>({header,entries:[routerResult('router-30','2026-11-30T15:59:59.999Z'),routerResult('router-01','2026-11-30T16:00:00Z')]})}
+ const events=[{id:'task-30',kind:'task.completed',taskId:'regular',recordedAt:'2026-11-30T15:59:59Z'},
+  {id:'task-01',kind:'task.completed',taskId:'regular',recordedAt:'2026-11-30T16:00:00Z'}]
+ const store=storeFixture({events,tasks:[{taskId:'regular',title:'Fixture',humanRequests:[
+  {status:'waiting-reply',id:'new-blocker',createdAt:'2026-11-30T16:00:00Z'}]}]})
+ const options={persistence,day,timezone,cutoff}
+ assert.deepEqual((await collectRouterDay(options)).map(row=>row.id),['router-30'])
+ const evidence=await collectWorkLogEvidence({...options,store,observedAt})
+ assert.deepEqual(evidence.progress.map(row=>row.id),['router-30','task-30'])
+ assert.equal(evidence.blockers.length,0)
+ const report=renderWorkLog({day,timezone,cutoff,evidence})
+ assert.match(report,/router-30/)
+ assert.doesNotMatch(report,/router-01|task-01|new-blocker|raw argument/)
+ assert.equal(new Date(dayCutoff(Date.parse('2026-03-09T12:00:00Z'),'2026-03-08','America/New_York')).toISOString(),'2026-03-09T03:59:59.999Z')
+})
+
+test('daily task evidence excludes tool results, execution and user amendments from other dates',()=>{
+ const day='2026-11-30',timezone='UTC',today='2026-11-30T23:59:59.999Z',tomorrow='2026-12-01T00:00:00.000Z'
+ const guard=at=>inDay(at,day,timezone,Date.parse(today))
+ const version={requirementRevision:1,controlRevision:1,contextRevision:2,runSequence:1}
+ const task={...version,taskId:'t',createdAt:'2026-11-29T12:00Z',objective:'Yesterday task objective',
+  currentInput:{text:'Next day user input',createdAt:tomorrow},
+  supplements:[{id:'from-30',text:'Today correction',recordedAt:today,requirementRevision:1,contextRevision:1},
+   {id:'from-01',text:'Next day correction',recordedAt:tomorrow,requirementRevision:1,contextRevision:2}]}
+ const event={...version,id:'complete',result:{summary:'Today completion'}}
+ const execution=at=>({executionId:at,updatedAt:at,status:'succeeded'})
+ const operation=at=>({operationId:'op-'+at,recordedAt:at,state:'completed'})
+ const tool=at=>({entryId:'tool-'+at,at,kind:'toolResult',verification:'recorded-tool-result',isError:true,textPreview:'Fixture error'})
+ const result=reflectionInput(task,event,[execution(today),execution(tomorrow)],[operation(today),operation(tomorrow)],
+  {activities:[tool(today),tool(tomorrow)]},guard)
+ assert.deepEqual(result.facts.map(row=>row.id),['complete',today,'op-'+today,'supplement:from-30','native:tool-'+today])
+ assert.doesNotMatch(JSON.stringify(result),/Yesterday task objective|Next day/)
+})
+
+test('daily curation records cited Router observations even when no memory items exist',async t=>{
+ const requests=[]
+ const host=await memoryHost(t,body=>{
+  requests.push(JSON.parse(body.messages.findLast(row=>row.role==='user').content))
+  return {text:JSON.stringify({groups:[],deferred:[],routerFindings:[{text:'Router 记录了一次工具错误。',evidenceIds:['router-30']}]})}
+ })
+ const m=host.host.ctx.reflection.maintenance,day='2026-11-30',cutoff=Date.parse(day+'T23:59Z')
+ await m.scheduleDailyReview(cutoff,cutoff+86400000,undefined,{day,routerFacts:[
+  {id:'router-30',at:day+'T20:00Z',title:'Router',kind:'router-tool-error',text:'Router 工具报告错误：resident_task_plan'}]})
+ const state=await m.state()
+ const report=JSON.parse(await readFile(join(m.directory,'maintenance',state.lastRunId+'.json'),'utf8'))
+ assert.equal(requests[0].day,day)
+ assert.deepEqual(requests[0].items,[])
+ assert.deepEqual(report.routerReview,{day,findings:[{text:'Router 记录了一次工具错误。',evidenceIds:['router-30']}]})
+ assert.equal(report.changes.length,0)
 })

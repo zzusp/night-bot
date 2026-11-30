@@ -42,7 +42,8 @@ import {roleModelSelection} from '../../src/role-models.js'
 import { createStartupMetrics, createCloseObservation, observeClose } from './startup-metrics.js'
 import { createTaskSessionObservability, createTaskObservationQueue } from './task-session-observability.js'
 import { activeFixedUnits, fixedTopicIds, fixedUnitRequestId, platformScheduleSessionId, platformScheduleOutboundId } from './fixed-topics.js'
-import {localStamp} from '../../src/work-log/calendar.js'
+import {inDay,localStamp} from '../../src/work-log/calendar.js'
+import {collectRouterDay} from '../../src/work-log/router-evidence.js'
 import {ROUTER_SELF_CHECK_INTERVAL,selfCheckTaskScope} from '../../src/channels/router-self-check.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,openGlobalRouterLifecycle} from '../../src/channels/global-router.js'
 import {openRouterLifecycle} from '../../src/channels/router-lifecycle.js'
@@ -1314,20 +1315,25 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     notify:undefined})
   const lookupTimezone=groupId=>residentStore.getGroup(groupId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone
   readonlyLookups=createRouterReadonlyLookups({ctx,query,command,timezone:lookupTimezone,models:()=>roleModels('router'),schedule:groupId=>kickGroup(groupId)})
-  function curateDailyReview({timezone,cutoff,after,firstReviewDay,pendingTasks=[],maintain=true,signal}){
+  function curateDailyReview({day,timezone,cutoff,after,firstReviewDay,pendingTasks=[],maintain=true,signal}){
     if(closed||config.globalRouter!==true||!reflection||reflection.config?.enabled===false)return pendingTasks
     return dailyReviewFlight??=(async()=>{
       const tasks=maintain?await query('task.list'):await mapIndependentReads(pendingTasks,readConcurrency(),row=>query('task.get',{taskId:row.taskId}))
       const pending=[]
-      const retained=new Map(pendingTasks.map(row=>[row.taskId,row.commandId]))
+      const retained=new Map(pendingTasks.map(row=>[row.taskId,row]))
       for(const task of tasks){
         if(closed||signal?.aborted)return pendingTasks
         if(!task)continue
         const at=Date.parse(task.completion?.at),commandId=task.completion?.commandId
-        if(task.status!=='completed'||!commandId||!Number.isFinite(at)||at>cutoff)continue
-        if(retained.get(task.taskId)!==commandId
-          &&(!maintain||Number.isSafeInteger(after)&&at<=after||localStamp(at,timezone)?.day<firstReviewDay))continue
-        const identity={taskId:task.taskId,commandId}
+        if(task.status!=='completed'||!commandId||!Number.isFinite(at))continue
+        const prior=retained.get(task.taskId),isPending=prior?.commandId===commandId
+        if(!isPending&&(!maintain||Number.isSafeInteger(after)&&at<=after||localStamp(at,timezone)?.day<firstReviewDay))continue
+        const reviewDay=(isPending?prior.day:undefined)??day??localStamp(at,timezone)?.day
+        const reviewTimezone=(isPending?prior.timezone:undefined)??timezone
+        const reviewCutoff=(isPending?prior.cutoff:undefined)??cutoff
+        const acceptTimestamp=value=>inDay(value,reviewDay,reviewTimezone,reviewCutoff)
+        if(!acceptTimestamp(at))continue
+        const identity={taskId:task.taskId,commandId,day:reviewDay,timezone:reviewTimezone,cutoff:reviewCutoff}
         // task.complete precedes task.drained. Keep the exact completion across
         // windows until the workspace can safely yield its final evidence.
         if(!task.drained){pending.push(identity);continue}
@@ -1336,9 +1342,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           if(!conversationId)continue
           const completion=()=>query('router.daily-review.completion',{conversationId,taskId:task.taskId})
           const event=await completion()
+          // The completion row supplies the timestamp for this transaction; the
+          // event below is its exact same result, not a later progress record.
           if(!event||event.commandId!==commandId)continue
-          if(!await reflection.review({store,selfCheck:true,ownerActorId:config.ownerActorId,model:roleModels('router'),signal,
-            readProgress:task=>routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:40}).catch(()=>({coverage:'unavailable',activities:[]})),
+          if(!await reflection.review({store,selfCheck:true,ownerActorId:config.ownerActorId,model:roleModels('router'),signal,acceptTimestamp,
+            readProgress:task=>routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:40,acceptTimestamp}).catch(()=>({coverage:'unavailable',activities:[]})),
             validate:async()=>!closed&&!signal?.aborted&&(await completion())?.id===event.id,
             onReview:archives?(id,report)=>archives.recordReview(id,report):undefined},event))pending.push(identity)
         }catch(error){
@@ -1347,7 +1355,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         }
       }
       if(closed||signal?.aborted)return pendingTasks
-      if(maintain)await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal)
+      if(maintain){
+        const routerFacts=day?await collectRouterDay({persistence:ctx.get('sessionPersistence'),day,timezone,cutoff}):[]
+        await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal,{day,routerFacts})
+      }
       return pending
     })().finally(()=>{dailyReviewFlight=undefined})
   }
