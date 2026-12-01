@@ -1,4 +1,4 @@
-import {noEffectRouterPacket,settledSelfCheckActions} from './router-held-proof.js'
+import {noEffectRouterPacket,settledSelfCheckActions,resolveSettledSelfCheckEvents} from './router-held-proof.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
@@ -214,17 +214,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     else if(native){
       const proof=settledSelfCheckActions(native,proofScope)
       if(proof){
-        if(admittedEvents.length===1)affected=new Set([pending[0].id])
-        else{
-          affected=new Set()
-          for(const {args,name} of proof.effects){
-            const ids=name==='resident_router_settle'?args.eventIds:
-              args.selfCheck?.eventId||args.selfCheckEventId||args.eventId?[args.selfCheck?.eventId??args.selfCheckEventId??args.eventId]:
-              args.taskId?admittedEvents.filter(event=>event.selfCheck.taskIds.includes(args.taskId)).map(event=>event.id):[]
-            if(!Array.isArray(ids)||!ids.length||name!=='resident_router_settle'&&ids.length!==1||ids.some(id=>!admittedEvents.some(event=>event.id===id))){affected=undefined;break}
-            for(const id of ids)affected.add(id)
-          }
-        }
+        affected=await resolveSettledSelfCheckEvents(proof.effects,admittedEvents,operationId=>
+          query('router.action',{conversationId:row.id,operationId:'router-operation:'+hash([row.id,operationId])}))
+        // An action on this page is not proof that the hourly scan is finished.
+        if(affected)for(const event of admittedEvents)if(event.kind==='router.self-check')affected.delete(event.id)
       }
     }
     if(affected){

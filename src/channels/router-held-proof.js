@@ -62,3 +62,32 @@ export function settledSelfCheckActions(native,scope){
 }
 
 export const settledSelfCheckPacket=(native,scope)=>settledSelfCheckActions(native,scope)?.id
+
+// Resolve evaluations from their persisted, conversation-bound operation
+// receipts rather than interpreting completion IDs as self-check IDs.
+export async function resolveSettledSelfCheckEvents(effects,events,readAction){
+  if(events.length===1)return new Set([events[0].id])
+  const affected=new Set()
+  for(const {name,args} of effects){
+    let ids
+    if(name==='resident_dependency_evaluate'){
+      if(typeof args.operationId!=='string'||!args.operationId)return
+      const action=await readAction(args.operationId)
+      const evaluation=action?.result?.evaluation
+      if(!evaluation||evaluation.dependencyId!==args.dependencyId||evaluation.completionEventId!==args.completionEventId)return
+      const matching=taskId=>events.filter(event=>event.selfCheck.taskIds.includes(taskId)).map(event=>event.id)
+      ids=matching(evaluation.taskId)
+      if(!ids.length)ids=matching(evaluation.prerequisiteTaskId)
+      // The action is confirmed even if no unique inspection receipt mentions
+      // the edge. Do not settle other receipts on the action's behalf.
+      if(ids.length!==1)continue
+    }else{
+      const ref=args.selfCheck?.eventId??args.selfCheckEventId??args.eventId
+      ids=name==='resident_router_settle'?args.eventIds:ref?[ref]:
+        args.taskId?events.filter(event=>event.selfCheck.taskIds.includes(args.taskId)).map(event=>event.id):[]
+    }
+    if(!Array.isArray(ids)||!ids.length||name!=='resident_router_settle'&&ids.length!==1||ids.some(id=>!events.some(event=>event.id===id)))return
+    for(const id of ids)affected.add(id)
+  }
+  return affected
+}

@@ -702,10 +702,12 @@ test('hourly self-check persists cadence and delegates an asynchronous read-only
  assert.equal(seen.length,4)
 })
 
-test('hourly ledger scan reads 205 unchanged candidates in pages without launching deep reviews',{timeout:nativeTestTimeout(30000)},async t=>{
- let scanEvent,deep=0
- const h=await residentRouterHost(t,body=>{
-   if(requestText(body).join(' ').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){deep++;return {text:'{"summary":"Unexpected","limitations":[]}'}}
+for(const interruptAt of [null,0,200])test(interruptAt===null?'hourly ledger scan reads 205 unchanged candidates without deep reviews':'hourly scan resumes after foreground at offset '+interruptAt,{timeout:nativeTestTimeout(30000)},async t=>{
+ let scanEvent,deep=0,submitted=false,foreground=false
+ const paused=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const h=await residentRouterHost(t,async body=>{
+   if(requestText(body).join(' ').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){deep++;return {text:'{"summary":"Still waiting.","limitations":[]}'}}
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
    if(input){
      if(last==='resident_router_settle')return {text:'Done'}
@@ -716,8 +718,18 @@ test('hourly ledger scan reads 205 unchanged candidates in pages without launchi
      }
      if(event&&last==='resident_self_check_tasks'){
        const result=JSON.parse(body.messages.at(-1).content)
+       if(interruptAt!==null&&result.offset===0&&!submitted){
+         submitted=true
+         return call('resident_self_check_review',{eventId:event.id,taskIds:[result.tasks[0].taskId]})
+       }
+       if(interruptAt===200&&result.offset===200&&!foreground){paused.resolve();await release.promise}
        if(result.nextOffset!==null)return call('resident_self_check_tasks',{eventId:event.id,offset:result.nextOffset})
      }
+     if(event&&last==='resident_self_check_review'){
+       if(interruptAt===0){paused.resolve();await release.promise;return settle(input)}
+       return call('resident_self_check_tasks',{eventId:event.id,offset:200})
+     }
+     if(input.events.some(row=>row.source?.messageId==='page-resume-foreground'))foreground=true
      return settle(input)
    }
    if(taskInput(body)&&last!=='task_result')return call('task_result',{decision:{action:'blocked',summary:'Waiting for an unchanged dependency.',evidence:[],limitations:[]}})
@@ -738,8 +750,18 @@ test('hourly ledger scan reads 205 unchanged candidates in pages without launchi
  }finally{db.close()}
  await h.service.routerSelfCheck(Date.now())
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ if(interruptAt!==null){
+   await paused.promise
+   try{
+     await h.receive(channelMessage('page-resume-foreground'))
+     await eventually(()=>foreground,'foreground ran before the stalled scan was released')
+   }finally{release.resolve()}
+ }
  await h.service.whenIdle()
- const [firstPage,rest]=h.results.filter(row=>row.name==='resident_self_check_tasks').map(row=>row.result.value??JSON.parse(row.result.content[0].text))
+ const pages=h.results.filter(row=>row.name==='resident_self_check_tasks').map(row=>row.result.value??JSON.parse(row.result.content[0].text))
+ const firstPage=pages[0],rest=pages.at(-1)
+ assert.deepEqual(pages.map(row=>row.offset),interruptAt===0?[0,0,200]:interruptAt===200?[0,200,200]:[0,200])
+ if(interruptAt===0)assert.deepEqual(pages[1].acceptedTaskIds,[pages[0].tasks[0].taskId])
  assert.equal(firstPage.total,205)
  assert.equal(firstPage.tasks.length,200)
  assert.equal(firstPage.nextOffset,200)
@@ -748,7 +770,8 @@ test('hourly ledger scan reads 205 unchanged candidates in pages without launchi
  assert.equal(new Set([...firstPage.tasks,...rest.tasks].map(row=>row.taskId)).size,205)
  assert.ok([...firstPage.tasks,...rest.tasks].every(row=>row.changedSinceLastRound===false&&row.dependenciesReady===false))
  assert.equal(scanEvent.selfCheck.totalTasks,205)
- assert.equal(deep,0)
+ assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,interruptAt===null?0:1)
+ if(interruptAt===null)assert.equal(deep,0)
 })
 
 test('31 hourly receipts survive restart, admit in one window and leave foreground free',{timeout:nativeTestTimeout(40000)},async t=>{
@@ -1488,7 +1511,7 @@ for(const standalone of [true,false])test('hourly self-check can dispatch one ne
  assert.deepEqual(h.sent,[])
 })
 
-test('foreground yield closes a dispatched self-check without replaying its accepted review', {timeout:nativeTestTimeout(45000)}, async t=>{
+test('foreground yield resumes a dispatched self-check without replaying its accepted review', {timeout:nativeTestTimeout(45000)}, async t=>{
  let taskId,workTurns=0,resumeAsked=false,checkId
  const submitted=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
@@ -1505,6 +1528,7 @@ test('foreground yield closes a dispatched self-check without replaying its acce
      checkId=row.id;submitted.resolve();await release.promise
      return settle(router)
    }
+   if(row.kind==='router.self-check'&&checkId&&!last)return settle(router)
    if(row.kind==='router.self-check'&&!last&&row.selfCheck.taskIds.includes(taskId))
     return call('resident_self_check_review',{eventId:row.id,taskIds:[taskId]})
    if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
@@ -1547,8 +1571,8 @@ test('foreground yield closes a dispatched self-check without replaying its acce
    const settled=await eventually(async()=>{
      const [row]=await h.query('router.batch-events',{conversationId:STANDALONE_SELF_CHECK_SCOPE,eventIds:[checkId]})
      return row?.state==='consumed'&&row
-   },'the original trigger has a durable normal-yield settlement')
-   assert.match(settled.operationId,/^self-check-yield:/)
+   },'the resumed trigger is settled by the Router')
+   assert.doesNotMatch(settled.operationId,/^self-check-yield:/)
    assert.equal(settled.sharedHold,undefined)
  }finally{release.resolve()}
  await h.service.whenIdle()

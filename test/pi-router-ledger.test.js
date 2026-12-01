@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openDynamicTaskStore} from '../packages/dingtalk-core/dynamic-task-store.js'
 import {validateTaskLedger,ledgerDigest} from '../src/tasks/ledger-archive.js'
+import {resolveSettledSelfCheckEvents} from '../src/channels/router-held-proof.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 
 async function fixture(t,{channel}={}) {
@@ -69,6 +70,19 @@ test('A completion is not dependency acceptance; evidence and the current Router
   assert.deepEqual(await f.query('wake.list',{taskId:'b'}),wakes,'stable business operation survives different command IDs')
   const claim=(await f.command('task.claim',{taskId:'b'})).result
   assert.equal(claim.task.taskId,'b');assert.ok(claim.wakeIds.length>0)
+})
+
+test('a persisted dependency evaluation pins only its matching self-check receipt after restart',async t=>{
+ const f=await fixture(t)
+ await f.plan();await f.complete()
+ const args=await f.evaluation()
+ await f.command('router.evaluate',args)
+ await f.reopen()
+ const events=[{id:'matching',selfCheck:{taskIds:['b']}},{id:'remaining',selfCheck:{taskIds:['other']}}]
+ const effects=[{name:'resident_dependency_evaluate',args}]
+ const acted=await resolveSettledSelfCheckEvents(effects,events,operationId=>f.query('router.action',{conversationId:f.conversationId,operationId}))
+ assert.deepEqual(acted,new Set(['matching']))
+ assert.equal((await f.query('wake.list',{taskId:'b'})).filter(row=>row.kind==='dependency.satisfied').length,1)
 })
 
 test('insufficient evidence and explicit wait or continue never release B',async t=>{

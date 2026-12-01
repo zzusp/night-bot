@@ -36,7 +36,7 @@ function buildRouterPacketViews(row,batch,legacyProgressIdentity=false){
     const body={conversationId:row.id,generation:row.generation,events:batch.map(event=>{
       // The lookup receipt can make a source read-only after admission. Business
       // tools enforce that flag from the live ledger; it is not input identity.
-      const original=operatorInput(event)
+      const {selfCheckScanOffset,...original}=operatorInput(event)
       const {progressOnly,...input}=original
       return {...legacyProgressIdentity?original:input,...event.source?{source:withoutTiming(event.source)}:{}}
     })}
