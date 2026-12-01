@@ -203,7 +203,7 @@ export function openSharedResources({dbPath,instanceId}){
     .run(operation??null,action,requestHash,record.id??null,principal.actorId,principal.conversationId,JSON.stringify(source),new Date().toISOString(),JSON.stringify(record))
  }
  const metadata=({body,links,...rest})=>rest
- function execute(principal,args,{source,operation,bytes,file,patchExisting=false,streamFile=false}={}){
+ function* transaction(principal,args,{source,operation,bytes,file,patchExisting=false,streamFile=false}={}){
   check(identity(principal?.actorId)&&identity(principal?.conversationId),'AUTHORITY_REQUIRED')
   check(args&&actions.has(args.action)&&source&&typeof source==='object','INVALID')
   check(source&&Buffer.byteLength(JSON.stringify(source))<=8192,'INVALID')
@@ -340,9 +340,26 @@ export function openSharedResources({dbPath,instanceId}){
     else returnedFile={size:result.size,sha256:result.sha256,chunks:()=>fileChunks(result),slice:(offset,length)=>sliceFile(result,offset,length)}
    }
    if(!previous&&action!=='audit')audit(principal,action,metadata(result),source,operation,requestHash)
+   yield
    db.exec('COMMIT')
    return {result,...previous?{duplicate:true}:{},...returnedBytes?{bytes:returnedBytes}:{},...returnedFile?{file:returnedFile}:{}}
   }catch(error){db.exec('ROLLBACK');throw error}
+ }
+ function execute(...args){
+  const effect=transaction(...args)
+  effect.next()
+  return effect.next().value
+ }
+ async function executeGuarded(principal,args,options,validate){
+  const effect=transaction(principal,args,options)
+  effect.next()
+  try{await validate()}catch(error){return effect.throw(error).value}
+  return effect.next().value
+ }
+ function fileSnapshot({id,version,size,sha256}){
+  // Called only by the host worker with a previously verified immutable version.
+  const entry={id,version,size,sha256}
+  return {chunks:()=>fileChunks(entry),slice:(offset,length)=>sliceFile(entry,offset,length)}
  }
  function resolveNaturalForward(input,selection,{operation,source}){
   check(sharedForwardRequested(input),'FORWARD_REQUEST_REQUIRED')
@@ -392,5 +409,5 @@ export function openSharedResources({dbPath,instanceId}){
    file.sha256===result.file.sha256,'INTEGRITY')
   return {...result,verified:true,visibility:'bot-instance',originalDisposition:'retained'}
  }
- return {execute,resolveNaturalForward,verifyForwardReceipt,metadataForUpdate,verifyImport,close:()=>db.close()}
+ return {execute,executeGuarded,fileSnapshot,resolveNaturalForward,verifyForwardReceipt,metadataForUpdate,verifyImport,close:()=>db.close()}
 }

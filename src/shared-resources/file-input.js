@@ -8,12 +8,14 @@ const same = (a,b) => a.dev===b.dev && a.ino===b.ino && a.size===b.size && a.mti
 
 // Never accept a network-supplied path. Called with an authenticated task-work
 // path or a private server-owned upload spool; recheck identity at both ends.
-export function sharedFileInput(path, signal) {
+export function sharedFileInput(path, signal, expected) {
  const directory=dirname(path), before=lstatSync(path)
  const scope=()=>{if(relative(directory,realpathSync(directory))!=='')throw invalid()}
  scope()
  if(!before.isFile()||before.isSymbolicLink()||!Number.isSafeInteger(before.size))throw invalid()
- return {size:before.size,*chunks(){
+ if(expected&&!same(expected,before))throw invalid()
+ const snapshot={dev:before.dev,ino:before.ino,size:before.size,mtimeMs:before.mtimeMs,ctimeMs:before.ctimeMs}
+ return {path,snapshot,signal,size:before.size,*chunks(){
   signal?.throwIfAborted()
   scope()
   const fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0))

@@ -64,7 +64,8 @@ import { taskExecutionContext } from './execution-context.js'
 import { assertTaskContextSemantics } from './task-input-contract.js'
 import { projectTaskTimeline, readTaskLifecycle } from './task-execution-timeline.js'
 import { createTaskArtifactFiles,openTaskWorkFile } from './task-artifact-files.js'
-import { openSharedResources,parseSharedDirective,sharedKnowledgePublicationRequested,sharedImportRequested } from '../../src/shared-resources/store.js'
+import { parseSharedDirective,sharedKnowledgePublicationRequested,sharedImportRequested } from '../../src/shared-resources/store.js'
+import {openAsyncSharedResources} from '../../src/shared-resources/async-store.js'
 import { withTaskFileNotifications } from './task-final-delivery.js'
 export { taskExecutionContext } from './execution-context.js'
 
@@ -137,7 +138,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const deliveryFiles = createTaskArtifactFiles({ root: join(root, 'delivery-files'),maxSharedFileBytes:Number.MAX_SAFE_INTEGER,getTaskDirectories:async taskId=>taskDirectories(root,taskId,{task:await requireTask(taskId)}) })
   const sharedPath=ctx.get('runtimePaths')?.state
   const shared=sharedPath&&dirname(resolve(config.dbPath))===resolve(sharedPath)
-    ?openSharedResources({dbPath:join(sharedPath,'shared-resources.sqlite'),instanceId:config.instanceId}):undefined
+    ?await openAsyncSharedResources({dbPath:join(sharedPath,'shared-resources.sqlite'),instanceId:config.instanceId}):undefined
   const forwardedPrefix='shared-resource-forward:'
   async function checkSharedSend(notification,artifact){
     const requestId=artifact?.platformSource?.requestId
@@ -145,9 +146,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const scope=artifact.platformSource
     try{
       if(!shared||scope.groupId!==notification.payload.conversationId)fail('SHARED_FORBIDDEN')
-      const principal=shared.verifyForwardReceipt(requestId,{conversationId:scope.groupId,sourceId:scope.sourceId,version:scope.messageVersion,sha256:artifact.sha256})
+      const principal=await shared.verifyForwardReceipt(requestId,{conversationId:scope.groupId,sourceId:scope.sourceId,version:scope.messageVersion,sha256:artifact.sha256})
       await sharedCurrentSource(scope.sourceId,scope.groupId,principal,scope.messageVersion)
-      shared.verifyForwardReceipt(requestId,{conversationId:scope.groupId,sourceId:scope.sourceId,version:scope.messageVersion,sha256:artifact.sha256})
+      await shared.verifyForwardReceipt(requestId,{conversationId:scope.groupId,sourceId:scope.sourceId,version:scope.messageVersion,sha256:artifact.sha256})
     }catch{cancelNotificationBeforeSend()}
   }
   function scheduleNotificationCancelled(notification){
@@ -474,7 +475,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(!reportedWorkFile(await requireTask(taskId),source,requirementRevision,path))fail('SHARED_REPORTED_FILE_UNAVAILABLE')
     await validate()
     exec.signal.throwIfAborted()
-    return commitSharedImport(source,task,{name,indexPath},file)
+    return commitSharedImport(source,task,{name,indexPath},file,async()=>{
+      if(!reportedWorkFile(await requireTask(task.taskId),source,requirementRevision,path))fail('SHARED_REPORTED_FILE_UNAVAILABLE')
+      await validate()
+    })
   }
   async function readSharedWorkFile(task,path,signal){
     try{return await openTaskWorkFile(await taskWorkspace(root,task.taskId,task),path.slice('work/'.length),signal)}
@@ -484,11 +488,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       throw error
     }
   }
-  function commitSharedImport(source,task,args,file){
+  async function commitSharedImport(source,task,args,file,validate){
     const operation='shared-import:'+hash([source.groupId,source.sourceId,source.version])
-    const {result}=shared.execute({actorId:source.actorId,conversationId:task.groupId??'local-task'},
+    const {result}=await shared.execute({actorId:source.actorId,conversationId:task.groupId??'local-task'},
       {action:'import',name:args.name,indexPath:args.indexPath,fileName:file.fileName},
-      {source:sharedAttribution(source,task),operation,file:file.file})
+      {source:sharedAttribution(source,task),operation,file:file.file,validate})
     return shared.verifyImport(result)
   }
   function sharedAttribution(source,task){return {sourceId:source.sourceId,version:source.version,taskId:task.taskId}}
@@ -514,7 +518,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     await verifyFile?.()
     await validate()
     if(operationId&&ctx.get('permissionPresets')?.authorizeMemoryWrite(agent)!==true)fail('SHARED_FORBIDDEN')
-    const {result,duplicate}=shared.execute(principal,request,{source:{kind:'router-maintenance',...proof,...file?{file}:{}},operation:operationId,file:inputFile,patchExisting:request.action==='update'})
+    const {result,duplicate}=await shared.execute(principal,request,{source:{kind:'router-maintenance',...proof,...file?{file}:{}},operation:operationId,file:inputFile,patchExisting:request.action==='update',validate:async()=>{
+      await verifyFile?.()
+      await validate()
+      if(operationId&&ctx.get('permissionPresets')?.authorizeMemoryWrite(agent)!==true)fail('SHARED_FORBIDDEN')
+    }})
     return {...result,ok:true,...operationId?{persisted:true}:{},...duplicate?{duplicate:true}:{}}
   }
   async function taskSharedResource(binding,args,signal){
@@ -541,24 +549,24 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if((byteOffset!==undefined||byteLength!==undefined)&&(args.action!=='read'||!Number.isSafeInteger(byteOffset)||
         byteOffset<0||byteOffset>0&&request.version===undefined||!Number.isSafeInteger(byteLength??8192)||(byteLength??8192)<1||(byteLength??8192)>16384))fail('SHARED_INVALID')
       await guard()
-      const {result,file}=shared.execute(principal,request,{source:attribution,streamFile:true})
+      const {result,file}=await shared.execute(principal,request,{source:attribution,streamFile:true,signal,validate:guard})
       if(byteOffset===undefined)return file?{...result,originalFile:true}:result
       if(!file||byteOffset>file.size)fail('SHARED_INVALID')
-      const slice=file.slice(byteOffset,byteLength??8192),next=byteOffset+slice.length
+      const slice=await file.slice(byteOffset,byteLength??8192),next=byteOffset+slice.length
       return {...result,byteOffset,byteLength:slice.length,contentBase64:slice.toString('base64'),nextByteOffset:next<file.size?next:null}
     }
     if(args.action==='import'){
       if(!sharedImportRequested(source.text,args.path))fail('SHARED_IMPORT_REQUEST_REQUIRED')
       const file=await readSharedWorkFile(task,args.path,signal)
       await guard()
-      return commitSharedImport(source,task,args,file)
+      return commitSharedImport(source,task,args,file,guard)
     }
     // Maintenance updates the specified shared file at its expected version.
     const maintaining=args.action==='maintain'
     let directive
     if(maintaining){
       await guard()
-      const current=shared.metadataForUpdate(args.id,args.expectedVersion)
+      const current=await shared.metadataForUpdate(args.id,args.expectedVersion)
       if(current.kind!=='file')fail('SHARED_INVALID')
       directive={action:'update',id:current.id,expectedVersion:current.version,name:current.name,kind:current.kind,
         ...(current.topic?{topic:current.topic}:{}),keywords:current.keywords,indexPath:current.indexPath??[],path:args.path,fileName:current.fileName,
@@ -585,7 +593,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     await guard()
     if(request.action==='forward')fail('SHARED_FORWARD_ROUTER_ONLY')
     const operation='shared-resource:'+hash([source.groupId,source.sourceId,source.version,...maintaining?[request.id]:[]])
-    return shared.execute(principal,request,{source:attribution,operation,file:inputFile}).result
+    return (await shared.execute(principal,request,{source:attribution,operation,file:inputFile,signal,validate:guard})).result
   }
   async function routerPublishShared(source,args,exec,validate){
     if(!shared)fail('SHARED_UNAVAILABLE')
@@ -598,7 +606,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(ctx.get('permissionPresets')?.authorizeMemoryWrite(exec.agent)!==true)fail('SHARED_FORBIDDEN')
     const principal={actorId:source.actorId,conversationId:source.groupId}
     const operation='shared-publish:'+hash([source.groupId,source.sourceId,source.version])
-    const {result,duplicate}=shared.execute(principal,request,{source:{sourceId:source.sourceId,version:source.version},operation})
+    const {result,duplicate}=await shared.execute(principal,request,{source:{sourceId:source.sourceId,version:source.version},operation,signal:exec.signal,validate:async()=>{
+      await sharedCurrentSource(source.sourceId,source.groupId,source.actorId,source.version)
+      await validate()
+      if(ctx.get('permissionPresets')?.authorizeMemoryWrite(exec.agent)!==true)fail('SHARED_FORBIDDEN')
+    }})
     return {...result,ok:true,persisted:true,visibility:'bot-instance',...duplicate?{duplicate:true}:{}}
   }
   async function routerForwardShared(source,args,binding,exec,validate){
@@ -615,13 +627,16 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     await validate()
     exec.signal.throwIfAborted()
     const proof={sourceId:source.sourceId,version:source.version}
-    const request=directive??shared.resolveNaturalForward(source.text,args,{operation,source:proof})
-    const forwarded=shared.execute(principal,request,{source:proof,operation,streamFile:true})
+    const request=directive??await shared.resolveNaturalForward(source.text,args,{operation,source:proof})
+    const forwarded=await shared.execute(principal,request,{source:proof,operation,streamFile:true,signal:exec.signal,validate:async()=>{
+      await sharedCurrentSource(source.sourceId,source.groupId,source.actorId,source.version)
+      await validate()
+    }})
     const platformSource={requestId:operation,sessionId:binding.sessionId,groupId:source.groupId,messageId:source.messageId,messageVersion:source.version,sourceId:source.sourceId}
     const artifact=await deliveryFiles.registerSharedStream({platformSource,role:'shared-resource',fileName:forwarded.result.fileName,...forwarded.file},exec.signal)
     await validate()
     exec.signal.throwIfAborted()
-    shared.verifyForwardReceipt(operation,{conversationId:source.groupId,sourceId:source.sourceId,version:source.version,sha256:artifact.sha256})
+    await shared.verifyForwardReceipt(operation,{conversationId:source.groupId,sourceId:source.sourceId,version:source.version,sha256:artifact.sha256})
     const {notification}=await prepareDirectReply({source,kind:'router-reply',generation:binding.generation,outboundId:operation,text:'共享文件见附件。',recipientActorIds:[source.actorId],artifactFiles:[{artifact,caption:'共享文件'}]},exec)
     return {...forwarded.result,status:notification.state==='delivered'?'delivered':'queued'}
   }
@@ -2546,11 +2561,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }finally{hold.release()}
   }
   const api = {
-    sharedOperator(args,{bytes,file,streamFile,requestId}){
+    sharedOperator(args,{bytes,file,streamFile,requestId,validate}){
       if(closed||!shared)fail('SHARED_UNAVAILABLE')
       if(typeof requestId!=='string'||! /^[a-zA-Z0-9-]{1,100}$/u.test(requestId))fail('SHARED_INVALID')
       const identity={operator:true,actorId:config.webActorId,conversationId:'local-operator'}
-      return shared.execute(identity,args,{bytes,file,streamFile,source:{kind:'local-operator',requestId},...['audit','index','search','read'].includes(args.action)?{}:{operation:'operator:'+requestId}})
+      return shared.execute(identity,args,{bytes,file,streamFile,validate,source:{kind:'local-operator',requestId},...['audit','index','search','read'].includes(args.action)?{}:{operation:'operator:'+requestId}})
     },
     withChannelTargetSwitch,
     async sendRouterOperatorMessage({conversationId,requestId,text}){

@@ -189,7 +189,7 @@ export function createTaskArtifactFiles({ root, maxFileBytes = 20 * 1024 * 1024,
       handle=await open(temporary,'wx',0o600);created=true
       let size=0
       const digest=createHash('sha256')
-      for(const chunk of input.chunks()){
+      for await(const chunk of input.chunks()){
         signal?.throwIfAborted()
         if(!(chunk instanceof Uint8Array)||!chunk.length||size+chunk.length>file.size)fail('DIGEST_MISMATCH')
         size+=chunk.length;digest.update(chunk);await handle.writeFile(chunk)

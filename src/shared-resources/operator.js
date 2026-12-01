@@ -90,7 +90,9 @@ export function createSharedOperatorHttp({auth,execute,uploadDirectory=tmpdir()}
     bytes=Buffer.from(contentBase64,'base64')
     if(bytes.toString('base64')!==contentBase64||containsFileSecret(bytes,auth))fail('SHARED_INVALID')
    }
-   const output=await execute(args,{bytes,file,requestId,streamFile:true})
+   const output=await execute(args,{bytes,file,requestId,streamFile:true,validate:async()=>{
+    if(response.destroyed||!await auth.authorize(request))fail('SHARED_FORBIDDEN')
+   }})
    if((output.file||output.bytes)&&args.action==='read'){
     const filename=encodeURIComponent(output.result.fileName).replace(/[!'()*]/g,character=>'%'+character.charCodeAt(0).toString(16))
     response.writeHead(200,{'content-type':'application/octet-stream','x-content-type-options':'nosniff',

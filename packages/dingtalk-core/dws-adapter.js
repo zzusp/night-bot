@@ -1,12 +1,58 @@
 import { safeNotificationDetail } from './notification-delivery.js'
 import { assertGroupReply, quotedSendRejectionProof } from './group-message.js'
 import { EventEmitter } from 'node:events'
-import { unlink, realpath, stat, mkdtemp, rm } from 'node:fs/promises'
+import { watch } from 'node:fs'
+import { unlink, realpath, stat, lstat, readdir, mkdtemp, rm } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import {MAX_TASK_ATTACHMENT_BYTES,MAX_TASK_ATTACHMENT_INLINE_BYTES,TASK_ATTACHMENT_TIMEOUT_MS} from '../../src/tasks/material-limits.js'
 import {readBoundedRegularFile,streamBoundedRegularFile} from '../../src/runtime/bounded-regular-file.js'
+
+// DWS writes a partial file beside the destination before publishing it.
+// Monitor only this private download directory; cancelling the runner waits
+// for the child to exit before its caller removes the partial output.
+async function runBoundedDownload(runner, args, {signal, timeoutMs, directory, cap}) {
+  if (!Number.isFinite(cap)) return runner.run(args, {signal, timeoutMs})
+  const limit = new AbortController()
+  const combined = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal
+  let closed = false, checking, watcher
+  const check = () => {
+    if (closed || checking || combined.aborted) return
+    checking = (async () => {
+      for (const name of await readdir(directory)) {
+        const info = await lstat(path.join(directory, name)).catch(error => {
+          if (error.code !== 'ENOENT') throw error // DWS may atomically rename the partial file.
+        })
+        if (info?.isFile() && info.size > cap) {
+          if (!closed) limit.abort(new Error('dws_resource_size_invalid'))
+          break
+        }
+      }
+    })().catch(error => {
+      if (!closed) limit.abort(error)
+    }).finally(() => { checking = undefined })
+  }
+  // A short poll also covers filesystems that coalesce or omit change events.
+  const poll = setInterval(check, 50)
+  poll.unref()
+  try {
+    try {
+      watcher = watch(directory, {persistent:false}, check)
+      watcher.on('error', () => watcher.close())
+    } catch {
+      // The poll remains active when filesystem notifications are unavailable.
+    }
+    const result = await runner.run(args, {signal:combined, timeoutMs})
+    limit.signal.throwIfAborted()
+    return result
+  } finally {
+    closed = true
+    clearInterval(poll)
+    watcher?.close()
+    await checking
+  }
+}
 
 function assertStableId(value, label) {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${label}_required`)
@@ -622,7 +668,8 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
       const downloadRoot = await mkdtemp(path.join(runner.cwd, 'coordination-resource-'))
       try {
       const args = this.compileMessageResourceDownload({ groupId, messageId, resourceId: resource.resourceId, type: resource.type })
-      const result = await runner.run([...args, '--output', path.relative(runner.cwd, downloadRoot)],{signal,timeoutMs:attachmentTimeoutMs})
+      const result = await runBoundedDownload(runner, [...args, '--output', path.relative(runner.cwd, downloadRoot)],
+        {signal,timeoutMs:attachmentTimeoutMs,directory:downloadRoot,cap})
       if (result.exitCode !== 0) throw commandError('dws_resource_read_failed', result)
       const receipt = parseJson(result.stdout, 'resource-download')
       if (receipt.complete === false || receipt.hasMore === true || receipt.failures?.length || typeof receipt.localPath !== 'string' || !receipt.localPath) throw new Error('dws_resource_read_incomplete')

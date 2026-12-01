@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, open, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createDwsAdapter } from '../packages/dingtalk-core/dws-adapter.js'
+import { createNodeDwsRunner } from '../packages/dingtalk-core/dws-runner.js'
 import { createTaskArtifactFiles } from '../packages/dingtalk-core/task-artifact-files.js'
 import { MAX_TASK_ATTACHMENT_BYTES, MAX_TASK_ATTACHMENT_INLINE_BYTES, TASK_ATTACHMENT_TIMEOUT_MS } from '../src/tasks/material-limits.js'
 import { openSharedResources } from '../src/shared-resources/store.js'
@@ -19,7 +20,7 @@ test('600 秒后台补取按原件接收恰好 200 MiB；超限拒绝且不扩�
   const signal = new AbortController().signal
   let size = MAX_TASK_ATTACHMENT_BYTES, inlineOnly = false
   const adapter = createDwsAdapter({ enabled: true, runner: { cwd, async run(args, options) {
-    assert.equal(options.signal, signal)
+    assert.equal(options.signal.aborted, false)
     assert.equal(options.timeoutMs, inlineOnly ? undefined : 600_000)
     const localPath = path.join(args.at(-1), 'report.xlsx')
     const file = await open(path.join(cwd, localPath), 'w')
@@ -37,6 +38,49 @@ test('600 秒后台补取按原件接收恰好 200 MiB；超限拒绝且不扩�
   size = MAX_TASK_ATTACHMENT_INLINE_BYTES + 1
   await assert.rejects(download, /dws_resource_size_invalid/u)
   assert.deepEqual(await readdir(cwd), [])
+})
+
+test('DWS 下载期间超过自动上限会终止真实子进程；明确保存不受该上限限制', {timeout: 15000}, async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'nb-attachment-inflight-'))
+  t.after(() => rm(cwd, {recursive:true, force:true}))
+  await writeFile(path.join(cwd, 'fake-dws.cjs'), `
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const [dir, size, type] = process.argv.slice(2)
+    const partial = path.join(dir, '.report.part-1')
+    const final = path.join(dir, 'report.bin')
+    fs.writeFileSync(partial, 'initial')
+    setTimeout(() => {
+      fs.truncateSync(partial, Number(size))
+      fs.writeFileSync(type + '.limit-crossed', '')
+      setTimeout(() => {
+        fs.renameSync(partial, final)
+        fs.writeFileSync(type + '.finished', '')
+        console.log(JSON.stringify({localPath:final,sizeBytes:Number(size)}))
+      }, 700)
+    }, 100)
+  `)
+  const child = createNodeDwsRunner({cwd, executable:process.execPath})
+  const size = MAX_TASK_ATTACHMENT_BYTES + 1
+  const adapter = createDwsAdapter({enabled:true, runner:{
+    cwd,
+    run(args, options) {
+      return child.run(['fake-dws.cjs', args.at(-1), String(size), args[args.indexOf('--resource-id')+1]], options)
+    },
+  }})
+  const resource = {type:'fileId', resourceId:'automatic'}
+  await assert.rejects(adapter.readMessageResource('group', 'message', resource), /dws_resource_size_invalid/u)
+  assert.deepEqual(await readdir(cwd).then(files=>files.sort()), ['automatic.limit-crossed','fake-dws.cjs'])
+  const result = await adapter.readMessageResource('group', 'message', {...resource,resourceId:'explicit'}, {
+    saveFile:async (metadata, chunks)=>{
+      let total = 0
+      for await (const chunk of chunks) total += chunk.length
+      assert.equal(metadata.size, size)
+      return {total}
+    },
+  })
+  assert.deepEqual(result,{savedFile:{total:size},complete:true})
+  assert.deepEqual(await readdir(cwd).then(files=>files.sort()), ['automatic.limit-crossed','explicit.finished','explicit.limit-crossed','fake-dws.cjs'])
 })
 
 test('知识库分块保存和转发超过旧 200 MiB 上限的完整原件，不提高普通任务产物上限', async t => {
