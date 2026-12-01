@@ -575,10 +575,11 @@ test('single oversized self-check can review ledger first then paginate committe
  const task={...binding,conversationId:'room',groupId:'room',title:'核查输出',status:'completed',
   objective:'核'.repeat(512),lastDecision:{summary:'查'.repeat(512)},completion:{summary:'结'.repeat(512)}}
  const source={id:'start',type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',taskSession:binding}}}
- const tail=Array.from({length:2},(_,i)=>({id:'output-'+i,type:'message',message:{role:'toolResult',content:[{type:'text',text:String(i)+String.fromCharCode(0).repeat(1199)}]}}))
- let historyReads=0
+ const tail=Array.from({length:2},(_,i)=>({id:'output-'+i,type:'message',message:{role:'toolResult',content:[{type:'text',text:i===1?'1'+String.fromCharCode(0).repeat(1198)+'🙂验收未通过':'0'+String.fromCharCode(0).repeat(1199)}]}}))
+ let historyReads=0,uncommitted=false
  const persistence={stat:async()=>true,readNative:async()=>{
   historyReads++
+  if(uncommitted)throw Object.assign(Error('fixture journal is still committing'),{code:'PI_SESSION_UNCOMMITTED_TAIL'})
   return {audit:[{domain:'task',kind:'identity',payload:{taskId,sessionId}}],entries:[source,...tail],context:{projection:{entries:tail.map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}}
  }}
  const h=await residentRouterHost(t,body=>{
@@ -611,14 +612,26 @@ test('single oversized self-check can review ledger first then paginate committe
  assert.equal(historyReads,1,'the summary does not read execution history')
  assert.deepEqual(sent[0],{mode:'summary',progress:{coverage:'ledger-only',activities:[]}})
  const page=await submit('page-1',{mode:'evidence-page'})
- assert.equal(page.nextCursor,'output-1')
- const last=await submit('page-2',{mode:'evidence-page',cursor:page.nextCursor})
+ assert.deepEqual(JSON.parse(page.nextCursor),['output-1',1199])
+ uncommitted=true
+ const temporarilyUnavailable=await submit('page-unavailable',{mode:'evidence-page',cursor:page.nextCursor})
+ assert.equal(temporarilyUnavailable.status,'failed')
+ assert.equal(temporarilyUnavailable.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
+ assert.equal(Object.hasOwn(temporarilyUnavailable,'nextCursor'),false)
+ assert.equal(sent.length,2,'temporarily unreadable evidence cannot reach the model as an empty page')
+ uncommitted=false
+ const resumed=await submit('page-retry',{mode:'evidence-page',cursor:page.nextCursor})
+ assert.equal(resumed.nextCursor,'output-1')
+ assert.equal(sent[2].progress.activities[0].textPreview,'🙂验收未通过')
+ assert.equal(sent[2].progress.activities[0].textOffset,1199)
+ assert.equal(sent[2].progress.activities[0].entryId,'output-1')
+ const last=await submit('page-2',{mode:'evidence-page',cursor:resumed.nextCursor})
  assert.equal(last.nextCursor,null)
- assert.deepEqual(sent.slice(1).map(row=>[row.mode,row.progress.activities.length,row.progress.activities[0].textPreview[0]]),
-  [['evidence-page',1,'1'],['evidence-page',1,'0']])
+ assert.deepEqual(sent.slice(1).map(row=>[row.mode,row.progress.activities.length,row.progress.activities[0].entryId]),
+  [['evidence-page',1,'output-1'],['evidence-page',1,'output-1'],['evidence-page',1,'output-0']])
  lookupRows.set('overlap',{status:'overlapping',acceptedTaskIds:[],overlappingTaskIds:[taskId]})
  assert.deepEqual(await worker.submit({operationId:'overlap',conversationId:'room'}),
   {status:'overlapping',acceptedTaskIds:[],overlappingTaskIds:[taskId],readOnly:true})
- assert.equal(sent.length,3)
+ assert.equal(sent.length,4)
  await worker.close()
 })

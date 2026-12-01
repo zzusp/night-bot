@@ -83,12 +83,14 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
     signal.throwIfAborted()
    const scope=task?.metadata?.routerOwned?await query('router.work-scope',{taskId}):lookup.selfCheckEventId?selfCheckTaskScope(task):task?.groupId
    if(!task||scope!==lookup.conversationId)fail('ROUTER_LOOKUP_TASK_SCOPE')
-   const progress=summaryOnly?{coverage:'ledger-only',activities:[]}:await routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:evidencePage?1:2,cursor:lookup.cursor}).catch(error=>{
+   const progress=summaryOnly?{coverage:'ledger-only',activities:[]}:await routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:2,evidencePage,cursor:lookup.cursor}).catch(error=>{
      if(!transientHistory.has(error.code))throw error
+     if(evidencePage)fail('ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
      if(!lookup.selfCheckEventId&&!diagnostics.length)diagnostics.push({stage:'history',code:error.code})
      return {coverage:'unavailable',activities:[]}
    })
     signal.throwIfAborted()
+   if(evidencePage&&progress.coverage!=='committed-current-run')fail(progress.reason??'ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
    nextCursor=progress.nextCursor??null
    const ledgerTextLimit=evidencePage?200:512
    tasks.push({...version(task),title:lookup.mode?task.title?.slice(0,200):task.title,status:task.status,control:task.control,observedAt:new Date().toISOString(),
@@ -101,7 +103,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
      goalDeliveredAt:task.completion?.goalDeliveredAt??null,
      completionAction:task.completion?.result?.action??null}:{}),
     decision:task.lastDecision?{action:task.lastDecision.action,summary:task.lastDecision.summary?.slice(0,ledgerTextLimit)}:null,
-    result:task.completion?.summary?.slice(0,ledgerTextLimit)??null,progress:{coverage:progress.coverage,activities:progress.activities.map(row=>({at:row.at,kind:row.kind,textPreview:row.textPreview,verification:row.verification,truncated:row.truncated}))}})
+    result:task.completion?.summary?.slice(0,ledgerTextLimit)??null,progress:{coverage:progress.coverage,activities:progress.activities.map(row=>({at:row.at,kind:row.kind,textPreview:row.textPreview,verification:row.verification,truncated:row.truncated,...evidencePage?{entryId:row.entryId,textOffset:row.textOffset}:{}}))}})
   }
   const body=JSON.stringify({tasks,...lookup.mode?{evidenceMode:lookup.mode}:{}})
   if(Buffer.byteLength(body)>16384)fail(lookup.selfCheckEventId?'ROUTER_SELF_CHECK_INPUT_TOO_LARGE':'ROUTER_LOOKUP_INPUT_UNAVAILABLE')

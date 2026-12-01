@@ -1,4 +1,4 @@
-import {routerSelfCheckTools,selfCheckEvent,oversizedSelfCheck,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
+import {routerSelfCheckTools,selfCheckEvent,oversizedSelfCheck,unavailableSelfCheckPage,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {milestoneParameters} from '../tasks/milestone-notification.js'
 import {routerPreexecutionFailure} from '../runtime/router-preexecution-proof.js'
 import {unresolvedRouterCalls} from '../runtime/pi-router-recovery-view.js'
@@ -179,6 +179,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const check=events.find(selfCheckEvent)
     if(check){
       if(oversizedSelfCheck(check)&&!check.selfCheck.mode)return '这组异步核查的输入超过 16 KB，尚未汇总。由 Router 把多任务组拆成更小、互不重复的组；单任务用 mode=summary 只核对目标和账本结果。调用 resident_self_check_review 时 eventId 用当前失败回报的 ID，不用原触发 ID。若返回 overlappingTaskIds，本组未接纳；去掉重复项后只提交仍需查的任务。完成提交后结清当前事件，不等结果。'
+      if(unavailableSelfCheckPage(check))return '这段执行证据暂不可读，没有翻到下一页，原位置已保留。由 Router 判断是否有理由再查；需要时用当前失败回报的 eventId 调用 resident_self_check_review(mode=evidence-page) 继续原位置，不连续重试。没有新依据就结清，保留原任务状态。'
       const evidenceHint=check.lookupResult?.state==='completed'&&(check.selfCheck.mode==='summary'||check.lookupResult.nextCursor)
         ?' 当前是简查或一段证据，不等于已核验全程。证据不足且确有需要时，用当前回报的 eventId 调用 resident_self_check_review(mode=evidence-page) 异步查下一段，再结清当前事件；不要原样重查。':''
 
