@@ -344,12 +344,19 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     inbox=await excludeAdmitted(inbox)
     if(outcomeAssessment&&!pending){
       const ready=[]
+      let selfCheckBacklog=false,completionReady=false
       for(;;){
         for(const event of inbox){
-          if(await outcomeAssessment.ready(conversationId,event))ready.push(event)
-          if(ready.length===30)break
+          if(ready.length>=30&&event.kind!=='task.completed')continue
+          if(await outcomeAssessment.ready(conversationId,event)){
+            selfCheckBacklog||=event.kind==='router.self-check.completed'
+            completionReady||=event.kind==='task.completed'
+            if(ready.length===30)ready.splice(ready.findLastIndex(row=>row.kind==='router.self-check.completed'),1)
+            ready.push(event)
+          }
+          if(ready.length>=30&&(!selfCheckBacklog||completionReady))break
         }
-        if(!page?.next||ready.length>=30)break
+        if(!page?.next||ready.length>=30&&(!selfCheckBacklog||completionReady))break
         page=await query('router.inbox-page',{conversationId,priorityBefore,...page.next})
         inbox=await excludeAdmitted(page.events)
       }
@@ -358,10 +365,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return handledAdmitted}
     if(!pending){
       const users=inbox.filter(isUserMessage),internal=inbox.filter(event=>!isUserMessage(event))
-      const waited=internal.filter(event=>aged(event.createdAt,now))
+      const completionReady=internal.some(event=>event.kind==='task.completed')
+      const preferred=completionReady?internal.filter(event=>event.kind!=='router.self-check.completed'):internal
+      const waited=preferred.filter(event=>aged(event.createdAt,now))
       // Keep source batches short and conversation-scoped. Internal work
       // that can run is not starved by newer messages in this same scope.
-      inbox=waited.length&&!prioritizeUsers?waited:users.length?users:internal
+      inbox=waited.length&&!prioritizeUsers?waited:users.length?users:preferred
     }
     let batch=routerModelBatch(row,inbox)
     if(!pending&&acceptFreshBatch&&!acceptFreshBatch(batch[0]))return true
