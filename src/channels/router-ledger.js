@@ -1635,7 +1635,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const team=teamOutcome(task,event)
     const allowedTaskIds=[task.taskId,...(team?.members??[]).map(member=>member.taskId).filter(id=>id!==task.taskId)]
     const revisions=assessmentTaskRevisions(task)
-    const evidence={eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
+    const previousHandoff=task.metadata?.routerHandoffs?.findLast(ref=>ref.requirementRevision===event.requirementRevision)
+    const evidence={...previousHandoff?.text?{workHandoff:previousHandoff.text}:{},eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
       requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
       result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
       team,...row.assessmentReplacement?{unsentReply:{destinationName:row.assessmentReplacement.destinationName??null,
