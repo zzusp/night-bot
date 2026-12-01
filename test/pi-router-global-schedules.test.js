@@ -38,8 +38,8 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
         const toolResult=()=>JSON.parse(body.messages.at(-1).content)
         if(last==='resident_task_plan'||last==='resident_task_action')return settle(router)
         if(last==='resident_schedule_task_query'){
-          const {tasks,nextOffset}=toolResult()
-          assert.equal(nextOffset,null)
+          const {tasks,nextCursor}=toolResult()
+          assert.equal(nextCursor,null)
           if(!tasks.length)return call('resident_task_plan',{operationId:'one-work',sourceId:event.sourceId,messageVersion:1,tasks:[{taskId:'timer-work',title:'Verify fixture',objective:'Check the offline fixture',requirements:[],handoff:'Verify the offline fixture.'}],dependencies:[]})
           assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[['timer-work','completed']])
           assert.equal(tasks[0].result.summary,'Acceptance evidence unavailable.')
@@ -243,11 +243,23 @@ test('schedule task pages retain older active work and exclude current, archived
     seed('current-occurrence',current.sourceId)
     seed('archived',older.sourceId,{isArchived:true})
   }finally{db.close()}
-  const query=(offset,conversationId=GLOBAL_ROUTER_SCOPE)=>store.query({kind:'router.schedule-tasks',conversationId,eventId:current.id,offset,limit:5})
-  const first=await query(0),second=await query(first.nextOffset),third=await query(second.nextOffset)
-  assert.deepEqual([first.tasks.length,second.tasks.length,third.tasks.length,third.nextOffset],[5,5,1,null])
-  assert.deepEqual([...first.tasks,...second.tasks].map(task=>task.taskId),Array.from({length:10},(_,i)=>'completed-'+(i+10)))
-  assert.equal(third.tasks[0].taskId,'old-active')
-  assert.equal(third.tasks[0].status,'active')
-  await assert.rejects(query(0,'unrelated'),/ROUTER_SCHEDULE_EVENT_REQUIRED/)
+  const query=(cursor,conversationId=GLOBAL_ROUTER_SCOPE)=>store.query({kind:'router.schedule-tasks',conversationId,eventId:current.id,cursor,limit:5})
+  const first=await query()
+  assert.deepEqual(first.tasks.map(task=>task.taskId),Array.from({length:5},(_,i)=>'completed-'+(i+10)))
+  await assert.rejects(query(undefined,'unrelated'),/ROUTER_SCHEDULE_EVENT_REQUIRED/)
+  await assert.rejects(query({...first.nextCursor,eventId:recent.id}),/ROUTER_SCHEDULE_CURSOR_INVALID/)
+  // Archive two rows already returned, including the anchor, before loading the next page.
+  const archiveDb=new DatabaseSync(dbPath)
+  try{
+    archiveDb.exec('BEGIN')
+    for(const [id,sequence] of [['completed-10',2],['completed-14',3]]){
+      archiveDb.prepare('INSERT INTO dynamic_archived_tasks(id,body,sequence) SELECT id,body,? FROM dynamic_tasks WHERE id=?').run(sequence,id)
+      archiveDb.prepare('DELETE FROM dynamic_tasks WHERE id=?').run(id)
+    }
+    archiveDb.exec('COMMIT')
+  }finally{archiveDb.close()}
+  const second=await query(first.nextCursor),third=await query(second.nextCursor)
+  assert.deepEqual(second.tasks.map(task=>task.taskId),Array.from({length:5},(_,i)=>'completed-'+(i+15)))
+  assert.deepEqual(third.tasks.map(task=>[task.taskId,task.status]),[['old-active','active']])
+  assert.equal(third.nextCursor,null)
 })
