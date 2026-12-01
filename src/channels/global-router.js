@@ -1,4 +1,4 @@
-import {noEffectRouterPacket,settledSelfCheckActions,resolveSettledSelfCheckEvents} from './router-held-proof.js'
+import {noEffectRouterPacket,settledSelfCheckPacket} from './router-held-proof.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
@@ -203,18 +203,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return epoch!==foregroundEpoch||heads.some(row=>row.userAt||row.internalAt)
   }
 
-  async function parkSelfCheck(row,events,packet,admittedEvents=events){
+  async function parkSelfCheck(row,events,packet){
     const pending=events.filter(event=>event.state==='pending')
     if(!pending.length)return
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id}
     const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
     const proofScope={...scope,eventId:pending[0].id}
-    let verified=native&&noEffectRouterPacket(native,proofScope)===packet.id
-    if(!verified&&native){
-      const proof=settledSelfCheckActions(native,proofScope)
-      if(proof)verified=!!await resolveSettledSelfCheckEvents(proof.effects,admittedEvents,operationId=>
-        query('router.action',{conversationId:row.id,operationId:'router-operation:'+hash([row.id,operationId])}))
-    }
+    const verified=native&&(noEffectRouterPacket(native,proofScope)===packet.id
+      ||settledSelfCheckPacket(native,proofScope)===packet.id)
     if(verified){
       // A committed action makes yielding safe, not the receipt complete.
       // Only the Router's explicit settlement can acknowledge the whole event.
@@ -245,7 +241,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       const all=await query('router.batch-events',{conversationId,eventIds:packet.source.eventIds})
       const remaining=all.filter(event=>event.state==='pending'&&!event.reviewedPacketIds?.includes(packet.id)&&!event.sharedHold&&!event.deliveryHold)
       if(backgroundBatch(all)&&remaining.length&&all.some(event=>event.state==='consumed')){
-        await parkSelfCheck(row,remaining,packet,all)
+        await parkSelfCheck(row,remaining,packet)
         return true
       }
     }
@@ -277,7 +273,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }finally{unbind()}
     check()
     const events=await query('router.batch-events',{conversationId,eventIds:batch.map(event=>event.id)})
-    await parkSelfCheck(row,events,packet,batch)
+    await parkSelfCheck(row,events,packet)
     return true
   }
 
@@ -483,7 +479,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const unreconciled=(await query('router.batch-events',{conversationId,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending')
     if(unreconciled.length){
       if((turn.preempted||turn.selfCheck&&unreconciled.length<batch.length)&&owner.agent.admission.status(packet.id)==='admitted'){
-        await parkSelfCheck(row,unreconciled,packet,batch)
+        await parkSelfCheck(row,unreconciled,packet)
         return true
       }
       const ids=[]

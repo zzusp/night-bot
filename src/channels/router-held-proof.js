@@ -32,13 +32,13 @@ export function noEffectRouterPacket(native,scope){
 // not evidence that the background review, task or send itself is complete.
 const selfCheckActionReceipts=new Set(['resident_self_check_review','resident_task_action',
   'resident_task_plan','resident_task_delivered','resident_dependency_evaluate','resident_router_reply','resident_router_settle'])
-export function settledSelfCheckActions(native,scope){
+export function settledSelfCheckPacket(native,scope){
   const turn=committedRouterTurn(native,scope)
   if(!turn)return
   const calls=new Map()
   const seen=new Set()
   const lastMessage=turn.entries.findLast(entry=>entry.type==='message')
-  const effects=[]
+  let effect=false
   for(const entry of turn.entries){
     if(entry.type==='custom'&&entry.customType==='night.audit'&&['task','job'].includes(entry.data?.domain))return
     if(entry.type!=='message')continue
@@ -49,45 +49,16 @@ export function settledSelfCheckActions(native,scope){
       for(const call of message.content.filter(block=>block.type==='toolCall')){
         if(seen.has(call.id)||!readOnly.has(call.name)&&!selfCheckActionReceipts.has(call.name))return
         seen.add(call.id)
-        calls.set(call.id,call)
+        calls.set(call.id,call.name)
       }
     }else if(message.role==='toolResult'){
-      const call=calls.get(message.toolCallId),name=call?.name
+      const name=calls.get(message.toolCallId)
       if(!name||name!==message.toolName||message.isError&&!readOnly.has(name))return
       calls.delete(message.toolCallId)
-      if(selfCheckActionReceipts.has(name))effects.push({name,args:call.arguments??{}})
+      if(selfCheckActionReceipts.has(name))effect=true
     }else if(message.role==='user')return
   }
-  if(effects.length&&calls.size===0)return {id:turn.id,effects}
-}
-
-export const settledSelfCheckPacket=(native,scope)=>settledSelfCheckActions(native,scope)?.id
-
-// Resolve evaluations from their persisted, conversation-bound operation
-// receipts rather than interpreting completion IDs as self-check IDs.
-export async function resolveSettledSelfCheckEvents(effects,events,readAction){
-  if(events.length===1)return new Set([events[0].id])
-  const affected=new Set()
-  for(const {name,args} of effects){
-    let ids
-    if(name==='resident_dependency_evaluate'){
-      if(typeof args.operationId!=='string'||!args.operationId)return
-      const action=await readAction(args.operationId)
-      const evaluation=action?.result?.evaluation
-      if(!evaluation||evaluation.dependencyId!==args.dependencyId||evaluation.completionEventId!==args.completionEventId)return
-      const matching=taskId=>events.filter(event=>event.selfCheck.taskIds.includes(taskId)).map(event=>event.id)
-      ids=matching(evaluation.taskId)
-      if(!ids.length)ids=matching(evaluation.prerequisiteTaskId)
-      // The action is confirmed even if no unique inspection receipt mentions
-      // the edge. Do not settle other receipts on the action's behalf.
-      if(ids.length!==1)continue
-    }else{
-      const ref=args.selfCheck?.eventId??args.selfCheckEventId??args.eventId
-      ids=name==='resident_router_settle'?args.eventIds:ref?[ref]:
-        args.taskId?events.filter(event=>event.selfCheck.taskIds.includes(args.taskId)).map(event=>event.id):[]
-    }
-    if(!Array.isArray(ids)||!ids.length||name!=='resident_router_settle'&&ids.length!==1||ids.some(id=>!events.some(event=>event.id===id)))return
-    for(const id of ids)affected.add(id)
-  }
-  return affected
+  // Complete native tool receipts prove the turn may yield. They don't say
+  // which receipt is handled: only Router may settle those events.
+  if(effect&&calls.size===0)return turn.id
 }

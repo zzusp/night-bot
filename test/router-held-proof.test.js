@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {noEffectRouterPacket,settledSelfCheckPacket,resolveSettledSelfCheckEvents} from '../src/channels/router-held-proof.js'
+import {noEffectRouterPacket,settledSelfCheckPacket} from '../src/channels/router-held-proof.js'
 
 const scope={conversationId:'test',generation:1,eventId:'event',packetId:'packet'}
 const entry=(message)=>({type:'message',message})
@@ -26,12 +26,13 @@ test('self-check yield proof distinguishes read-only, fully receipted and ambigu
  }
 })
 
-test('coalesced self-check yield binds a dependency evaluation to its durable receipt only',async()=>{
- const events=[{id:'affected',selfCheck:{taskIds:['target']}},{id:'unrelated',selfCheck:{taskIds:['other']}}]
- const effects=[{name:'resident_dependency_evaluate',args:{operationId:'operation',dependencyId:'edge',completionEventId:'completion'}}]
- const stored={result:{evaluation:{dependencyId:'edge',completionEventId:'completion',taskId:'target'}}}
- assert.deepEqual(await resolveSettledSelfCheckEvents(effects,events,id=>{assert.equal(id,'operation');return stored}),new Set(['affected']))
- assert.deepEqual(await resolveSettledSelfCheckEvents(effects,events,()=>({result:{evaluation:{...stored.result.evaluation,taskId:'outside'}}})),new Set())
- assert.equal(await resolveSettledSelfCheckEvents(effects,events,()=>undefined),undefined)
- assert.equal(await resolveSettledSelfCheckEvents(effects,events,()=>({result:{evaluation:{...stored.result.evaluation,completionEventId:'wrong'}}})),undefined)
+test('a confirmed action may yield without assigning it to one receipt in the coalesced batch',()=>{
+ const resume={...tool('resume','resident_task_action'),arguments:{taskId:'shared',kind:'resume',operationId:'resume-shared'}}
+ const evaluation={...tool('evaluate','resident_dependency_evaluate'),arguments:{dependencyId:'edge',completionEventId:'task-completion',operationId:'evaluate-edge'}}
+ const aborted=entry({role:'assistant',stopReason:'aborted',content:[]})
+ const journal=native(ask(resume,evaluation),result(resume.id,resume.name),result(evaluation.id,evaluation.name),aborted)
+ journal.entries[0].details.source.eventIds=['event','other']
+ for(const eventId of ['event','other'])assert.equal(settledSelfCheckPacket(journal,{...scope,eventId}),'packet')
+ journal.entries.splice(3,1)
+ assert.equal(settledSelfCheckPacket(journal,scope),undefined)
 })
