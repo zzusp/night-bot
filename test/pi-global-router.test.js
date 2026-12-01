@@ -11,6 +11,7 @@ import {promisify} from 'node:util'
 import {createRouterOperatorAuth,createRouterOperatorHttp} from '../src/channels/router-operator.js'
 import {setImmediate as nextTurn} from 'node:timers/promises'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {GLOBAL_ROUTER_SESSION,scopedRouterMessages,freshRouterPacket,selectRouterConversation} from '../src/channels/global-router.js'
@@ -1416,6 +1417,31 @@ test('hourly self-check sends a missed final result to its original channel once
  assert.equal(h.sent.length,1)
 })
 
+test('hourly self-check continuation uses only the receipt chosen by Router',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const events=[1,2].map(revision=>({id:'receipt-'+revision,kind:'router.self-check.completed',state:'pending',
+   selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:revision}]}}))
+ const called=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:null,
+   continueStandaloneSelfCheck:async args=>{
+     called.push(args.eventId)
+     if(args.eventId==='receipt-1')throw Object.assign(new Error('DYNAMIC_TASK_REVISION_STALE'),{code:'DYNAMIC_TASK_REVISION_STALE'})
+     return {result:{eventId:args.eventId}}
+   },
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(event=>event.id)}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const args={operationId:'resume-a',kind:'resume',taskId:'a',expectedRequirementRevision:1,expectedControlRevision:1}
+ const run=extra=>registered.get('resident_task_action').execute({...args,...extra},exec)
+ await assert.rejects(run({}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await assert.rejects(run({selfCheckEventId:'not-admitted'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await assert.rejects(run({selfCheckEventId:'receipt-1'}),/DYNAMIC_TASK_REVISION_STALE/)
+ await run({selfCheckEventId:'receipt-2'})
+ assert.deepEqual(called,['receipt-1','receipt-2'])
+})
+
 test('scheduled self-check wakes the original idle execution without changing its goal', {timeout:nativeTestTimeout(45000)}, async t=>{
  let taskId,workTurns=0,resumeAsked=false
  const sessions=new Set()
@@ -1431,7 +1457,7 @@ test('scheduled self-check wakes the original idle execution without changing it
    if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
     resumeAsked=true
     const [snap]=row.lookupResult.snapshots
-    return call('resident_task_action',{operationId:'single-audit-wake',kind:'resume',taskId,
+    return call('resident_task_action',{operationId:'single-audit-wake',kind:'resume',taskId,selfCheckEventId:row.id,
       expectedRequirementRevision:snap.requirementRevision,expectedControlRevision:snap.controlRevision})
    }
    return settle(router)
@@ -1558,7 +1584,7 @@ test('foreground yield resumes a dispatched self-check without replaying its acc
    if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
     resumeAsked=true
     const [snap]=row.lookupResult.snapshots
-    return call('resident_task_action',{operationId:'single-audit-wake',kind:'resume',taskId,
+    return call('resident_task_action',{operationId:'single-audit-wake',kind:'resume',taskId,selfCheckEventId:row.id,
       expectedRequirementRevision:snap.requirementRevision,expectedControlRevision:snap.controlRevision})
    }
    return settle(router)
