@@ -666,6 +666,8 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
       assert.match(text,/你是任务负责人，负责推进任务直到交付.*该开发的派开发，该测试的派测试，该验收的按标准验收/)
       assert.match(text,/能自己验证就验证，缺证据就自己补/)
       assert.match(text,/直接通知对应人员.*核对回执.*何时跟进/)
+      assert.match(text,/按用户自定义提示词和适用的 Skill 选择通知方式/)
+      assert.doesNotMatch(text.match(/你是任务负责人[^\n]*/)?.[0]??'',/钉钉|DingTalk/i)
       review=true
       return {toolBatch:[originalGroup,initialSmall].map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
      }
