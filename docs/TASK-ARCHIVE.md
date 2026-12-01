@@ -185,9 +185,9 @@ editable work uses work/. Shared delivery-cache originals are not deleted.
 A mismatch or live writer is refused. No original DSH `.dsh` journals, execution
 teams, legacy plugin datasets or foreign workspaces are imported.
 
-Router 和执行会话可通过原生文件工具按明确路径读写本安装的任务档案，无需配置共享目录或单独审批。每个任务仍默认把自己产生的文件放在自己的 `work/`。直接修改 `task.json` 不会更新 SQLite 账本；修改会话日志或冻结产物可能使交付、完整性检查或恢复失败。直接文件访问不会自动重建或重新封存档案。
+Router 负责安排文件编辑，执行会话通过文件工具处理。业务文件放在任务的 `work/` 下，`tmp/` 只存临时文件。需要编辑其他任务的业务文件时，交给该任务的执行会话，并提供具体的 `work/` 路径。
 
-任意进程按 Bot 的 OS 账号权限运行，不会提权，也不受原生文件工具的写入边界限制。进程可用来清理具体业务文件，但工作目录和临时目录不是隔离机制。需要 OS 级隔离时使用独立运行账号或部署隔离，见 [README](../README.md#工具权限)。
+原生文件工具不能改写归档原件，包括 `materials/`、`outputs/`、`sessions/`、`reviews/` 和任务元数据。要更新交付文件，先在 `work/` 生成新版本，再走产物登记和交付；不要覆盖已冻结的版本。整份归档的备份、校验和恢复使用上文的离线命令。原生文件工具的写入边界不是 OS 级隔离；直接进程仍受运行账号和部署隔离约束。
 
 Archives contain private source messages, task files, tool output and Pi history.
 They intentionally do not package `data/secrets`, credentials or shared account
