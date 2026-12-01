@@ -81,7 +81,7 @@ test('Router stays responsive through both stages, discards a stale decision and
 
 for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining gap without reopening when no new evidence path exists':'missing requirement makes Router continue the same goal and cannot send a premature reply', {timeout:nativeTestTimeout(45000)},async t=>{
  const finalText=noNewPath?'格式 A 已通过，格式 B 缺少样本，无法确认。':'两种格式都通过了。'
- let source,rounds=0,firstTried=false,sentFinal=false
+ let source,rounds=0,firstTried=false,sentFinal=false,closeoutRetried=false
  const reviewed=new Set(),decided=new Set()
  const h=await residentRouterHost(t,body=>{
   const texts=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
@@ -98,6 +98,9 @@ for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining g
    decided.add(input.eventId)
    if(input.review.gaps.some(gap=>gap.nextStep))return {text:JSON.stringify({action:'continue',taskId:'two-formats',handoff:'运行格式 B 的验收。'})}
    assert.match(texts,/审查没有找到可执行的补查步骤/)
+   if(noNewPath&&!texts.includes('上次动作与审查矛盾'))
+    return {text:JSON.stringify({action:'continue',taskId:'two-formats',handoff:'运行格式 B 的验收。'})}
+   if(noNewPath)closeoutRetried=true
    return {text:JSON.stringify({action:noNewPath?'blocked':'reply',text:finalText})}
   }
   if(tools.includes('task_result')){
@@ -134,6 +137,7 @@ for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining g
  await eventually(()=>sentFinal,'Router resumes original Work and sends only final result')
  await h.service.whenIdle()
  assert.equal(rounds,2)
+ assert.equal(closeoutRetried,noNewPath)
  assert.equal(reviewed.size,2);assert.deepEqual(decided,reviewed)
  assert.deepEqual(h.sent.map(x=>x.text),[finalText])
 })

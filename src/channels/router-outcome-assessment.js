@@ -82,7 +82,14 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
    if(decisionProblem)return unavailable(latest,decisionProblem)
    const actionable=review.gaps.some(gap=>gap.nextStep.trim())
    const closeoutRule=actionable?'':' 审查没有找到可执行的补查步骤；不要 reopen 原任务来重查；根据原任务目标决定如何收尾。'
-   const decision=await runInference(latest,decisionInput,decisionPrompt+continuationRule+closeoutRule,decisionSchema,signal)
+   const prompt=decisionPrompt+continuationRule+closeoutRule
+   let decision=await runInference(latest,decisionInput,prompt,decisionSchema,signal)
+   const contradictsReview=()=>!actionable&&['continue','delegate'].includes(decision.action)
+   if(contradictsReview()){
+    // Router chooses the closeout; the adapter only detects contradictory outputs.
+    decision=await runInference(latest,decisionInput,prompt+' 上次动作与审查矛盾：没有可执行的补查步骤，却返回了续跑或委派。请重判，只选 reply、blocked、silent，或在团队确实仍有工作时选 wait。',decisionSchema,signal)
+    if(contradictsReview())return unavailable(latest,'ROUTER_ASSESSMENT_DECISION_WITHOUT_REVIEWED_STEP')
+   }
    if(decision.action==='continue'&&!latest.input.evidence.allowedTaskIds.includes(decision.taskId)
      ||decision.action==='wait'&&!latest.input.evidence.team?.members.some(member=>member.status==='active'&&member.control==='active'&&!member.failed&&!member.blocked))
       throw fail('ROUTER_ASSESSMENT_ACTION_INVALID')
