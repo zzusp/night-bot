@@ -1,4 +1,4 @@
-import {noEffectRouterPacket} from './router-held-proof.js'
+import {noEffectRouterPacket,settledSelfCheckPacket} from './router-held-proof.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
@@ -201,8 +201,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(event.state!=='pending')return
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id}
     const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
-    if(native&&noEffectRouterPacket(native,{...scope,eventId:event.id})===packet.id){
-      await command('router.self-check.defer',{...scope,eventId:event.id})
+    const proofScope={...scope,eventId:event.id}
+    if(native&&noEffectRouterPacket(native,proofScope)===packet.id){
+      await command('router.self-check.defer',proofScope)
+    }else if(native&&settledSelfCheckPacket(native,proofScope)===packet.id){
+      // This invocation has yielded, not completed the inspected tasks.
+      // Accepted work keeps its own receipt/result; don't rerun a paid effect.
+      await command('router.settle',{conversationId:row.id,generation:row.generation,eventIds:[event.id],
+        operationId:'self-check-yield:'+hash([event.id,packet.id])})
     }else{
       await command('router.shared.hold',{...scope,eventIds:[event.id]})
       errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))

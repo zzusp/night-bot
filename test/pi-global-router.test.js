@@ -1377,6 +1377,74 @@ for(const standalone of [true,false])test('hourly self-check can dispatch one ne
  assert.deepEqual(h.sent,[])
 })
 
+test('foreground yield closes a dispatched self-check without replaying its accepted review', {timeout:nativeTestTimeout(45000)}, async t=>{
+ let taskId,workTurns=0,resumeAsked=false,checkId
+ const submitted=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const sessions=new Set()
+ const h=await residentRouterHost(t, async body=>{
+  if(requestText(body).join('\n').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))
+   return {text:'{"summary":"The alternative fixture is now available; verify it in the same task.","limitations":[]}'}
+  const router=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+  if(router){
+   if(last==='resident_router_settle')return {text:'Settled'}
+   const row=router.events[0]
+   if(row.source?.text==='Yield test foreground'&&last!=='resident_router_reply')return call('resident_router_reply',{operationId:'fresh-foreground',sourceId:row.sourceId,messageVersion:row.messageVersion,text:'Foreground replied.'})
+   if(row.kind==='router.self-check'&&last==='resident_self_check_review'){
+     checkId=row.id;submitted.resolve();await release.promise
+     return settle(router)
+   }
+   if(row.kind==='router.self-check'&&!last&&row.selfCheck.taskIds.includes(taskId))
+    return call('resident_self_check_review',{eventId:row.id,taskIds:[taskId]})
+   if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
+    resumeAsked=true
+    const [snap]=row.lookupResult.snapshots
+    return call('resident_task_action',{operationId:'single-audit-wake',kind:'resume',taskId,
+      expectedRequirementRevision:snap.requirementRevision,expectedControlRevision:snap.controlRevision})
+   }
+   return settle(router)
+  }
+  const input=taskInput(body)
+  if(!input||last==='task_result')return {text:'Idle'}
+  sessions.add(input.task.sessionId)
+  return ++workTurns===1?call('task_result',{decision:{action:'blocked',summary:'Primary fixture unavailable.',evidence:[],limitations:[]}})
+   :decision('Verified alternative fixture.')
+ },{config:{globalRouter:true},wrapStore(store){
+  return Object.create(store,{command:{value(action){
+   // Keep the first result in the historical idle representation. Current
+   // ordinary Work rounds already close automatically, even when blocked.
+   if(action.kind==='task.complete'&&workTurns===1){
+    const {binding,result}=action.args
+    return store.command({id:'first-idle-result',kind:'task.wait',args:{binding,...result,resultSource:'pi-task-result'}})
+   }
+   return store.command(action)
+  }}})
+ }})
+ const created=await h.service.createTask({requestId:'idle-goal-review',objective:'Verify a fixture'})
+ taskId=created.taskId
+ await h.service.whenIdle()
+ const initial=await h.query('task.get',{taskId})
+ assert.equal(initial.status,'active')
+ assert.equal(workTurns,1)
+ await h.service.routerSelfCheck(Date.now())
+ const clock=await h.query('router.self-check.clock')
+ await h.service.routerSelfCheck(clock.nextAt)
+ await submitted.promise
+ try{
+   await h.receive(channelMessage('self-check-correct-yield',{text:'Yield test foreground'}))
+   await eventually(()=>h.sent.some(row=>row.text==='Foreground replied.'),'foreground reply arrives while self-check inference is stalled')
+   const settled=await eventually(async()=>{
+     const [row]=await h.query('router.batch-events',{conversationId:STANDALONE_SELF_CHECK_SCOPE,eventIds:[checkId]})
+     return row?.state==='consumed'&&row
+   },'the original trigger has a durable normal-yield settlement')
+   assert.match(settled.operationId,/^self-check-yield:/)
+   assert.equal(settled.sharedHold,undefined)
+ }finally{release.resolve()}
+ await h.service.whenIdle()
+ assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,1)
+ assert.equal(workTurns,2,'accepted review result is still independently handled')
+})
+
 test('three-session source review checks the team before the real Router reply is frozen',{timeout:nativeTestTimeout(55000)},async t=>{
   const evidence='Independent comparison: tickets A and B both reconcile to 117'
   let started=false,faultSent=false,checked=false,replied=false,inspection
