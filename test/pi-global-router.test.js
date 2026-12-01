@@ -1120,6 +1120,50 @@ for(const rateLimited of [false,true])test(rateLimited?'a self-check transport r
  assert.equal(h.sent.filter(row=>row.text===background).length,1)
 })
 
+for(const phase of ['send','readback'])test('a self-check '+phase+' only occupies its own transport lane',{timeout:nativeTestTimeout(30000)},async t=>{
+ const background='Blocked self-check reply.',other='Other channel reply.',same='Same channel reply.'
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ const replies=new Map(),calls=[]
+ t.after(()=>release.resolve())
+ const h=await residentRouterHost(t,body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input||last==='resident_router_settle')return {text:'Done'}
+   if(last==='resident_router_reply')return settle(input)
+   const event=input.events.find(row=>row.source)
+   if(!event)return settle(input)
+   return call('resident_router_reply',{operationId:event.id,sourceId:event.sourceId,messageVersion:event.messageVersion,text:event.source.text})
+ },{config:{globalRouter:true},channelIds:['resident-fixture','other-fixture'],wrapStore:store=>({...store,command(request){
+   if(request.kind==='notification.prepare'){
+     const payload=request.args.payload
+     if(payload?.text===background)payload.backgroundSelfCheck=true
+     replies.set(payload.text,request.args.notificationId)
+   }
+   return store.command(request)
+ }}),async send(envelope){
+   calls.push(['send',envelope.text])
+   if(phase==='send'&&envelope.text===background){entered.resolve();await release.promise}
+   return {messageId:envelope.deliveryKey}
+ },async readback(envelope){
+   calls.push(['readback',envelope.text])
+   if(phase==='readback'&&envelope.text===background){entered.resolve();await release.promise}
+   return {messageId:envelope.deliveryKey,visible:true}
+ }})
+ const notice=(text)=>replies.has(text)&&h.query('notification.get',{notificationId:replies.get(text)})
+ await h.receive(channelMessage('background-'+phase,{text:background}))
+ await entered.promise
+ try{
+   await h.receive(channelMessage('same-'+phase,{text:same,conversationId:'same-transport-different-conversation'}))
+   await h.receive(channelMessage('other-'+phase,{text:other,conversationId:'other-room',channelId:'other-fixture'}))
+   await eventually(async()=> (await notice(other))?.state==='delivered','other channel sends and confirms before releasing self-check')
+   await eventually(async()=>['prepared','starting'].includes((await notice(same))?.state),'same channel is waiting for its lane')
+   assert.equal(calls.filter(([method,text])=>method===phase&&text===same).length,0)
+ }finally{release.resolve()}
+ await h.service.whenIdle()
+ assert.equal((await notice(same)).state,'delivered')
+ assert.equal((await notice(background)).state,'delivered')
+ for(const text of [background,other,same])assert.equal(calls.filter(([method,body])=>method===phase&&body===text).length,1)
+})
+
 test('slow Work attachment preparation does not keep the shared Router from later input',{timeout:nativeTestTimeout(40000)},async t=>{
  const readEntered=Promise.withResolvers(),releaseRead=Promise.withResolvers()
  let accepted=false,laterHandled=false,ran=false

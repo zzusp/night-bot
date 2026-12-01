@@ -1991,10 +1991,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const readbackOnly = ['unknown', 'starting'].includes(notification.state)
       if(!ctx.get('channels').canDeliver(notification)){failures.set(notification.id,{id:notification.id,code:'CHANNEL_TRANSPORT_UNAVAILABLE'});continue}
       const transport=ctx.get('channels').groupContext(notification.payload?.conversationId)?.channelId??null
-      if ((readbackOnly ? notificationReadbacks.size > 0 : notificationSends.size > 0 || Date.now() < (notificationTransportRetryAt.get(transport)??0)) || !retryReady(notification.id) || Date.parse(notification.nextAttemptAt ?? '') > Date.now() || inflightNotifications.has(notification.id) || attempted?.has(notification.id)) continue
+      const lane=readbackOnly?notificationReadbacks:notificationSends
+      if(lane.has(transport)||!readbackOnly&&Date.now()<(notificationTransportRetryAt.get(transport)??0)
+        ||!retryReady(notification.id)||Date.parse(notification.nextAttemptAt??'')>Date.now()
+        ||inflightNotifications.has(notification.id)||attempted?.has(notification.id))continue
       attempted?.add(notification.id)
-      if (readbackOnly) notificationReadbacks.add(notification.id)
-      else notificationSends.add(notification.id)
+      lane.add(transport)
       continueNotificationDelivery(track(inflightNotifications, notification.id, async () => {
         const processingRevision = sourceProcessingRevision
         try {
@@ -2010,7 +2012,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
             notificationTransportRetryAt.set(transport,Math.max(notificationTransportRetryAt.get(transport)??0,retryAt))
           }
           throw error
-        } finally { notificationSends.delete(notification.id); notificationReadbacks.delete(notification.id) }
+        } finally { lane.delete(transport) }
       }), attempted)
     }
   }
