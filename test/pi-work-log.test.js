@@ -203,7 +203,7 @@ test('summary inputs are bounded per category, scrubbed and references validated
  assert.throws(()=>parseSummary(JSON.stringify({progress:[{text:'made up',evidenceIds:['e0'],basis:'certain'}],plans:[],blockers:[]}),input))
  const result=await summarizeWorkLog({evidence,day:'2026-11-10',timezone:'UTC',cutoff:Date.now(),secrets:[],resolve:async()=>{throw Error('secret-provider-error')}})
  assert.equal(result.status,'fallback');assert.ok(!JSON.stringify(result).includes('secret-provider-error'))
- const cancelled=await summarizeWorkLog({evidence,secrets:[],signal:AbortSignal.abort(),resolve:()=>{throw Error('should not resolve')}});assert.equal(cancelled.status,'fallback')
+ await assert.rejects(summarizeWorkLog({evidence,secrets:[],signal:AbortSignal.abort(),resolve:()=>assert.fail('should not resolve')}),{name:'AbortError'})
 })
 
 
@@ -213,6 +213,20 @@ test('shutdown during secret loading cannot publish a completed summary',async t
  const run=f.runner.tick();await entered.promise;const closing=f.runner.close();release.resolve();await Promise.all([run,closing])
  await assert.rejects(readFile(f.file('2026-11-10')),{code:'ENOENT'})
 })
+test('Pi recap distinguishes truncation, invalid JSON and invalid references, and accepts a complete fenced result',async t=>{
+ const valid=JSON.stringify({progress:[{text:'登录验证通过',evidenceIds:['e0'],basis:'recorded'}],plans:[],blockers:[]})
+ const responses=[{text:valid,finishReason:'length'},{text:'PRIVATE_INCOMPLETE_JSON'},
+  {text:valid.replace('e0','invented')},{text:'```json\n'+valid+'\n```'}]
+ const f=await memoryHost(t,()=>responses.shift()),official=f.host.ctx.get('nativePiProvider').official
+ const run=()=>summarizeWorkLog({evidence:active(),day:'2026-11-10',timezone:'UTC',cutoff:Date.now(),secrets:[],resolve:signal=>official.resolve({...f.config.model,signal})})
+ for(const expected of ['WORK_LOG_SUMMARY_TRUNCATED','WORK_LOG_SUMMARY_JSON_INVALID','WORK_LOG_SUMMARY_INVALID']){
+  const failed=await run();assert.equal(failed.status,'fallback');assert.equal(failed.code,expected)
+  assert.doesNotMatch(JSON.stringify(failed),/PRIVATE_INCOMPLETE_JSON|invented/)
+ }
+ assert.equal((await run()).sections.progress[0].text,'登录验证通过')
+ assert.equal(f.requests.length,4);assert.ok(f.requests.every(row=>!row.tools?.length))
+})
+
 test('tool-call response from recap is rejected without executing tools',async t=>{
  const f=await memoryHost(t,()=>({tool:'bash',args:{command:'never execute'}}))
  const official=f.host.ctx.get('nativePiProvider').official
@@ -220,6 +234,13 @@ test('tool-call response from recap is rejected without executing tools',async t
  assert.equal(result.status,'fallback');assert.equal(f.requests.length,1);assert.ok(!f.requests[0].tools?.length)
 })
 
+
+test('busy days retain actual completion and ordinary conversation sources',()=>{
+ const evidence={...empty(),progress:[...Array.from({length:70},(_,i)=>({id:'activity-'+i,kind:'activity'})),{id:'complete',kind:'completed'},{id:'decision',kind:'wait',sourceType:'decision'}],
+  messages:[...Array.from({length:70},(_,i)=>({id:'channel-'+i,sourceType:'channel'})),{id:'ordinary',sourceType:'session'}]}
+ const chosen=new Set(fitSummaryInput(summaryInput(evidence),4000).facts.map(row=>row.source))
+ for(const id of ['complete','decision','ordinary'])assert.ok(chosen.has(id),id)
+})
 
 test('semantic input uses a serialized byte budget and preserves category opportunities',()=>{
  const evidence={...empty(),messages:Array.from({length:30},(_,i)=>({id:'m'+i,text:'繁忙日[密集]'.repeat(200)})),plans:[{id:'p',text:'明天复查'}],blockers:[{id:'b',text:'等待确认'}]}
@@ -300,46 +321,64 @@ test('a failed or still-running curation never blocks later diaries',async t=>{
  assert.deepEqual(reviewed,['2026-11-10','2026-11-10'])
 })
 
+test('slow task review does not block two dates of maintenance or lose newly queued completions',async t=>{
+ const f=await fixture(t,{collect:async()=>empty()}),entered=Promise.withResolvers(),release=Promise.withResolvers()
+ const maintained=[],attempted=[],file=join(f.paths.state,'work-log','curation.json')
+ const state=async()=>JSON.parse(await readFile(file,'utf8'))
+ f.runner.listCompletions=async({day,timezone,cutoff})=>Array.from({length:day.endsWith('10')?239:1},(_,i)=>({taskId:'task-'+i,commandId:`${day}-${i}`,day,timezone,cutoff}))
+ f.runner.curate=async({day})=>{maintained.push(day)}
+ f.runner.reviewTasks=async batch=>{
+  if(!attempted.length){entered.resolve();await release.promise}
+  attempted.push(...batch)
+  return batch.filter(item=>item.commandId==='2026-11-10-0')
+ }
+ try{
+  await f.runner.tickCuration();await entered.promise
+  assert.equal((await state()).pendingTasks.length,239)
+  f.setTime('2026-11-12T00:00Z');await f.runner.tickCuration()
+  assert.deepEqual(maintained,['2026-11-10','2026-11-11'])
+  const saved=await state();assert.equal(saved.nextDay,'2026-11-12');assert.equal(saved.pendingTasks.length,240)
+ }finally{release.resolve()}
+ await f.runner.reviewing
+ const remaining=(await state()).pendingTasks
+ assert.ok(remaining.some(item=>item.commandId==='2026-11-10-0'),'undrained entry survives several committed batches')
+ await f.runner.tickTaskReviews()
+ assert.equal(new Set(attempted.map(item=>item.commandId)).size,240)
+ assert.deepEqual((await state()).pendingTasks.map(item=>item.commandId),['2026-11-10-0'])
+})
+
 test('pending completion identities survive restart and retry outside the original window',async t=>{
  const f=await fixture(t,{collect:async()=>empty()})
- const pending=[{taskId:'task',commandId:'completed-1'}]
- f.runner.curate=async()=>pending
- await f.runner.tickCuration()
- await f.runner.close()
- const windows=[]
+ const file=join(f.paths.state,'work-log','curation.json'),cutoff=Date.parse('2026-11-10T23:59:59.999Z')
+ const legacy={taskId:'task',commandId:'completed-1'}
+ await writeFile(file,JSON.stringify({version:1,nextDay:'2026-11-11',firstReviewDay:'2026-11-10',lastDay:'2026-11-10',cutoff,pendingTasks:[legacy]}))
+ const reviews=[]
  const next=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
-  clock:()=>Date.parse('2026-11-11T00:01Z'),curate:async o=>{windows.push(o);return []}})
+  clock:()=>Date.parse('2026-11-11T00:01Z'),curate:async()=>assert.fail('no due window'),reviewTasks:async batch=>{reviews.push(...batch);return []}})
  t.after(()=>next.close())
- await next.tickCuration();await next.tickCuration()
- assert.equal(windows.length,1)
- assert.deepEqual(windows[0].pendingTasks,pending)
- assert.equal(windows[0].cutoff,windows[0].after)
- assert.equal(windows[0].maintain,false)
+ await next.tickCuration();await next.reviewing;await next.tickCuration();await next.reviewing
+ assert.deepEqual(reviews,[{...legacy,day:'2026-11-10',timezone:'UTC',cutoff}])
+ assert.deepEqual(JSON.parse(await readFile(file,'utf8')).pendingTasks,[])
 })
 
 test('pausing daily work keeps a pending completion without backfilling paused dates',async t=>{
- const f=await fixture(t,{collect:async()=>empty()})
- const pending=[{taskId:'task',commandId:'completed-1'}],calls=[]
- f.runner.curate=async()=>pending
+ const f=await fixture(t,{collect:async()=>empty()}),calls=[],reviews=[]
+ const pending={taskId:'task',commandId:'completed-1',day:'2026-11-10',timezone:'UTC',cutoff:Date.parse('2026-11-10T23:59:59.999Z')}
+ f.runner.curate=async()=>{};f.runner.listCompletions=async()=>[pending]
  await f.runner.tickCuration();await f.runner.close()
- const saved=JSON.parse(await readFile(join(f.paths.state,'work-log','curation.json'),'utf8'))
  const disabled=new DailyWorkLog({paths:f.paths,config:{...f.runner.config,enabled:false},
   collect:async()=>empty(),curate:async()=>assert.fail('disabled runs no curation'),clock:()=>Date.parse('2026-11-11T12:00Z')})
  await disabled.start();await disabled.close()
  let now=Date.parse('2026-11-13T12:00Z')
  const resumed=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
-  curate:async options=>{calls.push(options);return []},clock:()=>now})
+  curate:async options=>{calls.push(options)},reviewTasks:async batch=>{reviews.push(...batch);return []},clock:()=>now})
  t.after(()=>resumed.close())
- await resumed.tickCuration()
- assert.deepEqual(calls[0].pendingTasks,pending)
- assert.equal(calls[0].after,saved.cutoff)
- assert.equal(calls[0].maintain,false)
- assert.equal(calls[0].firstReviewDay,'2026-11-13')
+ await resumed.tickCuration();await resumed.tickTaskReviews()
+ assert.deepEqual(reviews,[pending]);assert.deepEqual(calls,[])
  now=Date.parse('2026-11-14T00:00Z')
  await resumed.tickCuration()
- assert.deepEqual(calls.map(x=>[x.day,x.maintain]),[['2026-11-10',false],['2026-11-13',true]])
- assert.deepEqual(calls[1].pendingTasks,[])
- assert.equal(calls[1].after,Date.parse('2026-11-13T12:00Z'),'earlier completions on the resume day are not backfilled')
+ assert.deepEqual(calls.map(x=>x.day),['2026-11-13'])
+ assert.equal(calls[0].after,Date.parse('2026-11-13T12:00Z'),'earlier completions on the resume day are not backfilled')
 })
 
 test('pausing and resuming preserves the original floor of an in-progress window',async t=>{
