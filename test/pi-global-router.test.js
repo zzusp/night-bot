@@ -618,13 +618,14 @@ test('a standalone task completes without requiring or inventing a reply channel
  assert.deepEqual(h.sent,[])
 })
 
-test('hourly self-check persists cadence and delegates an asynchronous read-only audit',{timeout:nativeTestTimeout(45000)},async t=>{
+for(const interrupted of [false,true])test(interrupted?'an interrupted five-task receipt retries its remaining tasks without repeating accepted work':'hourly self-check persists cadence and delegates an asynchronous read-only audit',{timeout:nativeTestTimeout(45000)},async t=>{
  let planned=false,review=false,unrelated=false,oversized,split=false,largeEvidence=false
  const targets=['audit-task','audit-task-2','audit-task-3','audit-task-4','audit-task-5','audit-task-6']
  const originalGroup=targets.slice(0,5),replacementGroups=[targets.slice(0,2),targets.slice(2,4),targets.slice(4,5)],initialSmall=targets.slice(5)
  const expected=[...replacementGroups,initialSmall].sort((a,b)=>a[0].localeCompare(b[0]))
- const seen=[],reported=[],release=Promise.withResolvers()
- t.after(()=>release.resolve())
+ const seen=[],reported=[],release=Promise.withResolvers(),paused=Promise.withResolvers(),releasePaused=Promise.withResolvers()
+ const resumed=Promise.withResolvers(),releaseResumed=Promise.withResolvers()
+ t.after(()=>{release.resolve();releasePaused.resolve();releaseResumed.resolve()})
  const h=await residentRouterHost(t,async body=>{
    const text=requestText(body).join('\n')
    if(text.includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){
@@ -637,12 +638,21 @@ test('hourly self-check persists cadence and delegates an asynchronous read-only
      const event=input.events[0]
      if(event.source&&!planned){planned=true;return call('resident_task_plan',{operationId:'audit-plan',sourceId:event.sourceId,messageVersion:1,dependencies:[],tasks:targets.map(taskId=>({taskId,title:'Fixture '+taskId,objective:'test',requirements:[],handoff:'Read the fixture and record the result.'}))})}
      if(!last&&event.source?.messageId==='audit-unrelated')unrelated=true
+     if(interrupted&&event.id===oversized?.id&&!unrelated&&last==='resident_self_check_review'){
+      paused.resolve();await releasePaused.promise;return settle(input)
+     }
+     if(interrupted&&event.id===oversized?.id&&unrelated&&!last){
+      resumed.resolve();await releaseResumed.promise
+      assert.ok(text.includes('已接纳的深查任务'))
+      assert.ok(text.includes(JSON.stringify({eventId:event.id,acceptedTaskIds:replacementGroups[0]})))
+      return {toolBatch:replacementGroups.slice(1).map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
+     }
      if(event.kind==='router.self-check.completed'&&event.lookupResult.state==='failed'&&!split){
       oversized=event
       assert.equal(event.lookupResult.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
       assert.match(text,/eventId 用当前失败回报的 ID/)
       split=true
-      return {toolBatch:replacementGroups.map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
+      return interrupted?call('resident_self_check_review',{eventId:event.id,taskIds:replacementGroups[0]}):{toolBatch:replacementGroups.map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
      }
      if(!last&&event.kind==='router.self-check.completed'&&event.lookupResult.state==='completed'){
       assert.deepEqual(Object.keys(event.lookupResult.selfCheckDiagnostics.timings).sort(),['collect','queue','summary'])
@@ -680,10 +690,21 @@ test('hourly self-check persists cadence and delegates an asynchronous read-only
  assert.equal(seen.length,0)
  largeEvidence=true
  await h.service.routerSelfCheck(before.nextAt)
- await eventually(()=>seen.length===4,'the original small group and three retries start before any finishes')
- assert.deepEqual(seen.toSorted((a,b)=>a[0].localeCompare(b[0])),expected)
+ if(interrupted)await paused.promise
+ else await eventually(()=>seen.length===4,'the original small group and three retries start before any finishes')
  await h.receive(channelMessage('audit-unrelated',{conversationId:'unrelated-room'}))
- await eventually(()=>unrelated,'Router handles a new message while both self-check models wait')
+ await eventually(()=>unrelated,'Router handles a new message while self-check models wait')
+ if(interrupted){
+   releasePaused.resolve()
+   await resumed.promise
+   try{
+     const scope=h.host.ctx.channels.identity(channelMessage('audit-source')).sessionId
+     const [receipt]=await h.query('router.batch-events',{conversationId:scope,eventIds:[oversized.id]})
+     assert.equal(receipt.state,'pending','one accepted retry must not settle the five-task receipt')
+   }finally{releaseResumed.resolve()}
+ }
+ await eventually(()=>seen.length===4,'all three retry groups start exactly once')
+ assert.deepEqual(seen.toSorted((a,b)=>a[0].localeCompare(b[0])),expected)
  release.resolve()
  await eventually(()=>reported.length===4,'all independent results return to Router')
  await h.service.whenIdle()

@@ -115,6 +115,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if (a.generation !== undefined && row.generation !== a.generation || business && row.phase !== 'active') fail('ROUTER_GENERATION_STALE')
     return row
   }
+  function selfCheckAcceptedTasks(eventId,taskIds){
+    return db.prepare(`SELECT DISTINCT task.value AS taskId FROM dynamic_router_actions action
+        JOIN json_each(action.body,'$.result.lookup.taskIds') task
+        WHERE json_extract(action.body,'$.result.lookup.selfCheckEventId')=? AND task.value IN (SELECT value FROM json_each(?))
+        ORDER BY taskId`).all(eventId,JSON.stringify(taskIds)).map(row=>row.taskId)
+  }
   function selfCheckDeliveryWindow(lookup,now,windowMs){
     const parent=read('router_inbox',lookup.selfCheckEventId,true)
     const round=parent?.selfCheck?.round??parent?.id??lookup.selfCheckEventId
@@ -1570,6 +1576,17 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         WHERE ${deliverableQueueRow} AND ${selfCheckQueueRow} AND json_extract(body,'$.selfCheck.readyAt')>?
         GROUP BY 1,2 ORDER BY readyAt`).all(q.after??0)
     }
+    if(q.kind==='router.self-check.accepted'){
+      if(!Array.isArray(q.eventIds)||q.eventIds.length>30)fail('ROUTER_SELF_CHECK_SCOPE')
+      const result=[]
+      for(const id of new Set(q.eventIds)){
+        const check=read('router_inbox',required(id),true)
+        if(check?.kind!=='router.self-check.completed'||check.conversationId!==q.conversationId||check.state!=='pending'||check.sharedHold||check.deliveryHold)fail('ROUTER_SELF_CHECK_SCOPE')
+        const acceptedTaskIds=selfCheckAcceptedTasks(id,check.selfCheck.taskIds)
+        if(acceptedTaskIds.length)result.push({eventId:id,acceptedTaskIds})
+      }
+      return result
+    }
     if(q.kind==='router.self-check.tasks'){
       const check=read('router_inbox',required(q.eventId),true),offset=q.offset??check?.selfCheckScanOffset??0
       if(check?.kind!=='router.self-check'||check.conversationId!==q.conversationId||check.state!=='pending'||!Number.isSafeInteger(offset)||offset<0)fail('ROUTER_SELF_CHECK_SCOPE')
@@ -1584,10 +1601,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           milestoneDeliveryPending:task.milestoneDeliveryPending===true,nextCheckAt:task.inspection?.nextCheckAt??task.lastDecision?.decision?.until??null,
           inspectionPending:task.inspection?.pending===true,lastAction:task.completion?.result?.action??task.lastDecision?.action??null}]
       })
-      const acceptedTaskIds=db.prepare(`SELECT DISTINCT task.value AS taskId FROM dynamic_router_actions action
-        JOIN json_each(action.body,'$.result.lookup.taskIds') task
-        WHERE json_extract(action.body,'$.result.lookup.selfCheckEventId')=? AND task.value IN (SELECT value FROM json_each(?))
-        ORDER BY taskId`).all(check.id,JSON.stringify(ids.slice(offset,nextOffset))).map(row=>row.taskId)
+      const acceptedTaskIds=selfCheckAcceptedTasks(check.id,ids.slice(offset,nextOffset))
       return {tasks,offset,acceptedTaskIds,nextOffset:nextOffset<ids.length?nextOffset:null,total:ids.length}
     }
     if(q.kind==='router.self-check.activity'){

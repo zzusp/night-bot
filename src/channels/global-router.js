@@ -209,22 +209,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id}
     const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
     const proofScope={...scope,eventId:pending[0].id}
-    let affected
-    if(native&&noEffectRouterPacket(native,proofScope)===packet.id)affected=new Set()
-    else if(native){
+    let verified=native&&noEffectRouterPacket(native,proofScope)===packet.id
+    if(!verified&&native){
       const proof=settledSelfCheckActions(native,proofScope)
-      if(proof){
-        affected=await resolveSettledSelfCheckEvents(proof.effects,admittedEvents,operationId=>
-          query('router.action',{conversationId:row.id,operationId:'router-operation:'+hash([row.id,operationId])}))
-        // An action on this page is not proof that the hourly scan is finished.
-        if(affected)for(const event of admittedEvents)if(event.kind==='router.self-check')affected.delete(event.id)
-      }
+      if(proof)verified=!!await resolveSettledSelfCheckEvents(proof.effects,admittedEvents,operationId=>
+        query('router.action',{conversationId:row.id,operationId:'router-operation:'+hash([row.id,operationId])}))
     }
-    if(affected){
-      const completed=pending.filter(event=>affected.has(event.id)).map(event=>event.id)
-      if(completed.length)await command('router.settle',{conversationId:row.id,generation:row.generation,eventIds:completed,
-        operationId:'self-check-yield:'+hash([completed,packet.id])})
-      for(const event of pending)if(!affected.has(event.id))await command('router.self-check.defer',{...scope,eventId:event.id})
+    if(verified){
+      // A committed action makes yielding safe, not the receipt complete.
+      // Only the Router's explicit settlement can acknowledge the whole event.
+      for(const event of pending)await command('router.self-check.defer',{...scope,eventId:event.id})
     }else{
       await command('router.shared.hold',{...scope,eventIds:pending.map(event=>event.id)})
       errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
