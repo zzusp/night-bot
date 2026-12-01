@@ -666,7 +666,8 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
       assert.match(text,/你是任务负责人，负责推进任务直到交付.*该开发的派开发，该测试的派测试，该验收的按标准验收/)
       assert.match(text,/能自己验证就验证，缺证据就自己补/)
       assert.match(text,/直接通知对应人员.*使用已配置且适用的通知 Skill.*不把自检回执当成内置跨会话发送工具的来源/)
-      assert.match(text,/没有适用 Skill 或发送失败.*确认已发出的回执才记为已通知.*何时跟进/)
+      assert.match(text,/确实联系不到对应人员.*才在任务原渠道.*作为兜底.*不把原渠道回复当成已通知到人/)
+      assert.match(text,/没有原渠道时记录具体卡点.*确认已发出的回执才记为已通知.*何时跟进/)
       assert.match(text,/按用户自定义提示词和适用的 Skill 选择通知方式/)
       assert.doesNotMatch(text.match(/你是任务负责人[^\n]*/)?.[0]??'',/钉钉|DingTalk/i)
       review=true
