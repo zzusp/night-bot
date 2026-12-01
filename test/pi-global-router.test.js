@@ -1021,7 +1021,7 @@ test('the hourly background clock wakes Router even when there are no tasks',{ti
  assert.deepEqual(h.sent,[])
 })
 
-test('new channel traffic and delivery preempt a self-check before any tool starts and the check resumes afterward',{timeout:nativeTestTimeout(40000)},async t=>{
+for(const queryFirst of [false,true])test('new channel traffic preempts self-check inference '+(queryFirst?'after a read-only tool':'before tools')+' and the check resumes',{timeout:nativeTestTimeout(40000)},async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  let checks=0,originalCheck,notified=false
@@ -1030,6 +1030,7 @@ test('new channel traffic and delivery preempt a self-check before any tool star
    if(!input||last==='resident_router_settle')return {text:'Done'}
    const check=input.events.find(event=>event.kind==='router.self-check')
    if(check){
+     if(queryFirst&&last!=='communication_guidance_read')return call('communication_guidance_read',{})
      if(++checks===1){originalCheck=check.id;entered.resolve();await release.promise}
      return settle(input)
    }
@@ -1041,6 +1042,7 @@ test('new channel traffic and delivery preempt a self-check before any tool star
  await h.service.routerSelfCheck(Date.now())
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
  await entered.promise
+ if(queryFirst)assert.ok(h.results.some(row=>row.name==='communication_guidance_read'&&!row.result.isError))
  await h.receive(channelMessage('foreground-preempts',{text:'Reply immediately'}))
  await eventually(()=>h.sent.some(row=>row.text==='Foreground reply.'),'foreground reply while the original check is still stalled')
  release.resolve()

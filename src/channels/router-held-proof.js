@@ -1,4 +1,4 @@
-const readOnly=new Set(['resident_task_query','resident_source_query','resident_source_get','resident_reply_query','platform_task_query','platform_config_query','platform_schedule_list'])
+const readOnly=new Set(['resident_task_query','resident_source_query','resident_source_get','resident_reply_query','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read'])
 export function noEffectRouterPacket(native,{conversationId,generation,eventId,packetId}){
   const entries=native.entries
   const inputs=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'

@@ -137,7 +137,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           const value=await assertCurrent(actor)
           return isDeepStrictEqual(value.packet,packet)
         },
-        beforeRequest:assertCurrent,
+        beforeRequest:async actor=>{
+          const turn=await assertCurrent(actor)
+          if(turn.selfCheck){
+            // Pi only prepares a fresh inference after the whole tool batch
+            // and its result messages have drained.
+            turn.inference=true
+            if(turn.foregroundEpoch!==foregroundEpoch)yieldSelfCheck()
+          }
+        },
         setup:async agentCtx=>{
           await agentCtx.get('agentPresets').mount(agentCtx,agentPreset)
           mountScopedRouterTools(agentCtx,setupBusiness,()=>current)
@@ -389,10 +397,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }
     check()
     const binding={conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,global:true}
-    const own={row,packet,binding,selfCheck:!pending&&batch.length===1&&isSelfCheck(batch[0]),toolStarted:false}
+    const own={row,packet,binding,selfCheck:batch.length===1&&isSelfCheck(batch[0]),foregroundEpoch:startingForeground,inference:true}
     current=own
     const stopToolWatch=own.selfCheck?owner.session.subscribe(event=>{
-      if(event.type==='tool_execution_start')own.toolStarted=true
+      if(event.type==='tool_execution_start')own.inference=false
       if(event.type==='agent_start'&&startingForeground!==foregroundEpoch)queueMicrotask(yieldSelfCheck)
     }):undefined
     const observed=sourceStageTiming({recordStage,stage:'router',sessionId:GLOBAL_ROUTER_SESSION,requestId:packet.id,groupId:conversationId,attempt:0,onError:error=>ctx.logger?.warn?.(error.code??error.message)})
@@ -479,9 +487,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     void runner.catch(error=>ctx.logger?.warn?.(error.code??'GLOBAL_ROUTER_FAILED'))
   }
   function yieldSelfCheck(){
-    // Yield inference only: once a tool starts, keep the action/receipt
-    // paired and let this turn drain before changing channels.
-    if(closed||!current?.selfCheck||current.toolStarted||current.preempted||handle?.session.isIdle!==false)return
+    // Yield only inference, including between tool batches. Active tools
+    // and their receipts drain before the next request may be interrupted.
+    if(closed||!current?.selfCheck||!current.inference||current.preempted||handle?.session.isIdle!==false)return
     current.preempted=true
     void Promise.resolve(handle.session.abort()).catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_SELF_CHECK_PREEMPT_FAILED'))
   }
