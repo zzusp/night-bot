@@ -197,7 +197,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     return (failures.get(id)?.retryAfter ?? 0) <= Date.now()
   }
   let closed = false, closingService, recovering, scheduling, scheduleRequested = false, timingBackfilled = false
-  let notificationScan, notificationScanRequested = false, notificationTransportRetryAt = 0
+  let notificationScan, notificationScanRequested = false
+  const notificationTransportRetryAt = new Map()
   let sourceProcessingRevision = 0
   let observerGroupPage
   const sourceHeldNotifications = new Map()
@@ -1989,7 +1990,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if (notification.state === 'delivered' || notification.state === 'failed' && !(notification.deliveryError?.knownNotSent && notification.deliveryError?.retryable)) continue
       const readbackOnly = ['unknown', 'starting'].includes(notification.state)
       if(!ctx.get('channels').canDeliver(notification)){failures.set(notification.id,{id:notification.id,code:'CHANNEL_TRANSPORT_UNAVAILABLE'});continue}
-      if ((readbackOnly ? notificationReadbacks.size > 0 : notificationSends.size > 0 || Date.now() < notificationTransportRetryAt) || !retryReady(notification.id) || Date.parse(notification.nextAttemptAt ?? '') > Date.now() || inflightNotifications.has(notification.id) || attempted?.has(notification.id)) continue
+      const transport=ctx.get('channels').groupContext(notification.payload?.conversationId)?.channelId??null
+      if ((readbackOnly ? notificationReadbacks.size > 0 : notificationSends.size > 0 || Date.now() < (notificationTransportRetryAt.get(transport)??0)) || !retryReady(notification.id) || Date.parse(notification.nextAttemptAt ?? '') > Date.now() || inflightNotifications.has(notification.id) || attempted?.has(notification.id)) continue
       attempted?.add(notification.id)
       if (readbackOnly) notificationReadbacks.add(notification.id)
       else notificationSends.add(notification.id)
@@ -2003,7 +2005,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           else sourceHeldNotifications.delete(notification.id)
         }
         catch (error) {
-          if (error.notificationPhase === 'send' && (error.serverErrorCode === 'RATE_LIMIT_ERROR' || error.code === 'RATE_LIMIT_ERROR' || error.knownNotSent === true && error.retryable !== false)) notificationTransportRetryAt = Math.max(notificationTransportRetryAt, Date.parse(error.notificationRetryAt) || Date.now() + 60000)
+          if (error.notificationPhase === 'send' && (error.serverErrorCode === 'RATE_LIMIT_ERROR' || error.code === 'RATE_LIMIT_ERROR')) {
+            const retryAt=Date.parse(error.notificationRetryAt)||Date.now()+60000
+            notificationTransportRetryAt.set(transport,Math.max(notificationTransportRetryAt.get(transport)??0,retryAt))
+          }
           throw error
         } finally { notificationSends.delete(notification.id); notificationReadbacks.delete(notification.id) }
       }), attempted)

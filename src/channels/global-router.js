@@ -180,7 +180,37 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       expectedGeneration:row?.generation??null,eventIds:[...new Set(handled)]})).result.conversation
   }
 
-  async function resumeInterrupted(owner){
+  function bindTurn(owner,row,packet,batch,epoch){
+    const binding={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,global:true}
+    const turn={row,packet,binding,selfCheck:batch.length===1&&isSelfCheck(batch[0]),foregroundEpoch:epoch,inference:true}
+    current=turn
+    const stop=turn.selfCheck?owner.session.subscribe(event=>{
+      if(event.type==='tool_execution_start')turn.inference=false
+      if(event.type==='agent_start'&&epoch!==foregroundEpoch)queueMicrotask(yieldSelfCheck)
+    }):undefined
+    return {turn,unbind(){stop?.();current=undefined}}
+  }
+
+  async function foregroundQueued(epoch){
+    if(epoch!==foregroundEpoch)return true
+    const heads=await query('router.queue-heads',{conversationIds:[...requests.keys()]})
+    return epoch!==foregroundEpoch||heads.some(row=>row.userAt||row.internalAt)
+  }
+
+  async function parkSelfCheck(row,event,packet){
+    if(event.state!=='pending')return
+    const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id}
+    const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
+    if(native&&noEffectRouterPacket(native,{...scope,eventId:event.id})===packet.id){
+      await command('router.self-check.defer',{...scope,eventId:event.id})
+    }else{
+      await command('router.shared.hold',{...scope,eventIds:[event.id]})
+      errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
+    }
+    void schedule(row.id).catch(cause=>errors.set(row.id,cause))
+  }
+
+  async function resumeInterrupted(owner,epoch){
     const branch=owner.session.sessionManager.getBranch()
     const input=branch.findLast(entry=>entry.customType==='night.business-input')
     const packet=owner.agent.admission.lookupPacket(input?.details?.packetId)
@@ -198,11 +228,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(!batch.length||batch.some(event=>!event||event.reviewedPacketIds?.includes(packet.id)))return false
     if(batch.length===1&&await reconcileAssessedOutcome(row,batch[0]))return true
     if(!matchesRouterPacket(owner,routerPacketViews(row,batch),packet))return false
+    const background=batch.length===1&&isSelfCheck(batch[0])
+    if(background&&await foregroundQueued(epoch)){
+      await parkSelfCheck(row,batch[0],packet)
+      return true
+    }
     // Resume Pi's exact committed checkpoint. Never replay uncertain tools or
     // reuse a checkpoint after another channel has advanced the shared leaf.
     try{await owner.checkRouterBatch({packet,failedEntryId:tail.id})}
     catch(error){if(/^PI_ROUTER_RESUME_/.test(error.code??''))return false;throw error}
-    current={row,packet,binding:{conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,global:true}}
+    const {turn,unbind}=bindTurn(owner,row,packet,batch,epoch)
     try{
       await owner.resumeRouterBatch({packet,failedEntryId:tail.id},async()=>{
         check();ctx.get('channels').assertGroupTarget(row.id)
@@ -210,11 +245,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         const events=await query('router.batch-events',{conversationId:row.id,eventIds:packet.source.eventIds})
         if(latest?.generation!==row.generation||latest.sharedSessionId!==GLOBAL_ROUTER_SESSION||!isDeepStrictEqual(events,batch))throw fail('ROUTER_RESUME_STALE')
       })
-      await owner.whenIdle();return true
+      await owner.whenIdle()
+      if(!turn.preempted)return true
     }catch(error){
       if(!/^PI_ROUTER_RESUME_|^ROUTER_RESUME_/.test(error.code??''))ctx.logger?.warn?.(error.code??'GLOBAL_ROUTER_RESUME_FAILED')
-      return false
-    }finally{current=undefined}
+      if(!turn.preempted)return false
+    }finally{unbind()}
+    check()
+    const [event]=await query('router.batch-events',{conversationId,eventIds:[batch[0].id]})
+    if(event)await parkSelfCheck(row,event,packet)
+    return true
   }
 
   async function reviewHeld(row,owner,candidate,pending){
@@ -292,6 +332,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const startingForeground=foregroundEpoch
     const owner=await open()
     const pending=pendingBusinessInputs(owner.agent)[0]
+    if(pending?.source.kind==='conversation-router'&&pending.source.eventIds.length===1){
+      const [event]=await query('router.batch-events',{conversationId:pending.source.conversationId,eventIds:pending.source.eventIds})
+      if(event&&isSelfCheck(event)&&await foregroundQueued(startingForeground)){
+        await owner.retireGlobalRouterPending(pending.id)
+        const scope=pending.source.conversationId
+        if(!requests.has(scope))void schedule(scope).catch(cause=>errors.set(scope,cause))
+        return true
+      }
+    }
     if(pending&&pending.source.conversationId!==conversationId){
       // A crash may leave just the durable enqueue. It has not entered Pi.
       // Recover the exact original channel before admitting a different one.
@@ -304,9 +353,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       }
       return true
     }
-    // Process the latest safe checkpoint before admitting any channel's next
-    // input. Startup work (including self-check) can arrive in any order.
-    if(!pending&&await resumeInterrupted(owner))return true
+    // Reconcile the exact checkpoint, but keep startup self-checks behind
+    // already queued foreground events.
+    if(!pending&&await resumeInterrupted(owner,startingForeground))return true
     const row=await adopt(conversationId)
     const now=Date.now(),priorityBefore=prioritizeUsers?null:new Date(now-ROUTER_INTERNAL_AGE_MS).toISOString()
     let page,inbox,background
@@ -396,13 +445,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       else if(batch.some(event=>!isSelfCheck(event)&&aged(event.createdAt,now)))prioritizeUsers=true
     }
     check()
-    const binding={conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,global:true}
-    const own={row,packet,binding,selfCheck:batch.length===1&&isSelfCheck(batch[0]),foregroundEpoch:startingForeground,inference:true}
-    current=own
-    const stopToolWatch=own.selfCheck?owner.session.subscribe(event=>{
-      if(event.type==='tool_execution_start')own.inference=false
-      if(event.type==='agent_start'&&startingForeground!==foregroundEpoch)queueMicrotask(yieldSelfCheck)
-    }):undefined
+    const {turn,unbind}=bindTurn(owner,row,packet,batch,startingForeground)
     const observed=sourceStageTiming({recordStage,stage:'router',sessionId:GLOBAL_ROUTER_SESSION,requestId:packet.id,groupId:conversationId,attempt:0,onError:error=>ctx.logger?.warn?.(error.code??error.message)})
     const stop=observed.observe(owner.session)
     observed.start(batch.filter(event=>event.sourceId).map(event=>({sourceId:event.sourceId,messageId:event.source?.messageId,version:event.messageVersion})),new Date().toISOString())
@@ -410,18 +453,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     try{await owner.enqueue(packet);check();await owner.deliver(packet.id);await owner.whenIdle()}catch(cause){error=cause}
     finally{
       try{await owner.whenIdle();await observed.finish()}catch{await observed.finishIfSettled()}
-      finally{stopToolWatch?.();stop();current=undefined}
+      finally{stop();unbind()}
     }
     check()
     const unreconciled=(await query('router.batch-events',{conversationId,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending')
     if(unreconciled.length){
-      if(own.preempted&&unreconciled.length===1){
-        const event=unreconciled[0]
-        const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
-        if(native&&noEffectRouterPacket(native,{conversationId,generation:row.generation,eventId:event.id,packetId:packet.id})===packet.id){
-          await command('router.self-check.defer',{conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId:packet.id})
-          return true
-        }
+      if(turn.preempted&&unreconciled.length===1&&owner.agent.admission.status(packet.id)==='admitted'){
+        await parkSelfCheck(row,unreconciled[0],packet)
+        return true
       }
       const ids=[]
       for(const event of unreconciled){

@@ -1056,6 +1056,70 @@ for(const queryFirst of [false,true])test('new channel traffic preempts self-che
  assert.equal(h.sent.length,1)
 })
 
+test('foreground replies preempt self-check inference resumed after a restart',{timeout:nativeTestTimeout(40000)},async t=>{
+ const started=Promise.withResolvers(),ended=Promise.withResolvers(),resumed=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>{ended.resolve();release.resolve()})
+ let restarting=false,seenFirstResume=false
+ const h=await residentRouterHost(t,async body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input||last==='resident_router_settle')return {text:'Done'}
+   if(input.events.some(row=>row.kind==='router.self-check')){
+     if(!restarting){started.resolve();await ended.promise;return {text:'closed'}}
+     if(!seenFirstResume&&requestText(body).join(' ').includes('继续处理未完成的事项')){
+       seenFirstResume=true;resumed.resolve();await release.promise
+     }
+     return settle(input)
+   }
+   const event=input.events.find(row=>row.source?.text==='Cold foreground')
+   if(event&&last!=='resident_router_reply')return call('resident_router_reply',{operationId:'cold-foreground-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,text:'Cold foreground replied.'})
+   return settle(input)
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true}})
+ await h.service.routerSelfCheck(Date.now())
+ await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ await started.promise
+ const agent=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION),down=h.close()
+ try{await eventually(()=>agent.lifecycle.signal.aborted,'shutdown interrupts the admitted self-check')}
+ finally{restarting=true;ended.resolve();await down}
+ const boot=h.restart()
+ try{
+   await resumed.promise
+   await h.receive(channelMessage('cold-front',{text:'Cold foreground'}))
+   await eventually(()=>h.sent.some(row=>row.text==='Cold foreground replied.'),'foreground replies before resumed inference returns')
+ }finally{release.resolve();await boot}
+ await h.service.whenIdle()
+ assert.deepEqual(h.sent.map(row=>row.text),['Cold foreground replied.'])
+})
+
+for(const rateLimited of [false,true])test(rateLimited?'a self-check transport rate limit does not pause another channel':'one retryable self-check reply does not pause normal replies on the same channel',{timeout:nativeTestTimeout(30000)},async t=>{
+ const background='Fixture self-check reply.', foreground='Foreground reply.'
+ const h=await residentRouterHost(t,body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input||last==='resident_router_settle')return {text:'Done'}
+   if(last==='resident_router_reply')return settle(input)
+   const event=input.events.find(row=>row.source)
+   if(!event)return settle(input)
+   return call('resident_router_reply',{operationId:event.id,sourceId:event.sourceId,messageVersion:event.messageVersion,
+     text:event.source.text==='Seed background notification'?background:foreground})
+ },{config:{globalRouter:true},channelIds:['resident-fixture','other-fixture'],wrapStore:store=>({...store,command(request){
+   // Seed just the Host priority bit on an otherwise authentic frozen reply.
+   if(request.kind==='notification.prepare'&&request.args.payload?.text===background)request.args.payload.backgroundSelfCheck=true
+   return store.command(request)
+ }}),send(envelope){
+   if(envelope.text!==background)return {messageId:'foreground-receipt'}
+   if(rateLimited)throw Object.assign(new Error('Channel is rate limited'),{code:'RATE_LIMIT_ERROR'})
+   throw Object.assign(new Error('Quote check blocked before send'),{knownNotSent:true,retryable:true,exitCode:1,stderr:JSON.stringify({error:{
+     category:'api',code:1,origin:'mcp_gateway',operation:'chat/get_conversation_info',reason:'topic_quote_guard_unavailable',
+     retryable:true,message:'无法确认引用回复目标是否属于话题圈，已阻止发送'}})})
+ },readback(envelope){return envelope.text===foreground?{messageId:'foreground-receipt',visible:true}:undefined}})
+ await h.receive(channelMessage('background-retry',{text:'Seed background notification'}))
+ const notice=await eventually(async()=> (await h.query('notification.list')).find(row=>row.payload.text===background&&row.state===(rateLimited?'unknown':'failed')),'self-check failure with durable retry time')
+ assert.ok(Date.parse(notice.nextAttemptAt)>Date.now())
+ await h.receive(channelMessage('foreground-after-background-error',{conversationId:'other-room',channelId:rateLimited?'other-fixture':'resident-fixture',text:'Reply normally'}))
+ await eventually(()=>h.sent.some(row=>row.text===foreground),'foreground sends despite the other notification backoff')
+ await h.service.whenIdle()
+ assert.equal(h.sent.filter(row=>row.text===background).length,1)
+})
+
 test('slow Work attachment preparation does not keep the shared Router from later input',{timeout:nativeTestTimeout(40000)},async t=>{
  const readEntered=Promise.withResolvers(),releaseRead=Promise.withResolvers()
  let accepted=false,laterHandled=false,ran=false
