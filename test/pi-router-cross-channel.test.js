@@ -532,3 +532,52 @@ for(const [order,targetAccount] of [[false,'platform:org:account'],[true,'platfo
   assert.equal(h.sent.length,sameAccount?1:2)
  })
 }
+
+
+test('a directory text receipt reports that a later explicit attachment was not queued', {timeout:nativeTestTimeout(35000)},async t=>{
+  let h,planned=false,step=0,artifactIds;const receipts=[]
+  const order=[]
+  h=await residentRouterHost(t,async body=>{
+    const last=lastCall(body)
+    if(requestTools(body).includes('task_result')){
+      if(last==='write')return call('task_result',{decision:{action:'complete',summary:'报告已生成。',artifacts:['work/cross.txt'],
+        deliveryFiles:[{path:'work/cross.txt',caption:'报告'}],evidence:[],limitations:[]}})
+      return call('write',{path:'work/cross.txt',content:'exact frozen cross-channel report'})
+    }
+    const event=requestEnvelope(body,'Router 请求：')?.events[0]
+    if(!event||last==='resident_router_settle')return {text:'Done'}
+    if(event.kind==='task.completed'){
+      if(last==='resident_channel_send')receipts.push(lastResult(body))
+      if(step++===0)return call('resident_channel_send',{eventId:event.id,destination:'target-room',destinationType:'chat-room',destinationBy:'id',text:'报告已生成。'})
+      if(step===2||step===4)return send(event,'target-room','报告已生成。')
+      if(step>4)return settle(event)
+      const task=await h.query('task.get',{taskId:'cross-output'})
+      artifactIds=task.completion.result.artifactFiles.map(f=>f.artifact.artifactId)
+      return call('resident_channel_send',{eventId:event.id,destination:'target-room',text:'报告见附件。',taskDelivery:{
+        taskId:task.taskId,requirementRevision:task.requirementRevision,artifactIds}})
+    }
+    if(!planned&&event.source){planned=true;return call('resident_task_plan',{operationId:'cross-file-plan',sourceId:event.sourceId,messageVersion:event.messageVersion,
+      tasks:[{taskId:'cross-output',title:'核查报告',objective:'生成报告',requirements:[],handoff:'生成并冻结工作报告。'}],dependencies:[]})}
+    return settle(event)
+  },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector'],
+    transportCapabilities:{files:['chat-room']},async send(envelope){order.push([envelope.conversationId,'text']);return {messageId:'cross-text'}},
+    async sendFile(envelope,_notification,file){order.push([envelope.conversationId,await readFile(file.path,'utf8')]);return {messageId:'cross-file'}},
+    async readbackFile(envelope,notification){const a=notification.payload.artifact;return {messageId:'cross-file',
+      conversationId:envelope.conversationId,artifactId:a.artifactId,sha256:a.sha256,size:a.size}}})
+  const channels=h.host.ctx.channels
+  Object.assign(channels.transports.get('resident-fixture'),{resolveRecipient:async()=>({accountId:'account',accountKey:'platform:org:account',conversationId:'target-room'}),canSend:()=>true})
+  Object.assign(channels.transports.get('other-connector'),{outboundAccountKey:()=> 'platform:org:account'})
+  await channels.registerConversation(resultMessage())
+  await h.receive(channelMessage('cross-task',{text:'生成报告后把原件和说明发到刚约好的地方。'}))
+  await h.service.whenIdle()
+  assert.equal(receipts.length,4)
+  assert.equal(receipts[1].notification.id,receipts[0].notification.id)
+  assert.equal(receipts[2].status,'delivery-conflict')
+  assert.equal(receipts[2].existingNotificationId,receipts[0].notification.id)
+  assert.deepEqual(receipts[2].differences,['text','attachments'])
+  assert.deepEqual(receipts[2].unqueuedArtifactIds,artifactIds)
+  assert.equal(receipts[2].notification,undefined)
+  assert.equal(receipts[3].notification.id,receipts[0].notification.id)
+  assert.deepEqual(order,[['target-room','text']])
+  assert.equal((await h.query('notification.list')).filter(r=>r.kind==='cross-channel-reply').length,1)
+})

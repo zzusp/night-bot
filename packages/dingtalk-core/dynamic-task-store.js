@@ -1943,7 +1943,22 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
             destination.channelId,destination.type,destination.conversationId,p.actorId??null]
           const [same]=all('dynamic_notifications',where,destinationKey)
           const first=same??all('dynamic_archived_notifications',where,destinationKey)[0]
-          if(first)return changed({notification:first})
+          if(first){
+            const previous=first.payload,differences=[]
+            const sameText=previous.crossChannelTextKey&&p.crossChannelTextKey
+              ?previous.crossChannelTextKey===p.crossChannelTextKey:previous.text===p.text
+            if(!sameText)differences.push('text')
+            if(digest(previous.crossChannelFileSelection??null)!==digest(p.crossChannelFileSelection??null))differences.push('attachments')
+            const audience=value=>[value.recipientActorIds??[],value.atAll===true,value.replyToMessageId??null,
+              value.replyToActorId??null,value.crossChannelQuoteVersion??null]
+            if(digest(audience(previous))!==digest(audience(p)))differences.push('audience')
+            if(!differences.length)return changed({notification:first})
+            const previousFiles=new Set(previous.crossChannelFileSelection?.artifactIds??[])
+            throw Object.assign(new Error('ROUTER_CROSS_CHANNEL_DELIVERY_CONFLICT'),{
+              code:'ROUTER_CROSS_CHANNEL_DELIVERY_CONFLICT',deliveryConflict:{existingNotificationId:first.id,existingState:first.state,differences,
+                unqueuedArtifactIds:(p.crossChannelFileSelection?.artifactIds??[]).filter(id=>!previousFiles.has(id))},
+            })
+          }
         }
       }else if(a.routerGeneration!==undefined){
         const p=record(a.payload)
