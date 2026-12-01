@@ -405,7 +405,7 @@ test('contextual sends keep private identity, group mentions and quotes in the s
   assert.match(JSON.stringify(h.results.at(-2)?.result),/CHANNEL_TARGET_QUOTE_INVALID/)
 })
 
-test('cross-channel file uses the frozen task manifest and is delivered after its text only once',{timeout:nativeTestTimeout(35000)},async t=>{
+for(const oversized of [false,true])test(oversized?'oversized cross-channel file is retained and only its corrected text is sent':'cross-channel file uses the frozen task manifest and is delivered after its text only once',{timeout:nativeTestTimeout(35000)},async t=>{
   let h,planned=false,delivered
   const order=[]
   h=await residentRouterHost(t,async body=>{
@@ -428,14 +428,24 @@ test('cross-channel file uses the frozen task manifest and is delivered after it
       tasks:[{taskId:'cross-output',title:'核查报告',objective:'生成报告',requirements:[],handoff:'生成并冻结工作报告。'}],dependencies:[]})}
     return settle(event)
   },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector'],
-    transportCapabilities:{files:['chat-room']},async send(envelope){order.push([envelope.conversationId,'text']);return {messageId:'cross-text'}},
+    transportCapabilities:{files:['chat-room'],...oversized?{maxAttachmentSendBytes:10}:{}},async send(envelope){order.push([envelope.conversationId,'text']);return {messageId:'cross-text'}},
     async sendFile(envelope,_notification,file){order.push([envelope.conversationId,await readFile(file.path,'utf8')]);return {messageId:'cross-file'}},
     async readbackFile(envelope,notification){const a=notification.payload.artifact;return {messageId:'cross-file',
       conversationId:envelope.conversationId,artifactId:a.artifactId,sha256:a.sha256,size:a.size}}})
   await h.host.ctx.channels.registerConversation(resultMessage())
   await h.receive(channelMessage('cross-task',{text:'生成报告后把原件和说明发到刚约好的地方。'}))
   await h.service.whenIdle()
-  assert.deepEqual(order,[['target-room','text'],['target-room','exact frozen cross-channel report']])
+  assert.deepEqual(order,[['target-room','text'],...oversized?[]:[['target-room','exact frozen cross-channel report']]])
+  if(oversized){
+    const rows=await h.query('notification.list')
+    const [text,file]=[rows.find(row=>row.kind==='cross-channel-reply'&&!row.payload.artifact),rows.find(row=>row.kind==='cross-channel-reply'&&row.payload.artifact)]
+    assert.match(text.payload.text,/已保留，未作为附件发送/)
+    assert.doesNotMatch(text.payload.text,/见附件/)
+    assert.equal(file.deliveryError.code,'CHANNEL_FILE_DELIVERY_TOO_LARGE')
+    assert.equal(file.sendPermit,undefined)
+    const replyTool=h.results.find(row=>row.name==='resident_channel_send')
+    assert.deepEqual(replyTool?.result.value?.notification?.attachments,{status:'oversized-not-sent',maxBytes:10,omittedCount:1})
+  }
   await h.restart();await h.service.whenIdle()
-  assert.equal(order.length,2)
+  assert.equal(order.length,oversized?1:2)
 })

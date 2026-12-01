@@ -292,8 +292,24 @@ export default class Channels extends Service {
   }
 
   fileDeliveryUnsupported(conversationId){const context=this.groupContext(conversationId),transport=context&&this.transports.get(context.channelId);return !!transport&&(typeof transport.sendFile!=='function'||!!transport.capabilities?.files&&!transport.capabilities.files.includes(context.type))}
-  canDeliver(notification){const context=this.groupContext(notification.payload?.conversationId);if(!context)return true;if(this.lifecycleHolds?.has(context.channelId))return false;const transport=this.transports.get(context.channelId),readback=['unknown','starting'].includes(notification.state);return !!transport&&(!transport.capabilities?.conversationTypes||transport.capabilities.conversationTypes.includes(context.type))&&(!notification.payload?.artifact||(readback?typeof transport.readbackFile==='function':!this.fileDeliveryUnsupported(notification.payload.conversationId)))&&(readback||!transport.canSend||transport.canSend(notification))}
-  async transportCall(method,notification,...args){const envelope=this.deliveryEnvelope(notification),transport=envelope&&this.transports.get(envelope.channelId);if(!transport)throw failure('CHANNEL_TRANSPORT_UNAVAILABLE');if(typeof transport[method]!=='function')throw failure('CHANNEL_CAPABILITY_UNAVAILABLE');this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return this.trackChannelCall(envelope.channelId,()=>{this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return transport[method](envelope,notification,...args)})}
+  attachmentSendLimit(conversationId){
+    const channelId=this.groupContext(conversationId)?.channelId
+    const max=this.transports.get(channelId)?.capabilities?.maxAttachmentSendBytes
+    return Number.isSafeInteger(max)&&max>0?max:undefined
+  }
+  canDeliver(notification){
+    const p=notification.payload,context=this.groupContext(p?.conversationId)
+    if(!context)return true
+    if(this.lifecycleHolds?.has(context.channelId))return false
+    const transport=this.transports.get(context.channelId)
+    if(!transport||transport.capabilities?.conversationTypes&&!transport.capabilities.conversationTypes.includes(context.type))return false
+    if(['unknown','starting'].includes(notification.state))return !p?.artifact||typeof transport.readbackFile==='function'
+    const max=this.attachmentSendLimit(p?.conversationId)
+    if(p?.artifact&&(this.fileDeliveryUnsupported(p.conversationId)||p.artifact.size>max))return false
+    if(notification.state==='failed'&&!notification.attachmentSizeNotice&&p?.artifactFiles?.some(file=>file.artifact.size>max))return false
+    return !transport.canSend||transport.canSend(notification)
+  }
+  async transportCall(method,notification,...args){const envelope=this.deliveryEnvelope(notification),transport=envelope&&this.transports.get(envelope.channelId);if(!transport)throw failure('CHANNEL_TRANSPORT_UNAVAILABLE');if(typeof transport[method]!=='function')throw failure('CHANNEL_CAPABILITY_UNAVAILABLE');if(method==='sendFile'&&args[0]?.size>this.attachmentSendLimit(notification.payload.conversationId))throw failure('CHANNEL_FILE_DELIVERY_TOO_LARGE');this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return this.trackChannelCall(envelope.channelId,()=>{this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return transport[method](envelope,notification,...args)})}
   identity(input){
     const e=envelopeSchema.parse(input)
     // A trusted adapter can anchor both authors of a direct chat to the existing peer scope.

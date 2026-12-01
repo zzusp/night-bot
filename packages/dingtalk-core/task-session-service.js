@@ -58,7 +58,7 @@ import { buildReplyReviewCandidates } from './decision.js'
 import { resolveTopicMessages, topicSourceEntries, stableId, fingerprint, replyTopicForMessage, canonicalReplyTopic, topicDecisionCoversEntry } from './topic-model.js'
 import { ingestTaskResidentMessage, projectTaskNotification, stableTaskResourceIdentity, mergeTaskResources, taskBoardState, messageProcessingSources } from './task-message-projections.js'
 import { taskWorkspace, taskDirectories, taskFilePath, checkedTaskDirectory, taskWorkspaceReady, assertTaskWorkspaceReady, initializeTaskDirectories } from './session-workspaces.js'
-import {conversationNotificationRouting,finalConversationNotificationRouting,prepareConversationNotification,notificationAudience,conversationMessageActorId,withoutAttachmentPromise} from './group-notification.js'
+import {conversationNotificationRouting,finalConversationNotificationRouting,prepareConversationNotification,notificationAudience,conversationMessageActorId,withoutAttachmentPromise,skippedOversizedAttachment} from './group-notification.js'
 import {assertConversationReply,assertNoConversationReplySecrets,replyInternalTaskId,conversationQuote} from '../../src/channels/message-safety.js'
 import { taskExecutionContext } from './execution-context.js'
 import { assertTaskContextSemantics } from './task-input-contract.js'
@@ -71,6 +71,11 @@ export { taskExecutionContext } from './execution-context.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest('hex')
 const fail = code => { throw Object.assign(new Error(code), { code }) }
+function channelReplyReceipt(notification){
+  const {id,state,attachmentSizeNotice:max}=notification
+  return {id,state,...max?{attachments:{status:'oversized-not-sent',maxBytes:max,
+    omittedCount:notification.payload.artifactFiles.filter(file=>file.artifact.size>max).length}}:{}}
+}
 const clean = value => JSON.parse(JSON.stringify(value))
 const validMaterialFile = file => file && typeof file.name === 'string' && file.name.length > 0 && file.name.length <= 255
   && !file.name.includes(String.fromCharCode(92)) && !/[/\x00-\x1f\x7f]/u.test(file.name) && file.name !== '.' && file.name !== '..'
@@ -638,7 +643,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     exec.signal.throwIfAborted()
     await shared.verifyForwardReceipt(operation,{conversationId:source.groupId,sourceId:source.sourceId,version:source.version,sha256:artifact.sha256})
     const {notification}=await prepareDirectReply({source,kind:'router-reply',generation:binding.generation,outboundId:operation,text:'共享文件见附件。',recipientActorIds:[source.actorId],artifactFiles:[{artifact,caption:'共享文件'}]},exec)
-    return {...forwarded.result,status:notification.state==='delivered'?'delivered':'queued'}
+    return {...forwarded.result,status:notification.attachmentSizeNotice?'attachment-too-large':notification.state==='delivered'?'delivered':'queued',
+      ...notification.attachmentSizeNotice?{notification:channelReplyReceipt(notification)}:{}}
   }
   const taskSessions = suppliedTaskSessions ?? createSingleTaskSessions({ ctx, isCurrent: currentTask, isOwnerCurrent:binding=>currentTask(binding,{allowLiveSupplements:true}),
     readEffectScope:async(binding,stored)=>readTaskEffectScope(ctx,await query('task.get',{taskId:binding.taskId}),stored),
@@ -1371,6 +1377,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     const internalIds=[source.sourceId,source.groupId,source.messageId,source.actorId,notificationId,replyInternalTaskId(selection?.taskId,source.text)]
     const attachmentDeliveryUnsupported=artifactFiles.length>0&&channels.fileDeliveryUnsupported(source.groupId)
+    const maxAttachmentSendBytes=artifactFiles.length?channels.attachmentSendLimit(source.groupId):undefined
     const presented=exec&&transport?.formatNewReplyText?transport.formatNewReplyText(args.text):args.text
     const replyText=attachmentDeliveryUnsupported?withoutAttachmentPromise(presented):presented
     const text=finalReply?prepareConversationNotification({conversationId:source.groupId,text:replyText,replyToMessageId,replyToActorId,
@@ -1380,7 +1387,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       assertNoConversationReplySecrets(args.text)
       exec?.signal.throwIfAborted()
     }
-    const receipt=await measure('router-reply-register',()=>command('notification.prepare',{notificationId,...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.teamReview!==undefined?{teamReview:args.teamReview}:{},...attachmentDeliveryUnsupported?{attachmentDeliveryUnsupported:true}:{},...args.milestoneBinding?{milestoneBinding:args.milestoneBinding}:{},...exec?{routerGeneration:args.generation}:{},taskId:selection?.taskId??null,requirementRevision:selection?.requirementRevision??1,kind,
+    const receipt=await measure('router-reply-register',()=>command('notification.prepare',{notificationId,...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.teamReview!==undefined?{teamReview:args.teamReview}:{},...attachmentDeliveryUnsupported?{attachmentDeliveryUnsupported:true}:{},...maxAttachmentSendBytes?{maxAttachmentSendBytes}:{},...args.milestoneBinding?{milestoneBinding:args.milestoneBinding}:{},...exec?{routerGeneration:args.generation}:{},taskId:selection?.taskId??null,requirementRevision:selection?.requirementRevision??1,kind,
       payload:{text,...standaloneMarkdown?{textFormat:'markdown'}:{},...bindings,...privateRecipient===undefined?{}:{privateFileRecipientActorId:privateRecipient},conversationId:source.groupId,sourceId:source.sourceId,sourceVersion:source.version,sourceMessageId:replyToMessageId,actorId:replyToActorId,
         sourceRef:{messageId:source.messageId,messageVersion:source.version,actorId:source.actorId},replyToMessageId,replyToActorId,
         recipientActorIds:recipients,...(args.atAll?{atAll:true}:{}),replyKind:'substantive',taskIds:selection?[selection.taskId]:[],topicRefs:[],replyRequest:request,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
@@ -1563,7 +1570,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       return {status:'destination-unavailable'}
     }
     const existing=await query('notification.get',{notificationId:outboundId})
-    if(existing)return {notification:{id:existing.id,state:existing.state}}
+    if(existing)return {notification:channelReplyReceipt(existing)}
     const origin=channels.routerOrigin(scopeId)
     const transport=channels.transports.get(target.scheduleDestination.channelId)
     const destination=kind==='schedule-reply'?target:{channelDestination:target.scheduleDestination,...target.actorId?{actorId:target.actorId}:{}}
@@ -1582,9 +1589,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const current=channels.resolveRouterDestination(metadata.destinationName,{allowDisconnected})
       if(current.scopeId!==scopeId)return {status:current.status??'destination-unavailable'}
     }
+    const maxAttachmentSendBytes=artifactFiles.length?channels.attachmentSendLimit(scopeId):undefined
     const {result}=await command('notification.prepare',{notificationId:outboundId,routerGeneration:generation,...assessmentRef?{assessmentRef}:{},
-      kind,taskId:null,requirementRevision:1,payload},'prepare-notification:'+outboundId)
-    void deliverNotifications();return kind==='schedule-reply'?result:{notification:{id:result.notification.id,state:result.notification.state}}
+      kind,taskId:null,requirementRevision:1,payload,...maxAttachmentSendBytes?{maxAttachmentSendBytes}:{}},'prepare-notification:'+outboundId)
+    void deliverNotifications();return kind==='schedule-reply'?result:{notification:channelReplyReceipt(result.notification)}
   }
   async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,text,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
@@ -1972,9 +1980,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(notification.archiveRestoreHold)return false
     if(!['unknown','starting'].includes(notification.state)&&scheduleNotificationCancelled(notification))return false
     // 所有通知先核原持久父子顺序，direct 来源分支也不能绕过。
-    if (notification.payload.afterNotificationId) {
-      const previous = await query('notification.get', { notificationId: notification.payload.afterNotificationId })
-      if (previous?.state !== 'delivered') return false
+    let priorId=notification.payload.afterNotificationId
+    while(priorId){
+      const previous=await query('notification.get',{notificationId:priorId})
+      if(previous?.state==='delivered')break
+      if(!skippedOversizedAttachment(previous)||previous.payload.deliveryId!==notification.payload.deliveryId)return false
+      priorId=previous.payload.afterNotificationId
     }
     if(notification.kind==='cross-channel-reply'){
       if(['unknown','starting'].includes(notification.state))return true
@@ -2049,6 +2060,15 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   async function scanNotifications(attempted) {
     for (let notification of await query('notification.list')) {
       if (closed) return
+      // The scan may have captured this part just before its parent blocked it.
+      notification=notificationCache.get(notification.id)??notification
+      const max=ctx.get('channels').attachmentSendLimit(notification.payload.conversationId)
+      if(notification.state==='prepared'&&!notification.archiveRestoreHold&&!inflightNotifications.has(notification.id)&&max
+        &&(notification.payload.artifact?.size>max||!notification.attachmentSizeNotice&&notification.payload.artifactFiles?.some(file=>file.artifact.size>max))){
+        const {result}=await command('notification.blockOversizedAttachments',{notificationId:notification.id,maxAttachmentSendBytes:max})
+        notification=notificationCache.get(notification.id)??(result.notification.id===notification.id?result.notification:notification)
+        if(notification.payload.artifact&&notification.payload.artifact.size>max)continue
+      }
       if(notification.state==='prepared'&&!notification.archiveRestoreHold&&!inflightNotifications.has(notification.id)
         &&(notification.payload.artifact||notification.payload.artifactFiles?.length&&!notification.attachmentDeliveryUnsupported)
         &&ctx.get('channels').fileDeliveryUnsupported(notification.payload.conversationId)){
@@ -2610,14 +2630,24 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if (!groupId || !residentStore.getGroup(groupId) || !notification || notification.payload.audience === 'operator'
         || notification.payload.conversationId !== groupId) throw notificationRecoveryError('TASK_NOTIFICATION_NOT_FOUND', 404)
       if (notification.kind === 'coordination') throw notificationRecoveryError('INDEPENDENT_COORDINATION_RETIRED')
+      const max=ctx.get('channels').attachmentSendLimit(groupId)
+      const oversizedParent=max&&!notification.attachmentSizeNotice&&notification.payload.artifactFiles?.some(file=>file.artifact.size>max)
+      if(!['unknown','starting','delivered'].includes(notification.state)
+        &&(notification.payload.artifact?.size>max||oversizedParent&&notification.state!=='prepared'))throw notificationRecoveryError('CHANNEL_FILE_DELIVERY_TOO_LARGE')
       if(notification.state==='prepared'&&(notification.payload.artifact||notification.payload.artifactFiles?.length&&!notification.attachmentDeliveryUnsupported)
         &&ctx.get('channels').fileDeliveryUnsupported(groupId))throw notificationRecoveryError('CHANNEL_FILE_DELIVERY_UNSUPPORTED')
       if (inflightNotifications.has(notificationId)) throw notificationRecoveryError('TASK_NOTIFICATION_RECOVERY_IN_PROGRESS')
       if (taskNotificationRecovery(notification).expectedToken !== expectedToken) throw notificationRecoveryError('DYNAMIC_NOTIFICATION_RECOVERY_STALE')
       const pending = Promise.resolve().then(async () => {
         if (!await notificationDeliveryGate(notification)) throw notificationRecoveryError('TASK_NOTIFICATION_RECOVERY_FORBIDDEN')
+        let current=notification
+        if(oversizedParent&&notification.state==='prepared'){
+          const {result}=await command('notification.blockOversizedAttachments',{notificationId,maxAttachmentSendBytes:max})
+          current=result.notification
+          if(!current.attachmentSizeNotice)throw notificationRecoveryError('DYNAMIC_NOTIFICATION_RECOVERY_STALE')
+        }
         const processingRevision = sourceProcessingRevision
-        const result = await retryTaskNotification({ notification, expectedToken, notifications, command, onStage: notificationStage })
+        const result = await retryTaskNotification({notification:current,expectedToken:current===notification?expectedToken:taskNotificationRecovery(current).expectedToken,notifications,command,onStage:notificationStage})
         if (result?.sourcePending) sourceHeldNotifications.set(notificationId, processingRevision)
         else sourceHeldNotifications.delete(notificationId)
         failures.delete(notificationId)
