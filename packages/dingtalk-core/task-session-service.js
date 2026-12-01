@@ -1604,6 +1604,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(!target)return {status:'destination-unavailable'}
       const scopeId='outbound-'+hash([target.channelId,target.accountId,destinationType,target.conversationId])
       const outboundId=crossChannelReplyId(bound.request.effectId,scopeId)
+      const existing=await query('notification.get',{notificationId:outboundId})
+      if(existing)return {notification:channelReplyReceipt(existing)}
       assertConversationReply(text,[scopeId,outboundId]);assertNoConversationReplySecrets(text)
       const payload={conversationId:scopeId,channelDestination:{channelId:target.channelId,conversationId:target.conversationId,type:destinationType},
         directRecipient:{accountId:target.accountId,...target.peerId?{peerId:target.peerId}:{}},...target.peerId?{actorId:'channel-actor-'+hash(JSON.stringify([target.channelId,target.peerId]))}:{},

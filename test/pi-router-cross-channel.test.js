@@ -449,3 +449,34 @@ for(const oversized of [false,true])test(oversized?'oversized cross-channel file
   await h.restart();await h.service.whenIdle()
   assert.equal(order.length,oversized?1:2)
 })
+
+
+for (const type of ['chat','chat-room']) test('directory sends to an unsubscribed '+type+' exactly once and records the receipt',{timeout:nativeTestTimeout(25000)},async t=>{
+ const receipts=[]
+ const recipient={accountId:'router-account',conversationId:'unregistered-target',...type==='chat'?{peerId:'peer-user'}:{}}
+ const h=await residentRouterHost(t,body=>{
+  const event=requestEnvelope(body,'Router 请求：')?.events[0]
+  if(!event||lastCall(body)==='resident_router_settle')return {text:'Done'}
+  if(lastCall(body)==='resident_channel_send'){
+   receipts.push(lastResult(body).notification)
+   if(receipts.length===2)return settle(event,'handled-inline')
+  }
+  return call('resident_channel_send',{eventId:event.id,destination:receipts.length?'target-id':'目标',destinationType:type,
+    destinationBy:receipts.length?'id':'name',text:'目录通知'})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const channels=h.host.ctx.channels
+ Object.assign(channels.transports.get('resident-fixture'),{resolveRecipient:async()=>recipient,canSend:()=>true})
+ await h.receive(channelMessage('send-once',{text:'发一条目录通知给目标。'}))
+ await h.service.whenIdle()
+ assert.equal(receipts.length,2)
+ assert.equal(receipts[0].id,receipts[1].id)
+ const notice=await h.query('notification.get',{notificationId:receipts[0].id})
+ assert.equal(notice.state,'delivered')
+ assert.equal(h.residentStore.getGroup(notice.payload.conversationId),undefined)
+ assert.deepEqual(h.sent.map(({type,conversationId,text,directRecipient})=>({type,conversationId,text,directRecipient})),
+  [{type,conversationId:recipient.conversationId,text:'目录通知',
+    directRecipient:{accountId:recipient.accountId,...recipient.peerId?{peerId:recipient.peerId}:{}}}])
+ await h.restart();await h.service.whenIdle()
+ assert.equal(h.sent.length,1)
+ assert.equal((await h.query('notification.get',{notificationId:notice.id})).state,'delivered')
+})
