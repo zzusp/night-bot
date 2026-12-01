@@ -743,10 +743,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const fromReview=task&&snap&&selfScope(task)===a.conversationId
           &&['requirementRevision','controlRevision','contextRevision','leaseEpoch','runSequence'].every(key=>(task[key]??0)===snap[key])
           &&snap.status==='completed'
+        const fromSource=task&&row?.kind==='source.message'&&!row.progressOnly
+          &&taskScope(task)===a.conversationId&&typeof a.completionCommandId==='string'
+          &&task.completion?.commandId===a.completionCommandId&&(()=>{
+            const source=sourceOf({...a,sourceId:row.sourceId,messageVersion:row.messageVersion})
+            return source.channel!=='internal'&&!source.retracted&&sourceMessageEvent(source)?.id===row.id
+          })()
         if(!task||task.status!=='completed'||!task.completion||!task.drained||task.control!=='active'||task.archivedAt
           ||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||row?.conversationId!==a.conversationId
           ||row.state!=='pending'||row.sharedHold||row.deliveryHold
-          ||!(fromReview||event?.kind==='task.completed'&&outcomeBinding(task,event,a.conversationId)))
+          ||!(fromSource||fromReview||event?.kind==='task.completed'&&outcomeBinding(task,event,a.conversationId)))
           fail('ROUTER_TASK_DELIVERY_STALE')
         // Only Router judges whether the objective was met. This is not a channel receipt.
         if(!taskGoalDelivered(task)){
