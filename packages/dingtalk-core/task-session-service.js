@@ -1071,6 +1071,14 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     return requireTask(task.taskId)
   }
   async function applyDirectTaskAction(args){
+    if(args.kind==='fetch-materials'){
+      const task=await requireTask(args.taskId)
+      const {source,conversationId}=args
+      if(await workScope(task)!==conversationId||source.groupId!==conversationId||!task.sourceRefs.includes(source.sourceId)
+        ||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+      const material=await materializeSource(task.taskId,source)
+      return {taskId:task.taskId,sourceId:source.sourceId,version:source.version,resources:material.resources.map(({status,path,bytes,sha256,reason})=>({status,path,bytes,sha256,reason}))}
+    }
     if(args.kind==='materialize'){
       // The Work claim loads its own authorized source materials; the Router only publishes the plan.
       for(const entry of args.tasks){const task=await requireTask(entry.taskId);taskCache.set(task.taskId,topicTaskView(task))}
