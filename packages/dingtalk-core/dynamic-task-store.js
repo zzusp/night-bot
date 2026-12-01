@@ -1928,15 +1928,18 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
           const where=`WHERE id<>? AND json_extract(body,'$.kind')='cross-channel-reply'
             AND json_extract(body,'$.assessmentDelivery') IS NULL
             AND json_extract(body,'$.payload.artifact') IS NULL
-            AND (? OR json_extract(body,'$.payload.directRecipient') IS NOT NULL)
             AND json_extract(body,'$.payload.crossChannelRequest.conversationId')=?
             AND json_extract(body,'$.payload.crossChannelRequest.effectId')=?
-            AND json_extract(body,'$.payload.channelDestination.channelId')=?
-            AND json_extract(body,'$.payload.channelDestination.type')=?
-            AND json_extract(body,'$.payload.channelDestination.conversationId')=?
-            AND json_extract(body,'$.payload.actorId') IS ?
+            AND (json_extract(body,'$.payload.crossChannelTargetKey')=?
+              OR (? IS NULL AND json_extract(body,'$.payload.crossChannelTargetKey') IS NULL
+                AND (? OR json_extract(body,'$.payload.directRecipient') IS NOT NULL)
+                AND json_extract(body,'$.payload.channelDestination.channelId')=?
+                AND json_extract(body,'$.payload.channelDestination.type')=?
+                AND json_extract(body,'$.payload.channelDestination.conversationId')=?
+                AND json_extract(body,'$.payload.actorId') IS ?))
             ORDER BY json_extract(body,'$.createdAt'),id LIMIT 1`
-          const destinationKey=[id,p.directRecipient?1:0,request.conversationId,request.effectId,
+          const targetKey=p.crossChannelTargetKey??null
+          const destinationKey=[id,request.conversationId,request.effectId,targetKey,targetKey,p.directRecipient?1:0,
             destination.channelId,destination.type,destination.conversationId,p.actorId??null]
           const [same]=all('dynamic_notifications',where,destinationKey)
           const first=same??all('dynamic_archived_notifications',where,destinationKey)[0]

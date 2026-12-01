@@ -504,3 +504,31 @@ for(const directoryFirst of [false,true])test('one outbox receipt for a register
  await h.restart();await h.service.whenIdle()
  assert.equal(h.sent.length,1)
 })
+
+for(const [order,targetAccount] of [[false,'platform:org:account'],[true,'platform:org:account'],
+ [false,'platform:org:other-account'],[false,'other-platform:org:account']]){
+ const directoryAccount='platform:org:account',sameAccount=targetAccount===directoryAccount
+ test('directory and registered delivery across bindings: '+(sameAccount?(order?'directory first':'registered first'):targetAccount),{timeout:nativeTestTimeout(35000)},async t=>{
+  const receipts=[]
+  const h=await residentRouterHost(t,body=>{
+   const event=requestEnvelope(body,'Router 请求：')?.events[0]
+   if(!event||lastCall(body)==='resident_router_settle')return {text:'Done'}
+   if(lastCall(body)==='resident_channel_send')receipts.push(lastResult(body).notification)
+   if(receipts.length===2)return settle(event,'handled-inline')
+   return (receipts.length===0?order:!order)
+    ?call('resident_channel_send',{eventId:event.id,destination:'target-room',destinationType:'chat-room',destinationBy:'id',text:'同一条通知'})
+    :send(event,'目标群','同一条通知')
+  },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
+  const channels=h.host.ctx.channels
+  Object.assign(channels.transports.get('resident-fixture'),{resolveRecipient:async()=>({accountId:'account',accountKey:directoryAccount,conversationId:'target-room'}),canSend:()=>true})
+  Object.assign(channels.transports.get('other-connector'),{outboundAccountKey:()=>targetAccount})
+  await channels.registerConversation(channelMessage('target',{channelId:'other-connector',conversationId:'target-room',conversationName:'目标群'}))
+  await h.receive(channelMessage('binding-send',{text:'把同一条通知发到目标群。'}));await h.service.whenIdle()
+  assert.equal(receipts.length,2)
+  assert.equal(new Set(receipts.map(r=>r.id)).size,sameAccount?1:2)
+  assert.equal(h.sent.length,sameAccount?1:2)
+  assert.ok(h.sent.every(row=>row.conversationId==='target-room'))
+  await h.restart();await h.service.whenIdle()
+  assert.equal(h.sent.length,sameAccount?1:2)
+ })
+}

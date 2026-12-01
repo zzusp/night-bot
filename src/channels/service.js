@@ -43,6 +43,9 @@ export default class Channels extends Service {
     const {channelId,conversationId,type}=context
     return {scheduleDestination:{channelId,conversationId,type},...actorId?{actorId}:{}}
   }
+  outboundTargetKey({channelId,type,conversationId,accountKey=this.transports.get(channelId)?.outboundAccountKey?.()}){
+    if(typeof accountKey==='string'&&accountKey)return hash(JSON.stringify([accountKey,type,conversationId]))
+  }
   async searchRouterRecipients(scopeId,args,signal){
      const context=this.groupContext(scopeId),id=context?.channelId,transport=this.transports.get(id)
      if(!transport?.searchRecipients)return {status:'unsupported'}

@@ -83,12 +83,13 @@ export async function apply(ctx,config={},dependencies={}){
     }
   }
   const inBoundScope=context=>readyBound&&context?.channelId===channelId&&context.type===config.conversationType&&context.conversationId===config.binding.conversationId
-  unregister=ctx.channels.registerTransport(channelId,{canSend:()=>readyBound&&!closed&&config.enabled&&config.writesAuthorized===true,
+  const outboundAccountKey=account=>account.corpId&&account.actorId?hash(JSON.stringify(['dingtalk-dws',account.corpId,account.actorId])):undefined
+  unregister=ctx.channels.registerTransport(channelId,{outboundAccountKey:()=>readyBound&&config.binding?outboundAccountKey(config.binding):undefined,canSend:()=>readyBound&&!closed&&config.enabled&&config.writesAuthorized===true,
     resolveRecipient:async ({type,by,target})=>{
       requireSend()
       const account=config.binding
       const selection=by==='name'?{[type==='chat'?'userName':'groupName']:target}:{[type==='chat'?'openDingTalkId':'groupId']:target}
-      return {...await resolveTarget(runner,{conversationType:type,...selection},account),accountId:account.actorId}
+      return {...await resolveTarget(runner,{conversationType:type,...selection},account),accountId:account.actorId,accountKey:outboundAccountKey(account)}
     },
     searchRecipients:args=>{requireSend();return searchDingtalkRecipients(runner,config.binding.profile,args)},
     formatNewReplyText:config.conversationType==='chat-room'?formatDwsGroupReplyText:formatDwsReplyText,

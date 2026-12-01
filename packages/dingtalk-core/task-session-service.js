@@ -1576,7 +1576,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const transport=channels.transports.get(target.scheduleDestination.channelId)
     const destination=kind==='schedule-reply'?target:{channelDestination:target.scheduleDestination,...target.actorId?{actorId:target.actorId}:{}}
     const targetAudience=audience?channels.routerTargetAudience(scopeId,audience):{recipientActorIds:[]}
-    const payload={...destination,...metadata,...targetAudience,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
+    const crossChannelTargetKey=kind==='cross-channel-reply'?channels.outboundTargetKey(target.scheduleDestination):undefined
+    const payload={...destination,...metadata,...crossChannelTargetKey?{crossChannelTargetKey}:{},...targetAudience,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
       ...(transport?.capabilities?.standaloneMarkdown&&!targetAudience.replyToMessageId?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',
       ...artifactFiles.length?{artifactFiles}:{}}
     assertConversationReply(payload.text,[scopeId,outboundId]);assertNoConversationReplySecrets(text);signal.throwIfAborted()
@@ -1607,7 +1608,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const existing=await query('notification.get',{notificationId:outboundId})
       if(existing)return {notification:channelReplyReceipt(existing)}
       assertConversationReply(text,[scopeId,outboundId]);assertNoConversationReplySecrets(text)
-      const payload={conversationId:scopeId,channelDestination:{channelId:target.channelId,conversationId:target.conversationId,type:destinationType},
+      const channelDestination={channelId:target.channelId,conversationId:target.conversationId,type:destinationType}
+      const crossChannelTargetKey=channels.outboundTargetKey({...channelDestination,accountKey:target.accountKey})
+      const payload={conversationId:scopeId,channelDestination,...crossChannelTargetKey?{crossChannelTargetKey}:{},
         directRecipient:{accountId:target.accountId,...target.peerId?{peerId:target.peerId}:{}},...target.peerId?{actorId:'channel-actor-'+hash(JSON.stringify([target.channelId,target.peerId]))}:{},
         crossChannelRequest:bound.request,destinationName:destination,recipientActorIds:[],text,replyKind:'substantive',replyPurpose:'task-update'}
       if(!channels.canDeliver({kind:'cross-channel-reply',payload,state:'prepared'}))return {status:'destination-unavailable'}
