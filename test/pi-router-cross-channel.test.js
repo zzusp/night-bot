@@ -480,3 +480,27 @@ for (const type of ['chat','chat-room']) test('directory sends to an unsubscribe
  assert.equal(h.sent.length,1)
  assert.equal((await h.query('notification.get',{notificationId:notice.id})).state,'delivered')
 })
+
+for(const directoryFirst of [false,true])test('one outbox receipt for a registered group and its directory ID, '+(directoryFirst?'directory first':'registered first'),{timeout:nativeTestTimeout(35000)},async t=>{
+ const receipts=[]
+ const h=await residentRouterHost(t,body=>{
+  const event=requestEnvelope(body,'Router 请求：')?.events[0]
+  if(!event||lastCall(body)==='resident_router_settle')return {text:'Done'}
+  if(lastCall(body)==='resident_channel_send')receipts.push(lastResult(body).notification)
+  if(receipts.length===2)return settle(event,'handled-inline')
+  const directory=receipts.length===0?directoryFirst:!directoryFirst
+  return directory?call('resident_channel_send',{eventId:event.id,destination:'target-room',destinationType:'chat-room',destinationBy:'id',text:'同一条通知'})
+   :send(event,'目标群','同一条通知')
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const channels=h.host.ctx.channels
+ Object.assign(channels.transports.get('resident-fixture'),{resolveRecipient:async()=>({accountId:'router-account',conversationId:'target-room'}),canSend:()=>true})
+ await channels.registerConversation(channelMessage('dest',{conversationId:'target-room',conversationName:'目标群'}))
+ await h.receive(channelMessage('send-once',{text:'把同一条通知发到目标群。'}))
+ await h.service.whenIdle()
+ assert.equal(receipts.length,2)
+ assert.equal(receipts[0].id,receipts[1].id)
+ assert.equal((await h.query('notification.get',{notificationId:receipts[0].id})).state,'delivered')
+ assert.deepEqual(h.sent.map(row=>[row.channelId,row.conversationId,row.text]),[['resident-fixture','target-room','同一条通知']])
+ await h.restart();await h.service.whenIdle()
+ assert.equal(h.sent.length,1)
+})
