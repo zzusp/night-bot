@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {writeFile} from 'node:fs/promises'
 import {createServer} from 'node:http'
+import {DatabaseSync} from 'node:sqlite'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
@@ -699,6 +700,116 @@ test('hourly self-check persists cadence and delegates an asynchronous read-only
  await h.service.routerSelfCheck(after.nextAt-1)
  assert.equal((await h.query('router.self-check.clock')).nextAt,after.nextAt)
  assert.equal(seen.length,4)
+})
+
+test('hourly ledger scan reads 205 unchanged candidates in pages without launching deep reviews',{timeout:nativeTestTimeout(30000)},async t=>{
+ let scanEvent,deep=0
+ const h=await residentRouterHost(t,body=>{
+   if(requestText(body).join(' ').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){deep++;return {text:'{"summary":"Unexpected","limitations":[]}'}}
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(input){
+     if(last==='resident_router_settle')return {text:'Done'}
+     const event=input.events.find(row=>row.kind==='router.self-check')
+     if(event&&!last){
+       scanEvent=event
+       return call('resident_self_check_tasks',{eventId:event.id,offset:0})
+     }
+     if(event&&last==='resident_self_check_tasks'){
+       const result=JSON.parse(body.messages.at(-1).content)
+       if(result.nextOffset!==null)return call('resident_self_check_tasks',{eventId:event.id,offset:result.nextOffset})
+     }
+     return settle(input)
+   }
+   if(taskInput(body)&&last!=='task_result')return call('task_result',{decision:{action:'blocked',summary:'Waiting for an unchanged dependency.',evidence:[],limitations:[]}})
+   return {text:'Idle'}
+ },{config:{globalRouter:true}})
+ const created=await h.service.createTask({requestId:'ledger-seed',objective:'Waiting fixture'})
+ await h.service.whenIdle()
+ const oldAt=new Date(Date.now()-7200000).toISOString()
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ try{
+   const base=JSON.parse(db.prepare('SELECT body FROM dynamic_tasks WHERE id=?').get(created.taskId).body)
+   const insert=db.prepare('INSERT INTO dynamic_tasks(id,body) VALUES (?,?)')
+   for(let i=0;i<205;i++){
+     const id='unchanged-'+String(i).padStart(3,'0')
+     insert.run(id,JSON.stringify({...base,taskId:id,sessionId:'fixture-'+id,control:'active',status:'active',drained:true,dependenciesReady:false,updatedAt:oldAt,title:id}))
+   }
+   db.prepare('DELETE FROM dynamic_tasks WHERE id=?').run(created.taskId)
+ }finally{db.close()}
+ await h.service.routerSelfCheck(Date.now())
+ await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ await h.service.whenIdle()
+ const [firstPage,rest]=h.results.filter(row=>row.name==='resident_self_check_tasks').map(row=>row.result.value??JSON.parse(row.result.content[0].text))
+ assert.equal(firstPage.total,205)
+ assert.equal(firstPage.tasks.length,200)
+ assert.equal(firstPage.nextOffset,200)
+ assert.equal(rest.tasks.length,5)
+ assert.equal(rest.nextOffset,null)
+ assert.equal(new Set([...firstPage.tasks,...rest.tasks].map(row=>row.taskId)).size,205)
+ assert.ok([...firstPage.tasks,...rest.tasks].every(row=>row.changedSinceLastRound===false&&row.dependenciesReady===false))
+ assert.equal(scanEvent.selfCheck.totalTasks,205)
+ assert.equal(deep,0)
+})
+
+test('31 hourly receipts survive restart, admit in one window and leave foreground free',{timeout:nativeTestTimeout(40000)},async t=>{
+ const turns=[],front=[]
+ let slow,hold=Promise.withResolvers()
+ t.after(()=>hold.resolve())
+ const h=await residentRouterHost(t,async body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input||last==='resident_router_settle')return {text:'Settled'}
+   const results=input.events.filter(event=>event.kind==='router.self-check.completed')
+   if(results.length){
+     turns.push(results.map(event=>event.id))
+     if(turns.length===1){slow=results[0].id;await hold.promise}
+   }
+   for(const event of input.events)if(event.source)front.push(event.source.messageId)
+   return settle(input)
+ },{config:{globalRouter:true}})
+ const now=Date.now()
+ await h.service.routerSelfCheck(now)
+ await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ await h.service.whenIdle()
+ const scope=STANDALONE_SELF_CHECK_SCOPE
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ let parent
+ try{
+   parent=JSON.parse(db.prepare("SELECT body FROM dynamic_router_inbox WHERE json_extract(body,'$.kind')='router.self-check'").get().body)
+   const insert=db.prepare('INSERT INTO dynamic_router_actions(id,body) VALUES (?,?)')
+   for(let i=0;i<30;i++){
+     const id='batch-test-'+i
+     insert.run(id,JSON.stringify({id,conversationId:scope,result:{lookup:{id,conversationId:scope,taskIds:[],selfCheckEventId:parent.id,state:'pending'}}}))
+   }
+ }finally{db.close()}
+ const complete=async i=>(await h.store.command({id:'complete-window-'+i,kind:'router.lookup.complete',
+   args:{conversationId:scope,lookupId:'batch-test-'+i,status:'interrupted',selfCheckBatchMs:4500}})).result.event
+ const events=[]
+ for(let i=0;i<30;i++)events.push(await complete(i))
+ assert.equal(new Set(events.map(event=>event.selfCheck.readyAt)).size,1)
+ assert.equal((await h.query('router.inbox-page',{conversationId:scope,lane:'self-check'})).events.length,0)
+ await h.restart({waitForRouter:false})
+ await h.receive(channelMessage('during-window'))
+ await eventually(()=>front.includes('during-window'),'process foreground without waiting for the coalescing window')
+ await eventually(()=>slow,'the first coalesced inference starts after restart')
+ assert.equal(turns[0].length,30)
+ const lateDb=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ try{const id='batch-test-30';lateDb.prepare('INSERT INTO dynamic_router_actions(id,body) VALUES (?,?)').run(id,
+  JSON.stringify({id,conversationId:scope,result:{lookup:{id,conversationId:scope,taskIds:[],selfCheckEventId:parent.id,state:'pending'}}}))}
+ finally{lateDb.close()}
+ const late=await complete(30)
+ assert.ok(late.selfCheck.readyAt>events[0].selfCheck.readyAt)
+ await h.receive(channelMessage('during-background-turn',{conversationId:'separate-room'}))
+ await eventually(()=>front.includes('during-background-turn'),'foreground preempts the coalesced self-check')
+ hold.resolve()
+ await h.service.whenIdle()
+ await h.restart({waitForRouter:false})
+ await eventually(()=>turns.flat().includes(late.id),'late receipt is processed without losing earlier receipts')
+ await h.service.whenIdle()
+ const [final]=await h.query('router.batch-events',{conversationId:scope,eventIds:[late.id]})
+ assert.equal(final.state,'consumed')
+ const earlier=await h.query('router.batch-events',{conversationId:scope,eventIds:events.map(event=>event.id)})
+ assert.ok(earlier.every(event=>event.state==='consumed'&&!event.sharedHold))
+ assert.ok(turns.length<31)
 })
 
 test('an unavailable peer wakes Router to add a session to the original work group',{timeout:nativeTestTimeout(50000)},async t=>{
