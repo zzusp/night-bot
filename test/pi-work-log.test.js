@@ -213,6 +213,21 @@ test('shutdown during secret loading cannot publish a completed summary',async t
  const run=f.runner.tick();await entered.promise;const closing=f.runner.close();release.resolve();await Promise.all([run,closing])
  await assert.rejects(readFile(f.file('2026-11-10')),{code:'ENOENT'})
 })
+test('diary falls back on model resolution timeout without waiting for shared initialization',async t=>{
+ const timeout=new AbortController(),entered=Promise.withResolvers(),pending=Promise.withResolvers()
+ t.mock.method(AbortSignal,'timeout',ms=>{assert.equal(ms,30000);return timeout.signal})
+ const summary=summarizeWorkLog({evidence:active(),secrets:[],resolve:signal=>{assert.equal(signal,timeout.signal);entered.resolve();return pending.promise}})
+ await entered.promise
+ timeout.abort(new DOMException('elapsed','TimeoutError'))
+ let timer
+ try{
+  const result=await Promise.race([summary,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('still waiting for model initialization')),500)})])
+  assert.equal(result.status,'fallback')
+  assert.equal(result.stage,'resolve')
+  assert.equal(result.code,'WORK_LOG_MODEL_TIMEOUT')
+ }finally{clearTimeout(timer);pending.reject(new Error('late shared initialization failure'))}
+})
+
 test('Pi recap distinguishes truncation, invalid JSON and invalid references, and accepts a complete fenced result',async t=>{
  const valid=JSON.stringify({progress:[{text:'登录验证通过',evidenceIds:['e0'],basis:'recorded'}],plans:[],blockers:[]})
  const responses=[{text:valid,finishReason:'length'},{text:'PRIVATE_INCOMPLETE_JSON'},
@@ -333,9 +348,9 @@ test('slow task review does not block two dates of maintenance or lose newly que
   return batch.filter(item=>item.commandId==='2026-11-10-0')
  }
  try{
-  await f.runner.tickCuration();await entered.promise
+  await Promise.all([f.runner.tickCuration(),f.runner.tickTaskRegistration()]);await entered.promise
   assert.equal((await state()).pendingTasks.length,239)
-  f.setTime('2026-11-12T00:00Z');await f.runner.tickCuration()
+  f.setTime('2026-11-12T00:00Z');await Promise.all([f.runner.tickCuration(),f.runner.tickTaskRegistration()])
   assert.deepEqual(maintained,['2026-11-10','2026-11-11'])
   const saved=await state();assert.equal(saved.nextDay,'2026-11-12');assert.equal(saved.pendingTasks.length,240)
  }finally{release.resolve()}
@@ -347,6 +362,55 @@ test('slow task review does not block two dates of maintenance or lose newly que
  assert.deepEqual((await state()).pendingTasks.map(item=>item.commandId),['2026-11-10-0'])
 })
 
+test('task registration and review advance across midnight while Router curation remains blocked',async t=>{
+ const f=await fixture(t,{collect:async()=>empty()})
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),registered=[],reviewed=[]
+ const state=async()=>JSON.parse(await readFile(join(f.paths.state,'work-log','curation.json'),'utf8'))
+ f.runner.curate=async({day})=>{assert.equal(day,'2026-11-10');entered.resolve();await release.promise;throw Object.assign(new Error(),{code:'REFLECTION_REVISION_CONFLICT'})}
+ f.runner.listCompletions=async({day,timezone,cutoff})=>{
+  registered.push(day)
+  assert.equal(cutoff,Date.parse(day+'T23:59:59.999Z'))
+  return [{taskId:day,commandId:'completion-'+day,day,timezone,cutoff}]
+ }
+ f.runner.reviewTasks=async batch=>{reviewed.push(...batch.map(item=>item.day));return []}
+ const holding=f.runner.tickCuration()
+ try{
+  await entered.promise
+  for(const day of ['2026-11-11','2026-11-12','2026-11-13']){
+   f.setTime(day+'T00:00:00Z')
+   await f.runner.tickTaskRegistration()
+   await f.runner.reviewing
+  }
+  assert.deepEqual(registered,['2026-11-10','2026-11-11','2026-11-12'])
+  assert.deepEqual(reviewed,registered)
+  assert.equal((await state()).registrationNextDay,'2026-11-13')
+  assert.equal((await state()).occurrence.day,'2026-11-10')
+ }finally{release.resolve();await holding}
+ assert.equal(f.runner.lastCurationError,'REFLECTION_REVISION_CONFLICT')
+ await f.runner.close()
+ const restored=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
+  clock:()=>Date.parse('2026-11-14T00:00:00Z'),listCompletions:f.runner.listCompletions})
+ t.after(()=>restored.close())
+ await restored.tickTaskRegistration()
+ assert.deepEqual(registered,['2026-11-10','2026-11-11','2026-11-12','2026-11-13'])
+ assert.deepEqual((await state()).pendingTasks.map(item=>item.day),['2026-11-13'])
+})
+
+test('upgrade resumes a frozen unregistered day but does not rescan an already registered one',async t=>{
+ for(const enqueued of [false,true]){
+  const f=await fixture(t,{collect:async()=>empty()})
+  const file=join(f.paths.state,'work-log','curation.json'),day='2026-11-10'
+  const cutoff=Date.parse('2026-11-10T16:59:59.999Z'),resumeAfter=cutoff-1000
+  const occurrence={day,cutoff,timezone:'Asia/Bangkok',firstReviewDay:day,resumeAfter,...enqueued?{enqueued:true}:{}}
+  await writeFile(file,JSON.stringify({version:1,nextDay:day,firstReviewDay:day,occurrence}))
+  const scans=[]
+  f.runner.listCompletions=async window=>{scans.push(window);return []}
+  await f.runner.tickTaskRegistration()
+  assert.deepEqual(scans,enqueued?[]:[{day,cutoff,timezone:'Asia/Bangkok',firstReviewDay:day,after:resumeAfter}])
+  assert.equal(JSON.parse(await readFile(file,'utf8')).registrationNextDay,'2026-11-11')
+ }
+})
+
 test('pending completion identities survive restart and retry outside the original window',async t=>{
  const f=await fixture(t,{collect:async()=>empty()})
  const file=join(f.paths.state,'work-log','curation.json'),cutoff=Date.parse('2026-11-10T23:59:59.999Z')
@@ -356,7 +420,7 @@ test('pending completion identities survive restart and retry outside the origin
  const next=new DailyWorkLog({paths:f.paths,config:f.runner.config,collect:async()=>empty(),
   clock:()=>Date.parse('2026-11-11T00:01Z'),curate:async()=>assert.fail('no due window'),reviewTasks:async batch=>{reviews.push(...batch);return []}})
  t.after(()=>next.close())
- await next.tickCuration();await next.reviewing;await next.tickCuration();await next.reviewing
+ await next.tickTaskRegistration();await next.reviewing;await next.tickTaskRegistration();await next.reviewing
  assert.deepEqual(reviews,[{...legacy,day:'2026-11-10',timezone:'UTC',cutoff}])
  assert.deepEqual(JSON.parse(await readFile(file,'utf8')).pendingTasks,[])
 })
@@ -365,7 +429,7 @@ test('pausing daily work keeps a pending completion without backfilling paused d
  const f=await fixture(t,{collect:async()=>empty()}),calls=[],reviews=[]
  const pending={taskId:'task',commandId:'completed-1',day:'2026-11-10',timezone:'UTC',cutoff:Date.parse('2026-11-10T23:59:59.999Z')}
  f.runner.curate=async()=>{};f.runner.listCompletions=async()=>[pending]
- await f.runner.tickCuration();await f.runner.close()
+ await Promise.all([f.runner.tickCuration(),f.runner.tickTaskRegistration()]);await f.runner.close()
  const disabled=new DailyWorkLog({paths:f.paths,config:{...f.runner.config,enabled:false},
   collect:async()=>empty(),curate:async()=>assert.fail('disabled runs no curation'),clock:()=>Date.parse('2026-11-11T12:00Z')})
  await disabled.start();await disabled.close()
@@ -384,7 +448,7 @@ test('pausing daily work keeps a pending completion without backfilling paused d
 test('pausing and resuming preserves the original floor of an in-progress window',async t=>{
  const f=await fixture(t,{collect:async()=>empty()}),calls=[]
  f.runner.curate=async()=>{throw Error('interrupted')}
- await f.runner.tickCuration();await f.runner.close()
+ await Promise.all([f.runner.tickCuration(),f.runner.tickTaskRegistration()]);await f.runner.close()
  const disabled=new DailyWorkLog({paths:f.paths,config:{...f.runner.config,enabled:false},
   collect:async()=>empty(),curate:async()=>assert.fail('disabled runs no curation'),clock:()=>Date.parse('2026-11-11T12:00Z')})
  await disabled.start();await disabled.close()

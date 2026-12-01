@@ -46,12 +46,15 @@ async function publish(path,text,isClosed=()=>false){
 const validCutoff=value=>Number.isSafeInteger(value)&&value>=0
 const completeReviewIdentity=item=>validDay(item.day)&&typeof item.timezone==='string'&&validCutoff(item.cutoff)
 const validPending=items=>Array.isArray(items)&&items.every(item=>typeof item?.taskId==='string'&&item.taskId&&typeof item.commandId==='string'&&item.commandId)
+const validWindow=window=>window&&completeReviewIdentity(window)
+ &&(window.firstReviewDay===undefined||validDay(window.firstReviewDay))
+ &&(window.resumeAfter===undefined||validCutoff(window.resumeAfter))
 const CURATION_STATE_INVALID='WORK_LOG_CURATION_CHECKPOINT_INVALID'
 const TASK_REVIEW_BATCH=16
 
 export class DailyWorkLog {
  constructor({paths,config,collect,curate,listCompletions,reviewTasks,secrets=async()=>[],clock=Date.now,onError=()=>{},intervalMs=30000}){
-  Object.assign(this,{paths,config,collect,curate,listCompletions,reviewTasks,secrets,clock,onError,intervalMs});this.closed=false;this.timer=undefined;this.running=undefined;this.curating=undefined;this.reviewing=undefined;this.lastError=null;this.lastCurationError=null;this.lastTaskReviewError=null
+  Object.assign(this,{paths,config,collect,curate,listCompletions,reviewTasks,secrets,clock,onError,intervalMs});this.closed=false;this.timer=undefined;this.running=undefined;this.curating=undefined;this.registering=undefined;this.reviewing=undefined;this.lastError=null;this.lastCurationError=null;this.lastRegistrationError=null;this.lastTaskReviewError=null
   this.output=paths.workLogs??join(paths.data??paths.state,'work-logs');this.stateRoot=join(paths.state,'work-log')
  }
  async start(){
@@ -62,7 +65,8 @@ export class DailyWorkLog {
    })
    this.running=disable('scheduler.json','.lock','WORK_LOG_CHECKPOINT_INVALID')
     .catch(error=>this.reportError('lastError',error)).finally(()=>{this.running=undefined})
-   if(this.curate)this.curating=withLock(join(this.stateRoot,'.curation-lock'),()=>disable('curation.json','.curation-state-lock',CURATION_STATE_INVALID,{preserve:true}))
+   if(this.curate||this.listCompletions)this.curating=withLock(join(this.stateRoot,'.curation-lock'),()=>
+    withLock(join(this.stateRoot,'.task-registration-lock'),()=>disable('curation.json','.curation-state-lock',CURATION_STATE_INVALID,{preserve:true})))
     .catch(error=>this.reportError('lastCurationError',error)).finally(()=>{this.curating=undefined})
    await Promise.all([this.running,this.curating]);return
   }
@@ -81,6 +85,7 @@ export class DailyWorkLog {
  tick(){
   if(this.closed||!this.config.enabled)return Promise.resolve([])
   void this.tickCuration()
+  void this.tickTaskRegistration()
   if(this.running)return this.running
   this.running=this.drive().then(result=>{this.lastError=null;return result},error=>{this.reportError('lastError',error);return []}).finally(()=>{this.running=undefined})
   return this.running
@@ -123,11 +128,18 @@ export class DailyWorkLog {
  }
  tickCuration(){
   if(this.closed||!this.config.enabled||!this.curate)return
-  this.tickTaskReviews()
   if(this.curating)return this.curating
-  this.curating=this.driveCuration().then(()=>{this.lastCurationError=null},
+  this.curating=this.driveCurationLane(false).then(()=>{this.lastCurationError=null},
    error=>this.reportError('lastCurationError',error)).finally(()=>{this.curating=undefined})
   return this.curating
+ }
+ tickTaskRegistration(){
+  if(this.closed||!this.config.enabled)return
+  this.tickTaskReviews()
+  if(!this.listCompletions||this.registering)return this.registering
+  this.registering=this.driveCurationLane(true).then(()=>{this.lastRegistrationError=null},
+   error=>this.reportError('lastRegistrationError',error)).finally(()=>{this.registering=undefined})
+  return this.registering
  }
  curationState(run){
   return this.checkpoint('curation.json','.curation-state-lock',CURATION_STATE_INVALID,async(state,save)=>{
@@ -135,56 +147,63 @@ export class DailyWorkLog {
     if((!state.disabled||state.firstReviewDay!==undefined)&&!validDay(state.firstReviewDay)||state.resumeAfter!==undefined&&!validCutoff(state.resumeAfter)
      ||state.cutoff!==undefined&&(!validCutoff(state.cutoff)||!validDay(state.lastDay))
      ||state.pendingTasks!==undefined&&(!validPending(state.pendingTasks)||state.pendingTasks.some(item=>item.day===undefined?!validCutoff(state.cutoff):!completeReviewIdentity(item)))
-     ||state.occurrence!==undefined&&(!state.occurrence||!completeReviewIdentity(state.occurrence)
-       ||state.occurrence.firstReviewDay!==undefined&&!validDay(state.occurrence.firstReviewDay)
-       ||state.occurrence.resumeAfter!==undefined&&!validCutoff(state.occurrence.resumeAfter)
-       ||state.occurrence.enqueued!==undefined&&state.occurrence.enqueued!==true))throw failure(CURATION_STATE_INVALID)
+     ||state.occurrence!==undefined&&(!validWindow(state.occurrence)||state.occurrence.enqueued!==undefined&&state.occurrence.enqueued!==true)
+     ||state.registrationNextDay!==undefined&&!validDay(state.registrationNextDay)
+     ||state.registrationWindow!==undefined&&!validWindow(state.registrationWindow))throw failure(CURATION_STATE_INVALID)
    }
    return run(state,save)
   })
  }
- async driveCuration(){
+ async driveCurationLane(register){
+  const cursor=register?'registrationNextDay':'nextDay',slot=register?'registrationWindow':'occurrence'
   await directory(this.stateRoot)
-  await withLock(join(this.stateRoot,'.curation-lock'),async()=>{
+  await withLock(join(this.stateRoot,register?'.task-registration-lock':'.curation-lock'),async()=>{
    const now=this.clock(),timezone=this.config.timezone,due=lastDueDay(now,this.config)
-   const occurrence=await this.curationState(async(prior,save)=>{
+   const window=await this.curationState(async(prior,save)=>{
     let state=prior
-    if(!state||state.disabled){
-     const today=localStamp(now,timezone).day,{disabled:_,...retained}=state??{}
-     // Keep an unfinished window and its original floor through pause/resume.
-     state={...retained,version:1,nextDay:today,firstReviewDay:today,...prior?.disabled?{resumeAfter:now}:{},
+    const today=localStamp(now,timezone).day
+    if(!state)state={version:1,nextDay:today,firstReviewDay:today}
+    // Older checkpoints coupled registration to curation. Skip a window only
+    // if its task identities were already saved; otherwise preserve its scope.
+    if(!state.registrationNextDay){
+     const legacy=state.occurrence
+     const next=legacy?.enqueued?shiftDay(legacy.day):state.nextDay
+     state={...state,registrationNextDay:next>state.nextDay?next:state.nextDay,
+      ...legacy&&!legacy.enqueued?{registrationWindow:{...legacy,firstReviewDay:legacy.firstReviewDay??state.firstReviewDay}}:{}}
+    }
+    if(state.disabled){
+     const {disabled:_,...retained}=state
+     state={...retained,nextDay:today,registrationNextDay:today,firstReviewDay:today,resumeAfter:now,
       ...retained.occurrence?{occurrence:{...retained.occurrence,firstReviewDay:retained.occurrence.firstReviewDay??retained.firstReviewDay}}:{}}
-     await save(state)
     }
-    if(state.occurrence)return state.occurrence
-    if(state.nextDay>due)return
-    const window={day:state.nextDay,cutoff:dayCutoff(now,state.nextDay,timezone),timezone,firstReviewDay:state.firstReviewDay,resumeAfter:state.resumeAfter}
-    await save({...state,occurrence:window})
-    return window
+    if(!state[slot]&&state[cursor]<=due){
+     const day=state[cursor]
+     state={...state,[slot]:{day,cutoff:dayCutoff(now,day,timezone),timezone,firstReviewDay:state.firstReviewDay,resumeAfter:state.resumeAfter}}
+    }
+    if(state!==prior)await save(state)
+    return state[slot]
    })
-   if(this.closed||!occurrence)return
-   const {day,cutoff,timezone:reviewTimezone,firstReviewDay,resumeAfter:after}=occurrence
+   if(this.closed||!window)return
+   const {day,cutoff,timezone:reviewTimezone,firstReviewDay,resumeAfter:after}=window
    const options={day,cutoff,timezone:reviewTimezone,firstReviewDay,after}
-   if(!occurrence.enqueued){
-    const tasks=(await this.listCompletions?.(options))??[]
-    if(this.closed)return
-    if(!validPending(tasks)||tasks.some(item=>!completeReviewIdentity(item)))throw failure('WORK_LOG_CURATION_RESULT_INVALID')
-    await this.curationState(async(state,save)=>{
-     const merged=new Map(this.pendingReviews(state).map(item=>[item.commandId,item]))
-     for(const item of tasks)if(!merged.has(item.commandId))merged.set(item.commandId,item)
-     await save({...state,occurrence:{...occurrence,enqueued:true},pendingTasks:[...merged.values()]})
-    })
-    if(tasks.length){
-     if(this.reviewing)void this.reviewing.then(()=>this.tickTaskReviews())
-     else this.tickTaskReviews()
-    }
-   }
+   const tasks=register?await this.listCompletions(options):undefined
+   if(!register)await this.curate(options)
    if(this.closed)return
-   await this.curate(options)
+   if(register&&(!validPending(tasks)||tasks.some(item=>!completeReviewIdentity(item))))throw failure('WORK_LOG_CURATION_RESULT_INVALID')
    await this.curationState(async(state,save)=>{
-    const {occurrence:_,...committed}=state,nextDay=shiftDay(day)
-    await save({...committed,nextDay:nextDay>state.nextDay?nextDay:state.nextDay,lastDay:day,cutoff,timezone:reviewTimezone,pendingTasks:this.pendingReviews(state)})
+    const {[slot]:_,...remaining}=state,next=shiftDay(day)
+    const pending=this.pendingReviews(state)
+    if(register){
+     const merged=new Map(pending.map(item=>[item.commandId,item]))
+     for(const item of tasks)if(!merged.has(item.commandId))merged.set(item.commandId,item)
+     // Advance the registration cursor only with the durable task identities.
+     await save({...remaining,[cursor]:next>state[cursor]?next:state[cursor],pendingTasks:[...merged.values()]})
+    }else await save({...remaining,[cursor]:next>state[cursor]?next:state[cursor],lastDay:day,cutoff,timezone:reviewTimezone,pendingTasks:pending})
    })
+   if(tasks?.length){
+    if(this.reviewing)void this.reviewing.then(()=>this.tickTaskReviews())
+    else this.tickTaskReviews()
+   }
   })
  }
  pendingReviews(state){
@@ -214,5 +233,5 @@ export class DailyWorkLog {
    }
   })
  }
- async close(){this.closed=true;clearTimeout(this.timer);this.timer=undefined;await Promise.all([this.running,this.curating,this.reviewing])}
+ async close(){this.closed=true;clearTimeout(this.timer);this.timer=undefined;await Promise.all([this.running,this.curating,this.registering,this.reviewing])}
 }
