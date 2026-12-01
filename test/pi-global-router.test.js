@@ -26,6 +26,14 @@ test('shared Router queue gives older users priority and alternates aged interna
   assert.equal(selectRouterConversation([heads[2]],now,true),'background')
 })
 
+test('a self-check queue head never outranks normal work, even when much older',()=>{
+ const stamp=ms=>new Date(ms).toISOString(),now=120000
+ const oldCheck={id:'check',selfCheckAt:stamp(1000)}
+ assert.equal(selectRouterConversation([oldCheck,{id:'user',userAt:stamp(119999)}],now),'user')
+ assert.equal(selectRouterConversation([oldCheck,{id:'outcome',internalAt:stamp(119999)}],now),'outcome')
+ assert.equal(selectRouterConversation([oldCheck],now),'check')
+})
+
 test('shared Router releases a settled dispatch without a final model call and promotes other users', {timeout:nativeTestTimeout(45000)},async t=>{
   const backgroundStarted=Promise.withResolvers(),finishBackground=Promise.withResolvers(),frontStarted=Promise.withResolvers(),finishFront=Promise.withResolvers()
   t.after(()=>{finishBackground.resolve();finishFront.resolve()})
@@ -1011,6 +1019,39 @@ test('the hourly background clock wakes Router even when there are no tasks',{ti
  await import('./fixtures/resident-router-host.js').then(x=>x.eventually(()=>seen===1,'empty hourly Router wake'))
  await h.service.whenIdle()
  assert.deepEqual(h.sent,[])
+})
+
+test('new channel traffic and delivery preempt a self-check before any tool starts and the check resumes afterward',{timeout:nativeTestTimeout(40000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ let checks=0,originalCheck,notified=false
+ const h=await residentRouterHost(t,async body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input||last==='resident_router_settle')return {text:'Done'}
+   const check=input.events.find(event=>event.kind==='router.self-check')
+   if(check){
+     if(++checks===1){originalCheck=check.id;entered.resolve();await release.promise}
+     return settle(input)
+   }
+   const event=input.events.find(event=>event.source?.text==='Reply immediately')
+   if(!event)return settle(input)
+   if(last==='resident_router_reply'){notified=true;return settle(input)}
+   return call('resident_router_reply',{operationId:'foreground-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,text:'Foreground reply.'})
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true}})
+ await h.service.routerSelfCheck(Date.now())
+ await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ await entered.promise
+ await h.receive(channelMessage('foreground-preempts',{text:'Reply immediately'}))
+ await eventually(()=>h.sent.some(row=>row.text==='Foreground reply.'),'foreground reply while the original check is still stalled')
+ release.resolve()
+ await h.service.whenIdle()
+ assert.equal(notified,true)
+ assert.equal(checks,2)
+ const native=await h.host.ctx.sessionPersistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
+ const checksInJournal=native.entries.filter(entry=>entry.customType==='night.business-input'&&entry.details?.source?.eventIds?.includes(originalCheck))
+ assert.equal(checksInJournal.length,2)
+ assert.notEqual(checksInJournal[0].details.packetId,checksInJournal[1].details.packetId)
+ assert.equal(h.sent.length,1)
 })
 
 test('slow Work attachment preparation does not keep the shared Router from later input',{timeout:nativeTestTimeout(40000)},async t=>{
