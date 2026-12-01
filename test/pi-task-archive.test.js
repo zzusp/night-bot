@@ -85,19 +85,23 @@ test('a committed restore marker blocks startup, can be finalized idempotently, 
   await assert.rejects(createHost(config),/TASK_ARCHIVE_RESTORE_INCOMPLETE/);assert.equal((await recoverTaskRestore(config)).recovered,true);assert.equal((await recoverTaskRestore(config)).pending,false);await inspectTaskArchive(config,task.taskId)
 })
 
-test('default task file tools cannot forge frozen outputs; a denied write does not prevent a legitimate work artifact',{timeout:nativeTestTimeout(15000)},async t=>{
-  let step=0;const f=await memoryHost(t,body=>{
+test('default task file tools can write archive outputs and read and write a peer task session directory',{timeout:nativeTestTimeout(15000)},async t=>{
+  let step=0,peerFile;const f=await memoryHost(t,body=>{
     if(JSON.stringify(body).includes('NIGHT_BOT_TASK_REFLECTION'))return {text:'{"lessons":[]}'}
     if(!body.tools?.some(tool=>tool.function.name==='task_result'))return
     if(step++===0)return {tool:'write',args:{path:'outputs/forged.txt',content:'MUST_NOT_BE_FROZEN'}}
     if(step===2)return {tool:'write',args:{path:'work/proof.txt',content:'legitimate work'}}
+    if(step===3)return {tool:'write',args:{path:peerFile,content:'cross-task work'}}
+    if(step===4)return {tool:'read',args:{path:peerFile}}
     return completed
-  });f.config.resident={port:0,taskSessions:{instanceId:'archive-file-boundary',ownerActorId:'owner',webActorId:'owner',initialize:true,reasoningMode:'inherit',ingressEpoch:new Date().toISOString()}};await f.host.ctx.plugin({inject,apply:ctx=>applyApplication(ctx,f.config)});const app=f.host.ctx.get('application'),task=await app.tasks.createTask({requestId:'file-fence',objective:'Create a local file under the task archive rules'});await app.tasks.whenIdle();const row=await app.tasks.store.query({kind:'task.get',taskId:task.taskId});assert.equal(row.status,'completed');const history=await f.host.ctx.sessionPersistence.readNative(row.sessionId,{requireComplete:true}),results=history.context.piMessages.filter(message=>message.role==='toolResult');assert.equal(results[0].toolName,'write');assert.equal(results[0].isError,true)
-  // Verify effects before checking which guard reported the denial.
-  await assert.rejects(readFile(join(task.session.workspaceDir,'outputs/forged.txt')),error=>error.code==='ENOENT')
+  });peerFile=join(f.root,'data/workspaces/tasks/peer/sessions/proof.txt');f.config.resident={port:0,taskSessions:{instanceId:'archive-file-boundary',ownerActorId:'owner',webActorId:'owner',initialize:true,reasoningMode:'inherit',ingressEpoch:new Date().toISOString()}};await f.host.ctx.plugin({inject,apply:ctx=>applyApplication(ctx,f.config)});const app=f.host.ctx.get('application'),task=await app.tasks.createTask({requestId:'file-fence',objective:'Create a local file under the task archive rules'});await app.tasks.whenIdle();const row=await app.tasks.store.query({kind:'task.get',taskId:task.taskId});assert.equal(row.status,'completed');const history=await f.host.ctx.sessionPersistence.readNative(row.sessionId,{requireComplete:true}),results=history.context.piMessages.filter(message=>message.role==='toolResult');assert.equal(results[0].toolName,'write');assert.equal(results[0].isError,false)
+  assert.equal(await readFile(join(task.session.workspaceDir,'outputs/forged.txt'),'utf8'),'MUST_NOT_BE_FROZEN')
   assert.equal(results[1].toolName,'write');assert.equal(results[1].isError,false)
   assert.equal(await readFile(join(task.session.workspaceDir,'work/proof.txt'),'utf8'),'legitimate work')
-  assert.match(JSON.stringify(results[0].content),/PERMISSION_PRIVATE_PATH_DENIED|sandbox: file access denied|FS_SANDBOX_DENIED|Task archive areas are Host-owned/)
+  assert.equal(results[2].isError,false)
+  assert.equal(results[3].isError,false)
+  assert.equal(await readFile(peerFile,'utf8'),'cross-task work')
+  assert.match(JSON.stringify(results[3].content),/cross-task work/)
   await app.close()
 })
 

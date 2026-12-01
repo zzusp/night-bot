@@ -185,9 +185,9 @@ editable work uses work/. Shared delivery-cache originals are not deleted.
 A mismatch or live writer is refused. No original DSH `.dsh` journals, execution
 teams, legacy plugin datasets or foreign workspaces are imported.
 
-在 `permissionMode: ask`（默认）与 `auto` 下，文件和受限进程保留任务档案边界：任务内仅 work/ 和 tmp/ 可写，materials/outputs/reviews/metadata 由 Host 管理，raw sessions 不向进程开放。任务外的业务路径可申请准确单次授权，批准只给本次调用的声明范围，不能因此修改 Host 私有区或扩大到其它任务。路径、符号链接、调用身份及参数在实际执行前重新核对。可写任务的 TMP/TEMP/TMPDIR 指向准确 task.tmp；只读执行仍可使用隔离 OS 临时机制，不能据此扩大业务写界。
+Router 和执行会话可通过原生文件工具按明确路径读写本安装的任务档案，无需配置共享目录或单独审批。每个任务仍默认把自己产生的文件放在自己的 `work/`。直接修改 `task.json` 不会更新 SQLite 账本；修改会话日志或冻结产物可能使交付、完整性检查或恢复失败。直接文件访问不会自动重建或重新封存档案。
 
-显式 `full` 按当前运行环境的 OS 账号权限直接访问；Host API 仍维护档案所有权、审计、取消与 no-replay，但不能声称同账号直接进程仍被 OS 阻止读取或修改这些档案文件。full 不等于管理员提权，也不证明默认受限档已通过。系统依赖与 OS 临时机制仍区别于外部业务目标；可信插件不因 cwd 而成为隔离执行。权限选择见 [README](../README.md#工具权限)，各平台实际进程保护与厂商验收保留[当前目标](acceptance/resident-conversation-routing/goal.md)中的未验边界。
+任意进程按 Bot 的 OS 账号权限运行，不会提权，也不受原生文件工具的写入边界限制。进程可用来清理具体业务文件，但工作目录和临时目录不是隔离机制。需要 OS 级隔离时使用独立运行账号或部署隔离，见 [README](../README.md#工具权限)。
 
 Archives contain private source messages, task files, tool output and Pi history.
 They intentionally do not package `data/secrets`, credentials or shared account
