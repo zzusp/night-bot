@@ -1161,3 +1161,39 @@ test('oversized self-check authorizes only smaller subsets after its original ev
  const otherFailure=await finish(await submit(oversized,['b'],'smaller-b'),'ROUTER_SELF_CHECK_FAILED')
  await assert.rejects(submit(otherFailure,['b'],'other-failure'),/ROUTER_SELF_CHECK_SCOPE/)
 })
+
+test('self-check overlap returns receipt members and preserves Router control of the remainder',async t=>{
+ const f=await fixture(t,{channel:'im'})
+ await f.plan({dependencies:[],tasks:['a','b','c'].map(taskId=>({taskId,request:'Verify '+taskId,ownerActorId:'alice',groupId:f.conversationId}))})
+ const now=Date.now(),identity={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.self-check.tick',{now})
+ await f.command('router.self-check.tick',{now:now+3600000})
+ const check=(await f.query('router.inbox',identity)).find(row=>row.kind==='router.self-check')
+ const submit=async(event,taskIds,operationId,mode)=>(await f.command('router.lookup.submit',{...identity,selfCheckEventId:event.id,taskIds,operationId,...mode?{mode}:{}})).result
+ const first=(await submit(check,['a','b','c'],'bulk')).lookup
+ const fail=async lookup=>(await f.command('router.lookup.complete',{...identity,lookupId:lookup.id,status:'failed',selfCheckDiagnostics:{timings:{collect:1},stage:'collect',code:'ROUTER_SELF_CHECK_INPUT_TOO_LARGE'}})).result.event
+ const failed=await fail(first)
+ const [left,right]=await Promise.all([submit(failed,['a','b'],'ab'),submit(failed,['b','c'],'bc')])
+ assert.ok(left.lookup)
+ assert.deepEqual(right,{status:'overlapping',acceptedTaskIds:[],overlappingTaskIds:['b']})
+ assert.deepEqual(await submit(failed,['b','c'],'bc'),right)
+ assert.deepEqual((await f.query('router.lookup.pending')).map(row=>row.taskIds),[['a','b']])
+ const c=(await submit(failed,['c'],'c')).lookup
+ await assert.rejects(submit(failed,['c'],'too-early-summary','summary'),/ROUTER_SELF_CHECK_SCOPE/)
+ const failedC=await fail(c)
+ const {lookup:summary}=await submit(failedC,['c'],'summary','summary')
+ assert.equal(summary.mode,'summary')
+ await assert.rejects(submit(failedC,['b'],'foreign-summary','summary'),/ROUTER_SELF_CHECK_SCOPE/)
+ const task=await f.query('task.get',{taskId:'c'})
+ const snapshots=[{taskId:'c',status:task.status,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0,runSequence:task.runSequence??0,leaseEpoch:task.leaseEpoch??0}]
+ const complete=async(lookup,extra={})=>(await f.command('router.lookup.complete',{...identity,lookupId:lookup.id,status:'completed',summary:'Ledger or page evidence',limitations:[],snapshots,...extra})).result.event
+ const preview=await complete(summary)
+ const {lookup:page}=await submit(preview,['c'],'page','evidence-page')
+ assert.equal(page.cursor,undefined)
+ const firstPage=await complete(page,{nextCursor:'entry-1'})
+ assert.equal(firstPage.lookupResult.nextCursor,'entry-1')
+ const {lookup:second}=await submit(firstPage,['c'],'second-page','evidence-page')
+ assert.equal(second.cursor,'entry-1')
+ const last=await complete(second,{nextCursor:null})
+ await assert.rejects(submit(last,['c'],'past-end','evidence-page'),/ROUTER_SELF_CHECK_SCOPE/)
+})

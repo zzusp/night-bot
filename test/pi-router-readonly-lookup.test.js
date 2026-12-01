@@ -566,3 +566,59 @@ test('date-based arrangement question without a task reference uses the durable 
  assert.match(results[4].limitations.join(' '),/含敏感信息/)
  assert.deepEqual([results[0],results[1],results[3]].map(result=>result.limitations),[[],[],[]])
 })
+
+test('single oversized self-check can review ledger first then paginate committed evidence',{timeout:nativeTestTimeout(30000)},async t=>{
+ const {createRouterReadonlyLookups}=await import('../src/channels/router-readonly-lookup.js')
+ const sent=[],results=new Map(),lookupRows=new Map()
+ const taskId='one-rich-task',sessionId='rich-journal'
+ const binding={taskId,sessionId,requirementRevision:1,controlRevision:1,leaseEpoch:1}
+ const task={...binding,conversationId:'room',groupId:'room',title:'核查输出',status:'completed',
+  objective:'核'.repeat(512),lastDecision:{summary:'查'.repeat(512)},completion:{summary:'结'.repeat(512)}}
+ const source={id:'start',type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',taskSession:binding}}}
+ const tail=Array.from({length:2},(_,i)=>({id:'output-'+i,type:'message',message:{role:'toolResult',content:[{type:'text',text:String(i)+String.fromCharCode(0).repeat(1199)}]}}))
+ let historyReads=0
+ const persistence={stat:async()=>true,readNative:async()=>{
+  historyReads++
+  return {audit:[{domain:'task',kind:'identity',payload:{taskId,sessionId}}],entries:[source,...tail],context:{projection:{entries:tail.map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}}
+ }}
+ const h=await residentRouterHost(t,body=>{
+  if(!system(body).includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))return {text:'No work'}
+  const input=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+  sent.push({mode:input.evidenceMode,progress:input.tasks[0].progress})
+  return {text:'{"summary":"Reviewed the bounded fixture input.","limitations":[]}'}
+ })
+ const base=h.host.ctx
+ const worker=createRouterReadonlyLookups({ctx:{nativePiProvider:base.nativePiProvider,logger:base.logger,get:name=>name==='sessionPersistence'?persistence:base.get(name)},
+  models:()=>h.config.model,schedule:()=>{},
+  query:async(kind,args)=>kind==='task.get'?task:{result:lookupRows.get(args.operationId)},
+  command:async(kind,args)=>{
+   if(kind==='router.lookup.complete')results.set(args.lookupId,args)
+   return {result:{}}
+  }})
+ t.after(()=>worker.close())
+ async function submit(id,extra){
+  lookupRows.set(id,{lookup:{id,conversationId:'room',state:'pending',selfCheckEventId:'fixture-'+id,taskIds:[taskId],
+   createdAt:new Date().toISOString(),deadlineAt:new Date(Date.now()+3600000).toISOString(),...extra}})
+  const receipt=await worker.submit({operationId:id,conversationId:'room'})
+  assert.deepEqual(receipt.acceptedTaskIds,[taskId])
+  return eventually(()=>results.get(id),'self-check result '+id)
+ }
+ const oversized=await submit('full')
+ assert.equal(oversized.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
+ assert.equal(sent.length,0)
+ const summary=await submit('summary',{mode:'summary'})
+ assert.equal(summary.status,'completed')
+ assert.equal(historyReads,1,'the summary does not read execution history')
+ assert.deepEqual(sent[0],{mode:'summary',progress:{coverage:'ledger-only',activities:[]}})
+ const page=await submit('page-1',{mode:'evidence-page'})
+ assert.equal(page.nextCursor,'output-1')
+ const last=await submit('page-2',{mode:'evidence-page',cursor:page.nextCursor})
+ assert.equal(last.nextCursor,null)
+ assert.deepEqual(sent.slice(1).map(row=>[row.mode,row.progress.activities.length,row.progress.activities[0].textPreview[0]]),
+  [['evidence-page',1,'1'],['evidence-page',1,'0']])
+ lookupRows.set('overlap',{status:'overlapping',acceptedTaskIds:[],overlappingTaskIds:[taskId]})
+ assert.deepEqual(await worker.submit({operationId:'overlap',conversationId:'room'}),
+  {status:'overlapping',acceptedTaskIds:[],overlappingTaskIds:[taskId],readOnly:true})
+ assert.equal(sent.length,3)
+ await worker.close()
+})

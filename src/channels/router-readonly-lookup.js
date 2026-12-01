@@ -75,20 +75,24 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  }
  async function collect(lookup,taskIds,signal){
   const tasks=[],diagnostics=[]
+  const summaryOnly=lookup.mode==='summary',evidencePage=lookup.mode==='evidence-page'
+  let nextCursor=null
   for(const taskId of taskIds){
    signal.throwIfAborted()
    const task=await query('task.get',{taskId})
     signal.throwIfAborted()
    const scope=task?.metadata?.routerOwned?await query('router.work-scope',{taskId}):lookup.selfCheckEventId?selfCheckTaskScope(task):task?.groupId
    if(!task||scope!==lookup.conversationId)fail('ROUTER_LOOKUP_TASK_SCOPE')
-   const progress=await routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:2}).catch(error=>{
+   const progress=summaryOnly?{coverage:'ledger-only',activities:[]}:await routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:evidencePage?1:2,cursor:lookup.cursor}).catch(error=>{
      if(!transientHistory.has(error.code))throw error
      if(!lookup.selfCheckEventId&&!diagnostics.length)diagnostics.push({stage:'history',code:error.code})
      return {coverage:'unavailable',activities:[]}
    })
     signal.throwIfAborted()
-   tasks.push({...version(task),title:task.title,status:task.status,control:task.control,observedAt:new Date().toISOString(),
-    ...(lookup.selfCheckEventId?{objective:task.objective?.slice(0,512),drained:task.drained,recovering:task.recovering,
+   nextCursor=progress.nextCursor??null
+   const ledgerTextLimit=evidencePage?200:512
+   tasks.push({...version(task),title:lookup.mode?task.title?.slice(0,200):task.title,status:task.status,control:task.control,observedAt:new Date().toISOString(),
+    ...(lookup.selfCheckEventId?{objective:task.objective?.slice(0,ledgerTextLimit),drained:task.drained,recovering:task.recovering,
      dependenciesReady:task.dependenciesReady,milestoneDeliveryPending:task.milestoneDeliveryPending===true,
      pendingQuestion:task.humanRequests?.some(row=>row.status==='waiting-reply')===true,
      pendingDialogue:task.dialogue?.some(row=>!row.reply&&!row.replyError)===true,
@@ -96,13 +100,13 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
      decisionUntil:task.lastDecision?.decision?.until??null,
      goalDeliveredAt:task.completion?.goalDeliveredAt??null,
      completionAction:task.completion?.result?.action??null}:{}),
-    decision:task.lastDecision?{action:task.lastDecision.action,summary:task.lastDecision.summary?.slice(0,512)}:null,
-    result:task.completion?.summary?.slice(0,512)??null,progress:{coverage:progress.coverage,activities:progress.activities.map(row=>({at:row.at,kind:row.kind,textPreview:row.textPreview,verification:row.verification,truncated:row.truncated}))}})
+    decision:task.lastDecision?{action:task.lastDecision.action,summary:task.lastDecision.summary?.slice(0,ledgerTextLimit)}:null,
+    result:task.completion?.summary?.slice(0,ledgerTextLimit)??null,progress:{coverage:progress.coverage,activities:progress.activities.map(row=>({at:row.at,kind:row.kind,textPreview:row.textPreview,verification:row.verification,truncated:row.truncated}))}})
   }
-  const body=JSON.stringify({tasks})
+  const body=JSON.stringify({tasks,...lookup.mode?{evidenceMode:lookup.mode}:{}})
   if(Buffer.byteLength(body)>16384)fail(lookup.selfCheckEventId?'ROUTER_SELF_CHECK_INPUT_TOO_LARGE':'ROUTER_LOOKUP_INPUT_UNAVAILABLE')
   if(containsSecret(body))fail(lookup.selfCheckEventId?'ROUTER_SELF_CHECK_INPUT_SENSITIVE':'ROUTER_LOOKUP_INPUT_UNAVAILABLE')
-  return {tasks,body,diagnostics}
+  return {tasks,body,diagnostics,nextCursor}
  }
  async function infer(body,signal,systemPrompt=prompt,schema=answerSchema){
    signal.throwIfAborted()
@@ -180,8 +184,9 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
    if(closed)return Promise.reject(Object.assign(Error('ROUTER_LOOKUP_CLOSED'),{code:'ROUTER_LOOKUP_CLOSED'}))
    const pending=(async()=>{
     await command('router.lookup.submit',args,args.operationId)
-    const lookup=(await query('router.action',{conversationId:args.conversationId,operationId:args.operationId})).result.lookup
-    const queue=queueFor(lookup)
+    const receipt=(await query('router.action',{conversationId:args.conversationId,operationId:args.operationId})).result
+    if(receipt.status==='overlapping')return {...receipt,readOnly:true}
+    const {lookup}=receipt,queue=queueFor(lookup)
     if(lookup.state==='pending'&&!queue.has(lookup.id)){
      const selfCheck=!!lookup.selfCheckEventId
      let stage='queue',stageAt=Date.parse(lookup.createdAt),failureCode
@@ -196,7 +201,10 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
        try{
         const input=await collect(lookup,lookup.taskIds,signal)
         changeStage('summary')
-        return {...await infer(input.body,signal,selfCheckPrompt),snapshots:input.tasks.map(version)}
+        const scopeRule=lookup.mode==='summary'?' 本次只读账本，未读执行日志；不得把账本陈述当成已核验的执行证据。'
+         :lookup.mode==='evidence-page'?' 本次只核对一段已提交的执行记录，不把这一段当成全量证据。':''
+        return {...await infer(input.body,signal,selfCheckPrompt+scopeRule),snapshots:input.tasks.map(version),
+         ...lookup.mode==='evidence-page'?{nextCursor:input.nextCursor}:{}}
        }catch(error){
         failureCode=typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)?error.code:'ROUTER_SELF_CHECK_FAILED'
         throw error
@@ -214,7 +222,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
       throw error
      }
     }
-    return {lookupId:lookup.id,status:lookup.state,readOnly:true}
+    return {lookupId:lookup.id,status:lookup.state,readOnly:true,...lookup.selfCheckEventId?{acceptedTaskIds:lookup.taskIds,...lookup.mode?{mode:lookup.mode}:{}}:{}}
    })()
    submitting.add(pending);void pending.then(()=>submitting.delete(pending),()=>submitting.delete(pending))
    return pending
