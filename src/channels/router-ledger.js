@@ -18,6 +18,8 @@ export const routerTables = ['conversations','router_inbox','triage','source_lin
 export const routerWorkSchema = `
 CREATE TABLE IF NOT EXISTS dynamic_router_work_routes(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
 CREATE INDEX IF NOT EXISTS dynamic_router_work_conversation ON dynamic_router_work_routes(json_extract(body,'$.conversationId'));
+CREATE INDEX IF NOT EXISTS dynamic_dependency_late_completion ON dynamic_dependencies(json_extract(body,'$.lateCompletionEventId'))
+ WHERE json_extract(body,'$.lateCompletionEventId') IS NOT NULL;
 `
 export const routerSchema = routerTables.map(name => `CREATE TABLE IF NOT EXISTS dynamic_${name}(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));`).join('\n') + `
 ${sourceHistorySchema}
@@ -444,9 +446,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const {taskId,prerequisiteTaskId,conversationId,authorizationSourceId,authorizationSourceVersion}=edge
     const task=read('tasks',taskId,true),prior=read('tasks',prerequisiteTaskId,true),source=read('sources',authorizationSourceId,true)
     if(!task||!prior||taskScope(task)!==conversationId||taskScope(prior)!==conversationId||task.status!=='active'
-      ||task.archivedAt||prior.archivedAt||task.ownerActorId!==prior.ownerActorId
+      ||task.archivedAt||prior.archivedAt
       ||edge.requirementRevision!==task.requirementRevision||edge.controlRevision!==task.controlRevision
       ||edge.arrangementRevision!==(task.arrangementRevision??1)||edge.prerequisiteRequirementRevision!==prior.requirementRevision)return
+    // A same-conversation dependency can join work requested by different people.
+    // Each side must still have its own current origin and owner binding.
     const validOrigin=(owner,origin)=>origin&&origin.channel!=='internal'&&origin.groupId===conversationId&&origin.actorId===owner.ownerActorId
       &&owner.sourceRefs?.includes(origin.sourceId)&&!origin.retracted&&!origin.authorizationRevoked&&latest(origin)
     if(source?.version!==authorizationSourceVersion||!validOrigin(task,source))return

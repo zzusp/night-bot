@@ -97,6 +97,58 @@ test('a late dependency receives the original silent completion exactly once',as
   assert.equal((await f.query('notification.list')).length,0)
 })
 
+test('late dependency pairs two independently authorized owners without widening Router scope',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  const work=(taskId,reportsFinal)=>({taskId,request:'Work '+taskId,workRole:'general',reportsFinal})
+  await f.plan({tasks:[work('a',false),work('reporter',true)],dependencies:[]})
+  const {event}=await f.complete()
+  const sourceId='source-b'
+  await f.command('source.record-direct',{routeDirect:true,source:{sourceId,groupId:f.conversationId,messageId:'new-order',actorId:'bob',version:1,
+    channel:'chat-room',text:'Use A when ready'},conversation:{conversationId:f.conversationId}})
+  const scope={conversationId:f.conversationId,generation:f.generation,sourceId,messageVersion:1}
+  const inbox=()=>f.query('router.inbox',{conversationId:f.conversationId})
+  const dependencies=[{taskId:'b',prerequisiteTaskId:'a',condition:'Use specific evidence'}]
+  await f.plan({sourceId,operationId:'late-bob',tasks:[{taskId:'b',request:'Use the verified result'}],dependencies})
+  const [review]= (await inbox()).filter(row=>row.kind==='router.dependency-recheck')
+  assert.equal(review.dependencyReviewState,'ready')
+  assert.equal(review.dependencyRecheck.sourceId,sourceId)
+  assert.equal(review.dependencyRecheck.completionEventId,event.id)
+  assert.equal((await f.query('task.get',{taskId:'a'})).ownerActorId,'alice')
+  assert.equal((await f.query('task.get',{taskId:'b'})).ownerActorId,'bob')
+  const read=taskId=>f.query('router.dependency-recheck.task',{...scope,eventId:review.id,taskId})
+  assert.deepEqual((await read('a')).task.completion.result.evidence,['proof:a'])
+  await assert.rejects(read('reporter'),/ROUTER_DEPENDENCY_RECHECK_SCOPE/)
+  await assert.rejects(f.query('router.dependency-recheck.task',{conversationId:'other-room',eventId:review.id,taskId:'a'}),/ROUTER_DEPENDENCY_RECHECK_SCOPE/)
+  const evaluation=await f.evaluation({recheckEventId:review.id})
+  await assert.rejects(f.command('router.evaluate',{...evaluation,operationId:'forged-proof',evidence:['proof:unrelated']}),/ROUTER_EVIDENCE_REFERENCE_INVALID/)
+  await f.command('router.evaluate',evaluation)
+  await f.command('router.settle',{...scope,operationId:'settle:'+review.id,recheckEventId:review.id,eventIds:[review.id]})
+  assert.equal((await f.command('task.claim',{taskId:'b'})).result.task.taskId,'b')
+  assert.equal((await f.query('notification.list')).length,0)
+
+  // Reuse the same prerequisite for another downstream under Bob, then revoke Alice’s original authority.
+  await f.plan({sourceId,operationId:'late-second',tasks:[{taskId:'c',request:'Recheck the original proof'}],dependencies:[{...dependencies[0],taskId:'c'}]})
+  const [second]= (await inbox()).filter(row=>row.kind==='router.dependency-recheck')
+  assert.equal(second.dependencyReviewState,'ready')
+  await f.command('source.record-direct',{source:{sourceId:'alice-retracted',groupId:f.conversationId,messageId:'user-order',actorId:'alice',version:2,
+    channel:'chat-room',text:'[Withdrawn]',retracted:true}})
+  assert.equal((await inbox()).find(row=>row.id===second.id).dependencyReviewState,'stale')
+  await assert.rejects(f.query('router.dependency-recheck.task',{...scope,eventId:second.id,taskId:'a'}),/ROUTER_DEPENDENCY_RECHECK_STALE/)
+  await assert.rejects(f.command('task.claim',{taskId:'c'}),/DEPENDENC/)
+})
+
+test('late dependency settlement lookup uses its completion index after reopening existing storage',async t=>{
+  const f=await fixture(t)
+  const legacy=new DatabaseSync(f.dbPath)
+  try{legacy.exec('DROP INDEX dynamic_dependency_late_completion')}finally{legacy.close()}
+  await f.reopen()
+  const db=new DatabaseSync(f.dbPath,{readOnly:true})
+  try{
+    const [plan]=db.prepare("EXPLAIN QUERY PLAN SELECT body FROM dynamic_dependencies WHERE json_extract(body,'$.lateCompletionEventId')=?").all('completion-event')
+    assert.match(plan.detail,/SEARCH dynamic_dependencies USING INDEX dynamic_dependency_late_completion/)
+  }finally{db.close()}
+})
+
 test('an in-flight ordinary completion owns the first evaluation until it settles',async t=>{
   const f=await fixture(t),scope={conversationId:f.conversationId,generation:f.generation,sourceId:f.sourceId,messageVersion:1}
   const inbox=()=>f.query('router.inbox',{conversationId:f.conversationId})
