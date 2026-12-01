@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {createServer} from 'node:http'
 import {openSharedResources,sharedImportRequested,sharedForwardRequested,sharedKnowledgePublicationRequested} from '../src/shared-resources/store.js'
-import {createSharedOperatorAuth,createSharedOperatorHttp,readSharedOperatorToken,SHARED_OPERATOR_ROUTE} from '../src/shared-resources/operator.js'
+import {createSharedOperatorAuth,createSharedOperatorHttp,readSharedOperatorToken,SHARED_OPERATOR_ROUTE,SHARED_UPLOAD_METADATA} from '../src/shared-resources/operator.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
@@ -118,6 +118,17 @@ test('local operator API requires its capability and returns original bytes as a
  assert.match(download.headers.get('content-disposition'),/^attachment;/)
  assert.equal(download.headers.get('x-night-resource-sha256'),entry.sha256)
  assert.equal(await download.text(),'id,name\n1,Example')
+ const upload=(body,name)=>fetch(address,{method:'POST',duplex:'half',headers:{...headers,
+  'content-type':'application/octet-stream',
+  [SHARED_UPLOAD_METADATA]:Buffer.from(JSON.stringify({action:'publish',kind:'file',name,fileName:'stream.bin'})).toString('base64url')},body})
+ const streamed=await upload((async function*(){yield Buffer.from([0,1]);yield Buffer.from([2,255])})(),'Streamed')
+ assert.equal(streamed.status,200)
+ const streamedEntry=await streamed.json(), streamedRead=await request({action:'read',id:streamedEntry.id,version:1},headers)
+ assert.deepEqual(Buffer.from(await streamedRead.arrayBuffer()),Buffer.from([0,1,2,255]))
+ const disallowed=await upload((async function*(){yield Buffer.from(token.slice(0,30));yield Buffer.from(token.slice(30))})(),'Secret')
+ assert.equal(disallowed.status,400)
+ assert.deepEqual(await disallowed.json(),{error:'SHARED_INVALID'})
+
 })
 
 test('shared files and knowledge preserve versions, provenance, instance-wide access and withdrawal across restart',async t=>{

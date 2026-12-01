@@ -2132,7 +2132,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
           }
           return {result:{notification,notifications,...assessmentConversationId?{assessmentConversationId}:{}},dispatchEligible:false}
         }
-        if(notification.kind==='cross-channel-reply'&&!routerLedger.crossChannelSourceCurrent(notification.payload.crossChannelRequest)){
+        if(notification.kind==='cross-channel-reply'&&!routerLedger.crossChannelSourceCurrent(notification.payload.crossChannelRequest,notification.payload.crossChannelFileSelection)){
           notification.state='superseded';notification.updatedAt=stamp
           put('dynamic_notifications',notification);return changed({notification})
         }

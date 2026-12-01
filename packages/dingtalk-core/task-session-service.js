@@ -1,6 +1,6 @@
 import {withRouterPrinciplesVersion} from '../../src/settings/execution-principles.js'
 import {createRouterOutcomeAssessment} from '../../src/channels/router-outcome-assessment.js'
-import {crossChannelReplyId,reassessedReplyId,hasNamedDeliveryDestination} from '../../src/channels/router-task-context.js'
+import {crossChannelReplyId,reassessedReplyId} from '../../src/channels/router-task-context.js'
 import {routerTaskProgress} from '../../src/channels/router-progress.js'
 import {createMessageCorrection} from '../../src/channels/message-correction.js'
 import {currentTaskMilestone,taskMilestoneId} from '../../src/tasks/milestone-notification.js'
@@ -10,6 +10,8 @@ import {mapIndependentReads} from '../../src/runtime/parallel-read.js'
 import {inspectionVersion,taskInspectionReason,inspectionHoldsExecution,taskProviderFailureLabels} from '../../src/tasks/inspection.js'
 import {cancelNotificationBeforeSend} from './notification-delivery.js'
 import {bindTaskMaterialPaths,resolveTaskMaterialPaths} from '../../src/tasks/material-paths.js'
+import {MAX_TASK_ATTACHMENT_BYTES,MAX_TASK_ATTACHMENT_INLINE_BYTES,TASK_ATTACHMENT_TIMEOUT_MS} from '../../src/tasks/material-limits.js'
+import {hashBoundedRegularFile} from '../../src/runtime/bounded-regular-file.js'
 import {SessionManager} from '@earendil-works/pi-coding-agent'
 import {committedLiveSupplementAdmissions} from '../../src/tasks/input-origin.js'
 import {assertPiTaskBackend} from '../../src/runtime/pi-task-backend.js'
@@ -61,8 +63,8 @@ import {assertConversationReply,assertNoConversationReplySecrets,replyInternalTa
 import { taskExecutionContext } from './execution-context.js'
 import { assertTaskContextSemantics } from './task-input-contract.js'
 import { projectTaskTimeline, readTaskLifecycle } from './task-execution-timeline.js'
-import { createTaskArtifactFiles,readTaskWorkFile } from './task-artifact-files.js'
-import { MAX_SHARED_FILE_BYTES,openSharedResources,parseSharedDirective,sharedKnowledgePublicationRequested,sharedImportRequested } from '../../src/shared-resources/store.js'
+import { createTaskArtifactFiles,openTaskWorkFile } from './task-artifact-files.js'
+import { openSharedResources,parseSharedDirective,sharedKnowledgePublicationRequested,sharedImportRequested } from '../../src/shared-resources/store.js'
 import { withTaskFileNotifications } from './task-final-delivery.js'
 export { taskExecutionContext } from './execution-context.js'
 
@@ -132,7 +134,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if (!suppliedStore) await store.close()
     throw error
   }
-  const deliveryFiles = createTaskArtifactFiles({ root: join(root, 'delivery-files'),getTaskDirectories:async taskId=>taskDirectories(root,taskId,{task:await requireTask(taskId)}) })
+  const deliveryFiles = createTaskArtifactFiles({ root: join(root, 'delivery-files'),maxSharedFileBytes:Number.MAX_SAFE_INTEGER,getTaskDirectories:async taskId=>taskDirectories(root,taskId,{task:await requireTask(taskId)}) })
   const sharedPath=ctx.get('runtimePaths')?.state
   const shared=sharedPath&&dirname(resolve(config.dbPath))===resolve(sharedPath)
     ?openSharedResources({dbPath:join(sharedPath,'shared-resources.sqlite'),instanceId:config.instanceId}):undefined
@@ -468,14 +470,14 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(!shared)fail('SHARED_UNAVAILABLE')
     const task=await requireTask(taskId)
     if(!reportedWorkFile(task,source,requirementRevision,path))fail('SHARED_REPORTED_FILE_UNAVAILABLE')
-    const file=await readSharedWorkFile(task,path)
+    const file=await readSharedWorkFile(task,path,exec.signal)
     if(!reportedWorkFile(await requireTask(taskId),source,requirementRevision,path))fail('SHARED_REPORTED_FILE_UNAVAILABLE')
     await validate()
     exec.signal.throwIfAborted()
     return commitSharedImport(source,task,{name,indexPath},file)
   }
-  async function readSharedWorkFile(task,path){
-    try{return await readTaskWorkFile(await taskWorkspace(root,task.taskId,task),path.slice('work/'.length),MAX_SHARED_FILE_BYTES)}
+  async function readSharedWorkFile(task,path,signal){
+    try{return await openTaskWorkFile(await taskWorkspace(root,task.taskId,task),path.slice('work/'.length),signal)}
     catch(error){
       if(error?.code==='ENOENT')fail('SHARED_FILE_NOT_FOUND')
       if(String(error?.code).startsWith('TASK_ARTIFACT_'))fail('SHARED_FILE_INVALID')
@@ -486,7 +488,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const operation='shared-import:'+hash([source.groupId,source.sourceId,source.version])
     const {result}=shared.execute({actorId:source.actorId,conversationId:task.groupId??'local-task'},
       {action:'import',name:args.name,indexPath:args.indexPath,fileName:file.fileName},
-      {source:sharedAttribution(source,task),operation,bytes:file.bytes})
+      {source:sharedAttribution(source,task),operation,file:file.file})
     return shared.verifyImport(result)
   }
   function sharedAttribution(source,task){return {sourceId:source.sourceId,version:source.version,taskId:task.taskId}}
@@ -494,7 +496,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(!shared)fail('SHARED_UNAVAILABLE')
     const principal={actorId:agent.id,conversationId:proof.conversationId}
     const {operationId,file,...request}=args
-    let bytes,verifyFile
+    let inputFile,verifyFile
     if(file){
       if(request.action!=='update'||!file.path.startsWith('work/'))fail('SHARED_INVALID')
       const task=await requireTask(file.taskId)
@@ -507,12 +509,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       await verifyFile()
       const material=await readSharedWorkFile(task,file.path)
-      bytes=material.bytes;request.fileName=material.fileName;request.kind='file'
+      inputFile=material.file;request.fileName=material.fileName;request.kind='file'
     }
     await verifyFile?.()
     await validate()
     if(operationId&&ctx.get('permissionPresets')?.authorizeMemoryWrite(agent)!==true)fail('SHARED_FORBIDDEN')
-    const {result,duplicate}=shared.execute(principal,request,{source:{kind:'router-maintenance',...proof,...file?{file}:{}},operation:operationId,bytes,patchExisting:request.action==='update'})
+    const {result,duplicate}=shared.execute(principal,request,{source:{kind:'router-maintenance',...proof,...file?{file}:{}},operation:operationId,file:inputFile,patchExisting:request.action==='update'})
     return {...result,ok:true,...operationId?{persisted:true}:{},...duplicate?{duplicate:true}:{}}
   }
   async function taskSharedResource(binding,args,signal){
@@ -539,15 +541,15 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if((byteOffset!==undefined||byteLength!==undefined)&&(args.action!=='read'||!Number.isSafeInteger(byteOffset)||
         byteOffset<0||byteOffset>0&&request.version===undefined||!Number.isSafeInteger(byteLength??8192)||(byteLength??8192)<1||(byteLength??8192)>16384))fail('SHARED_INVALID')
       await guard()
-      const {result,bytes}=shared.execute(principal,request,{source:attribution})
-      if(byteOffset===undefined)return bytes?{...result,originalFile:true}:result
-      if(!bytes||byteOffset>bytes.length)fail('SHARED_INVALID')
-      const slice=bytes.subarray(byteOffset,byteOffset+(byteLength??8192)),next=byteOffset+slice.length
-      return {...result,byteOffset,byteLength:slice.length,contentBase64:slice.toString('base64'),nextByteOffset:next<bytes.length?next:null}
+      const {result,file}=shared.execute(principal,request,{source:attribution,streamFile:true})
+      if(byteOffset===undefined)return file?{...result,originalFile:true}:result
+      if(!file||byteOffset>file.size)fail('SHARED_INVALID')
+      const slice=file.slice(byteOffset,byteLength??8192),next=byteOffset+slice.length
+      return {...result,byteOffset,byteLength:slice.length,contentBase64:slice.toString('base64'),nextByteOffset:next<file.size?next:null}
     }
     if(args.action==='import'){
       if(!sharedImportRequested(source.text,args.path))fail('SHARED_IMPORT_REQUEST_REQUIRED')
-      const file=await readSharedWorkFile(task,args.path)
+      const file=await readSharedWorkFile(task,args.path,signal)
       await guard()
       return commitSharedImport(source,task,args,file)
     }
@@ -567,10 +569,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     const {path,...request}=directive
     if(path!==undefined&&!['publish','update'].includes(request.action))fail('SHARED_INVALID')
-    let bytes
+    let inputFile
     if(path!==undefined){
       let file
-      try{file=await readTaskWorkFile(await taskWorkspace(root,task.taskId,task),path,MAX_SHARED_FILE_BYTES)}
+      try{file=await openTaskWorkFile(await taskWorkspace(root,task.taskId,task),path,signal)}
       catch(error){
         if(error?.code==='ENOENT')fail('SHARED_FILE_NOT_FOUND')
         if(String(error?.code).startsWith('TASK_ARTIFACT_'))fail('SHARED_FILE_INVALID')
@@ -578,12 +580,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       if(!maintaining&&request.fileName!==undefined&&request.fileName!==file.fileName)fail('SHARED_INVALID')
       request.fileName??=file.fileName
-      bytes=file.bytes
+      inputFile=file.file
     }
     await guard()
     if(request.action==='forward')fail('SHARED_FORWARD_ROUTER_ONLY')
     const operation='shared-resource:'+hash([source.groupId,source.sourceId,source.version,...maintaining?[request.id]:[]])
-    return shared.execute(principal,request,{source:attribution,operation,bytes}).result
+    return shared.execute(principal,request,{source:attribution,operation,file:inputFile}).result
   }
   async function routerPublishShared(source,args,exec,validate){
     if(!shared)fail('SHARED_UNAVAILABLE')
@@ -614,9 +616,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     exec.signal.throwIfAborted()
     const proof={sourceId:source.sourceId,version:source.version}
     const request=directive??shared.resolveNaturalForward(source.text,args,{operation,source:proof})
-    const forwarded=shared.execute(principal,request,{source:proof,operation})
+    const forwarded=shared.execute(principal,request,{source:proof,operation,streamFile:true})
     const platformSource={requestId:operation,sessionId:binding.sessionId,groupId:source.groupId,messageId:source.messageId,messageVersion:source.version,sourceId:source.sourceId}
-    const artifact=await deliveryFiles.register({platformSource,role:'shared-resource',fileName:forwarded.result.fileName,bytes:forwarded.bytes})
+    const artifact=await deliveryFiles.registerSharedStream({platformSource,role:'shared-resource',fileName:forwarded.result.fileName,...forwarded.file},exec.signal)
     await validate()
     exec.signal.throwIfAborted()
     shared.verifyForwardReceipt(operation,{conversationId:source.groupId,sourceId:source.sourceId,version:source.version,sha256:artifact.sha256})
@@ -823,7 +825,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(page.items.length)fail('TASK_SPLIT_EXECUTION_DATA_UNSUPPORTED')
     return {...page,items:undefined,executions:[]}
   }
-  async function materializeSource(taskId, source, {retryUnavailable=false, signal, validate}={}) {
+  async function materializeSource(taskId, source, {retryUnavailable=false, saveOriginal=false, signal, validate}={}) {
     const task = await requireTask(taskId)
     assertTaskWorkspaceReady(task)
     const materialsDirectory = await checkedTaskDirectory(taskFilePath(root, taskId, 'materials'), true)
@@ -851,15 +853,19 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         }
         if (resource.status !== 'read' || resource.complete !== true || typeof resource.path !== 'string'
           || dirname(resource.path) !== materialsDirectory || !/^[a-f0-9]{64}$/.test(resource.sha256 ?? '')
-          || !Number.isSafeInteger(resource.bytes) || resource.bytes < 0 || resource.bytes > 8 * 1024 * 1024) fail('TASK_MATERIAL_PATH_INVALID')
-        let bytes
+          || !Number.isSafeInteger(resource.bytes) || resource.bytes < 0 || (resource.value?.file ? resource.savedOriginal!==true&&resource.bytes>MAX_TASK_ATTACHMENT_BYTES : resource.bytes>MAX_TASK_ATTACHMENT_INLINE_BYTES||resource.savedOriginal!==undefined)) fail('TASK_MATERIAL_PATH_INVALID')
+        let digest
         try {
-          const entry = await lstat(resource.path)
-          if (!entry.isFile() || entry.isSymbolicLink()) fail('TASK_MATERIAL_PATH_INVALID')
-          bytes = await readFile(resource.path)
-        } catch (error) { if (error.code === 'ENOENT') fail('TASK_MATERIAL_CONTENT_MISSING'); throw error }
-        if (bytes.length !== resource.bytes || createHash('sha256').update(bytes).digest('hex') !== resource.sha256
-          || typeof resource.value?.text === 'string' && !bytes.equals(Buffer.from(resource.value.text, 'utf8'))
+          const entry=await lstat(resource.path)
+          if(!entry.isFile()||entry.isSymbolicLink())fail('TASK_MATERIAL_PATH_INVALID')
+          digest = await hashBoundedRegularFile(resource.path,resource.bytes,signal)
+        } catch (error) {
+          if(error.code==='ENOENT')fail('TASK_MATERIAL_CONTENT_MISSING')
+          if(error.code==='BOUNDED_FILE_CHANGED')fail('TASK_MATERIAL_CONTENT_CHANGED')
+          throw error
+        }
+        if (digest !== resource.sha256
+          || typeof resource.value?.text === 'string' && createHash('sha256').update(resource.value.text,'utf8').digest('hex')!==digest
           || resource.value?.image && resource.value.image.path !== resource.path
           || resource.value?.file && (!validMaterialFile(resource.value.file) || resource.value.file.path !== resource.path
             || resource.value.file.bytes !== resource.bytes || resource.value.file.sha256 !== resource.sha256)) fail('TASK_MATERIAL_CONTENT_CHANGED')
@@ -872,38 +878,44 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       return material
     }
+    const publishStaged = async (path, temporary, size, digest, guard) => {
+      await checkedTaskDirectory(materialsDirectory)
+      await guard?.()
+      await link(temporary, path).catch(error => { if (error.code !== 'EEXIST') throw error })
+      const info = await lstat(path)
+      if (!info.isFile() || info.isSymbolicLink()) fail('TASK_MATERIAL_PATH_INVALID')
+      if (await hashBoundedRegularFile(path,size,signal) !== digest) fail('TASK_MATERIAL_CONTENT_CHANGED')
+    }
     const publish = async (path, bytes, guard) => {
       await checkedTaskDirectory(materialsDirectory)
       const temporary = join(materialsDirectory, `.pending-${randomUUID()}`)
       const handle = await open(temporary, 'wx', 0o600)
       try {
         try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
-        await checkedTaskDirectory(materialsDirectory)
-        await guard?.()
-        await link(temporary, path).catch(error => { if (error.code !== 'EEXIST') throw error })
+        await publishStaged(path,temporary,bytes.byteLength,createHash('sha256').update(bytes).digest('hex'),guard)
       } finally { await unlink(temporary) }
-      const info = await lstat(path)
-      if (!info.isFile() || info.isSymbolicLink()) fail('TASK_MATERIAL_PATH_INVALID')
-      if (!(await readFile(path)).equals(bytes)) fail('TASK_MATERIAL_CONTENT_CHANGED')
     }
     // Successful retries extend the immutable snapshot chain; Work and Router
     // share the same latest view. Failed retries do not overwrite prior evidence.
     const nextSnapshot = path => join(materialsDirectory, `source-${hash(['retry-v1',basename(path)]).slice(0,32)}.json`)
+    const advances = (prior,next) => next.status==='read'&&(prior.status==='unavailable'||!prior.value?.file&&next.savedOriginal===true)
     async function readLatest() {
       let current
       for(let path=target;;path=nextSnapshot(path)){
         try{
           const next=await readSnapshot(path)
-          if(current&&!next.resources.some((item,index)=>item.status==='read'&&current.resources[index].status==='unavailable'))fail('TASK_MATERIAL_SNAPSHOT_INVALID')
-          if(current&&current.resources.some((item,index)=>item.status==='read'&&hash(item)!==hash(next.resources[index])))fail('TASK_MATERIAL_SNAPSHOT_INVALID')
+          if(current&&!next.resources.some((item,index)=>advances(current.resources[index],item)))fail('TASK_MATERIAL_SNAPSHOT_INVALID')
+          if(current&&current.resources.some((item,index)=>item.status==='read'&&!advances(item,next.resources[index])&&hash(item)!==hash(next.resources[index])))fail('TASK_MATERIAL_SNAPSHOT_INVALID')
           current=next
         }catch(error){if(error.code!=='ENOENT')throw error;return current}
       }
     }
     const guard=async()=>{await validate?.();signal?.throwIfAborted()}
+    const retry = retryUnavailable||saveOriginal
+    const satisfies = item => item.status==='read'&&(!saveOriginal||source.channel==='web'||item.value?.file)
     const existing = materializationFlights.get(target)
     if (existing) {
-      if(!retryUnavailable&&existing.retryUnavailable){
+      if(!retry&&existing.retry){
         const cached=await readLatest()
         if(cached)return cached
       }
@@ -914,27 +926,55 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         // another caller. Recheck its own binding; keep integrity failures fatal.
         if(!validate||!(error.code==='TASK_SESSION_SOURCE_FORBIDDEN'||existing.signal?.aborted&&error===existing.signal.reason))throw error
         await guard()
-        return materializeSource(taskId,source,{retryUnavailable,signal,validate})
+        return materializeSource(taskId,source,{retryUnavailable,saveOriginal,signal,validate})
       }
-      if(!retryUnavailable||existing.retryUnavailable||!current.resources.some(item=>item.status==='unavailable'))return current
-      return materializeSource(taskId,source,{retryUnavailable,signal,validate})
+      if(!retry||current.resources.every(satisfies)||existing.retry&&(!saveOriginal||existing.saveOriginal))return current
+      return materializeSource(taskId,source,{retryUnavailable,saveOriginal,signal,validate})
     }
     signal?.throwIfAborted()
-    const flight={retryUnavailable,signal,promise:readOrPublish()}
+    const flight={retry,saveOriginal,signal,promise:readOrPublish()}
     materializationFlights.set(target, flight)
     try { return await flight.promise } finally { materializationFlights.delete(target) }
 
     async function readOrPublish() {
       const prior=await readLatest()
-      if(prior&&(!retryUnavailable||prior.resources.every(item=>item.status==='read')))return prior
+      if(prior&&(!retry||prior.resources.every(satisfies)))return prior
       const path=prior?nextSnapshot(prior.path):target,resources=[]
       for (const [index,resource] of (source.resources ?? []).entries()) {
         signal?.throwIfAborted()
         const previous=prior?.resources[index]
-        if(previous?.status==='read'){resources.push(previous);continue}
+        if(previous&&satisfies(previous)){resources.push(previous);continue}
         await guard()
         const operatorFile=source.channel==='web'&&source.actorId===config.webActorId&&source.requestIdentity?.kind==='task-input'&&source.requestIdentity?.action?.taskId===taskId
         if (!operatorFile&&!readResource) { resources.push({ resource, status: 'unavailable', reason: 'resource_reader_not_configured' }); continue }
+        let temporary,staged
+        const saveFile=async(file,chunks)=>{
+          if(temporary||!validMaterialFile(file)||!Number.isSafeInteger(file.size)||file.size<1||!chunks?.[Symbol.asyncIterator])fail('RESOURCE_FILE_DESCRIPTOR_INVALID')
+          await guard()
+          await checkedTaskDirectory(materialsDirectory)
+          if(temporary)fail('RESOURCE_FILE_DESCRIPTOR_INVALID')
+          const candidate=join(materialsDirectory,`.pending-${randomUUID()}`)
+          temporary=candidate
+          const handle=await open(candidate,'wx',0o600).catch(error=>{temporary=undefined;throw error})
+          const digest=createHash('sha256')
+          let size=0
+          try{
+            for await(const chunk of chunks){
+              signal?.throwIfAborted()
+              if(!(chunk instanceof Uint8Array)||chunk.byteLength>file.size-size)fail('RESOURCE_READ_INCOMPLETE')
+              digest.update(chunk);size+=chunk.byteLength
+              for(let offset=0;offset<chunk.byteLength;){
+                signal?.throwIfAborted()
+                const {bytesWritten}=await handle.write(chunk,offset,chunk.byteLength-offset)
+                if(!bytesWritten)fail('RESOURCE_READ_INCOMPLETE')
+                offset+=bytesWritten
+              }
+            }
+            if(size!==file.size)fail('RESOURCE_READ_INCOMPLETE')
+            await handle.sync()
+          }finally{await handle.close()}
+          return staged={name:file.name,mediaType:file.mediaType,bytes:size,sha256:digest.digest('hex')}
+        }
         try {
           let value
           if(operatorFile){
@@ -943,18 +983,35 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
               const image=await attachments.readImage(ref)
               value={image:{...image.ref,data:image.data,name:resource.name},complete:true}
             }else{
-              const chunks=[];let size=0
-              for await(const chunk of attachments.readFileStream(ref)){size+=chunk.byteLength;if(size>8*1024*1024)fail('RESOURCE_READ_TOO_LARGE');chunks.push(chunk)}
-              value={file:{name:resource.name,mediaType:resource.mediaType,data:Buffer.concat(chunks)},complete:true}
+              if(!Number.isSafeInteger(ref?.bytes)||ref.bytes<1||ref.bytes>MAX_TASK_ATTACHMENT_BYTES)fail('RESOURCE_READ_TOO_LARGE')
+              const bytes=Buffer.allocUnsafe(ref.bytes);let size=0
+              for await(const chunk of attachments.readFileStream(ref,signal)){
+                if(size+chunk.byteLength>bytes.byteLength)fail('RESOURCE_READ_TOO_LARGE')
+                bytes.set(chunk,size);size+=chunk.byteLength
+              }
+              if(size!==bytes.byteLength)fail('RESOURCE_READ_INCOMPLETE')
+              value={file:{name:resource.name,mediaType:resource.mediaType,data:bytes},complete:true}
             }
-          }else value=await abortableMaterialRead(readResource(source.groupId, source.messageId, resource, {signal}),signal)
+          }else value=saveOriginal
+            ?await readResource(source.groupId,source.messageId,resource,{signal,saveFile})
+            :await abortableMaterialRead(readResource(source.groupId,source.messageId,resource,{signal}),signal)
+          if(staged){
+            if(value?.savedFile!==staged||value.complete!==true||value.hasMore===true||value.failures?.length||value.mediaUnavailable?.length)fail('RESOURCE_READ_INCOMPLETE')
+            const extension=extname(staged.name).toLowerCase()
+            const path=join(materialsDirectory,`resource-${hash([source.sourceId,resource]).slice(0,16)}-${staged.sha256.slice(0,16)}${/^\.[a-z0-9]{1,16}$/u.test(extension)?extension:'.bin'}`)
+            await publishStaged(path,temporary,staged.bytes,staged.sha256,guard)
+            resources.push({resource,status:'read',complete:true,path,bytes:staged.bytes,sha256:staged.sha256,savedOriginal:true,value:{file:{...staged,path}}})
+            continue
+          }
+          if(saveOriginal&&!operatorFile)fail('RESOURCE_ORIGINAL_UNAVAILABLE')
           const text = typeof value?.text === 'string'
           const image = value?.image?.data instanceof Uint8Array && value.image.data.byteLength > 0
           const file = value?.file !== undefined
           if (file && (!validMaterialFile(value.file) || !(value.file.data instanceof Uint8Array) || !value.file.data.byteLength || text || image)) fail('RESOURCE_FILE_DESCRIPTOR_INVALID')
           if (!value || value.complete === false || value.hasMore === true || value.failures?.length || value.mediaUnavailable?.length || !text && !image && !file) fail('RESOURCE_READ_INCOMPLETE')
-          const bytes = file ? Buffer.from(value.file.data) : text ? Buffer.from(value.text, 'utf8') : Buffer.from(value.image.data)
-          if (bytes.length > 8 * 1024 * 1024) fail('RESOURCE_READ_TOO_LARGE')
+          const length=file?value.file.data.byteLength:text?Buffer.byteLength(value.text,'utf8'):value.image.data.byteLength
+          if(length>(file?MAX_TASK_ATTACHMENT_BYTES:MAX_TASK_ATTACHMENT_INLINE_BYTES))fail('RESOURCE_READ_TOO_LARGE')
+          const bytes=file?value.file.data:text?Buffer.from(value.text,'utf8'):value.image.data
           const sha256 = createHash('sha256').update(bytes).digest('hex')
           const originalExtension = file ? extname(value.file.name).toLowerCase() : ''
           const extension = file ? (/^\.[a-z0-9]{1,16}$/u.test(originalExtension) ? originalExtension : '.bin') : text ? '.txt' : ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }[value.image.mediaType] ?? '.bin')
@@ -965,13 +1022,16 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
               : text ? clean(value) : { image: { mediaType: value.image.mediaType, name: value.image.name, path, bytes: bytes.length, sha256 } } })
         }
         catch (error) { signal?.throwIfAborted();resources.push({ resource, status: 'unavailable', reason: error.code ?? 'RESOURCE_READ_FAILED' }) }
+        finally{if(temporary)await unlink(temporary)}
       }
       const material = clean({ taskId, sourceId: source.sourceId, version: source.version, actorId: source.actorId, messageId: source.messageId,
         text, quote, resources, path })
       await guard()
-      if(prior&&!resources.some((item,index)=>item.status==='read'&&prior.resources[index].status==='unavailable'))return {...prior,resources}
-      await publish(path, Buffer.from(JSON.stringify(bindTaskMaterialPaths(material,materialsDirectory))),guard)
-      return readSnapshot(path)
+      if(prior&&!resources.some((item,index)=>advances(prior.resources[index],item)))return {...prior,resources}
+      const durable=prior?{...material,resources:resources.map((item,index)=>item.status==='unavailable'&&prior.resources[index].status==='read'?prior.resources[index]:item)}:material
+      await publish(path, Buffer.from(JSON.stringify(bindTaskMaterialPaths(durable,materialsDirectory))),guard)
+      const persisted=await readSnapshot(path)
+      return saveOriginal?{...persisted,resources}:persisted
     }
   }
   async function cancelLiveTask(taskId, oldTask, oldExecutions) {
@@ -1122,12 +1182,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   function launchMaterialJob(job){
     if(materialJobs.has(job.id))return
     const flight=hostScheduler(async()=>{
-      const signal=AbortSignal.any([materialShutdown.signal,AbortSignal.timeout(60000)])
+      const signal=AbortSignal.any([materialShutdown.signal,AbortSignal.timeout(TASK_ATTACHMENT_TIMEOUT_MS)])
       let status='completed',resources,reason
       try{
         signal.throwIfAborted()
         const source=await activeMaterialSource(job),channels=ctx.get('channels'),target=channels.groupContext(job.conversationId)
-        const fetch=()=>materializeSource(job.taskId,source,{retryUnavailable:job.retryUnavailable,signal,validate:()=>activeMaterialSource(job)})
+        const fetch=()=>materializeSource(job.taskId,source,{retryUnavailable:job.retryUnavailable,saveOriginal:job.saveOriginal,signal,validate:()=>activeMaterialSource(job)})
         const material=await (target?channels.withInputTarget(target,fetch):fetch())
         signal.throwIfAborted()
         resources=material.resources.map(({status,path,bytes,sha256,reason})=>({status,path,bytes,sha256,reason:typeof reason==='string'&&/^[a-z0-9_]{1,80}$/i.test(reason)?reason:reason===undefined?undefined:'RESOURCE_READ_FAILED'}))
@@ -1480,7 +1540,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       metadata:{scheduleEventId:event.id},signal:exec.signal
     })
   }
-  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,sourceText,assessmentRef,replacementScopeId}){
+  async function prepareStandaloneChannelReply({scopeId,text,kind,generation,outboundId,metadata,signal,assessmentRef,replacementScopeId,audience,artifactFiles=[]}){
     const channels=ctx.get('channels'),allowDisconnected=kind==='cross-channel-reply'&&!!assessmentRef
     const target=channels.routerDeliveryTarget(scopeId,{allowDisconnected})
     if(!target){
@@ -1491,33 +1551,52 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(existing)return {notification:{id:existing.id,state:existing.state}}
     const origin=channels.routerOrigin(scopeId)
     const transport=channels.transports.get(target.scheduleDestination.channelId)
-    const destination=kind==='schedule-reply'?target:{channelDestination:target.scheduleDestination}
-    const payload={...destination,...metadata,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
-      ...(transport?.capabilities?.standaloneMarkdown?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',recipientActorIds:[]}
+    const destination=kind==='schedule-reply'?target:{channelDestination:target.scheduleDestination,...target.actorId?{actorId:target.actorId}:{}}
+    const targetAudience=audience?channels.routerTargetAudience(scopeId,audience):{recipientActorIds:[]}
+    const payload={...destination,...metadata,...targetAudience,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
+      ...(transport?.capabilities?.standaloneMarkdown&&!targetAudience.replyToMessageId?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',
+      ...artifactFiles.length?{artifactFiles}:{}}
     assertConversationReply(payload.text,[scopeId,outboundId]);assertNoConversationReplySecrets(text);signal.throwIfAborted()
     // For assessed results, the normal outbox owns the transport retry. It
     // keeps the exact authorized target and text; an unknown send is read back.
+    if(kind==='cross-channel-reply'&&artifactFiles.length&&channels.fileDeliveryUnsupported(scopeId))return {status:'attachment-unsupported'}
     if(kind==='cross-channel-reply'&&!allowDisconnected&&!channels.canDeliver({id:outboundId,kind,payload,state:'prepared'}))return {status:'destination-unavailable'}
     if(!residentStore.getGroup(scopeId))await residentStore.subscribe({groupId:scopeId,name:origin.conversationName??(origin.conversationType==='chat-room'?'未命名群聊':'未命名单聊')})
     signal.throwIfAborted()
     if(kind==='cross-channel-reply'&&!replacementScopeId){
-      const current=channels.resolveRouterGroupDestination(metadata.destinationName,sourceText,{allowDisconnected})
+      const current=channels.resolveRouterDestination(metadata.destinationName,{allowDisconnected})
       if(current.scopeId!==scopeId)return {status:current.status??'destination-unavailable'}
     }
     const {result}=await command('notification.prepare',{notificationId:outboundId,routerGeneration:generation,...assessmentRef?{assessmentRef}:{},
       kind,taskId:null,requirementRevision:1,payload},'prepare-notification:'+outboundId)
     void deliverNotifications();return kind==='schedule-reply'?result:{notification:{id:result.notification.id,state:result.notification.state}}
   }
-  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,text,assessmentRef},exec){
+  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,text,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
-    const destinationSource=bound?.destinationSource??bound?.source
-    if(!hasNamedDeliveryDestination(destinationSource,destination))return {status:'destination-not-in-request'}
+    if(!bound)return {status:'request-unavailable'}
     const resolved=bound.replacementScopeId?{scopeId:bound.replacementScopeId}
-      :ctx.get('channels').resolveRouterGroupDestination(destination,destinationSource.text,{allowDisconnected:!!assessmentRef})
+      :ctx.get('channels').resolveRouterDestination(destination,{allowDisconnected:!!assessmentRef})
     if(!resolved.scopeId)return resolved
     if(resolved.scopeId===conversationId)return {status:'use-origin-reply'}
+    let artifactFiles=[]
+    if(taskDelivery){
+      const task=await requireTask(taskDelivery.taskId)
+      if(await workScope(task)!==conversationId||task.ownerActorId!==bound.source.actorId||task.status!=='completed'
+        ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired
+        ||task.requirementRevision!==taskDelivery.requirementRevision||task.completion?.requirementRevision!==task.requirementRevision)
+        fail('TASK_DELIVERY_SOURCE_STALE')
+      artifactFiles=taskDelivery.artifactIds.map(id=>{
+        const file=task.completion?.result?.artifactFiles?.find(item=>item.artifact.artifactId===id)
+        if(!file)fail('TASK_DELIVERY_ARTIFACT_NOT_REPORTED')
+        return file
+      })
+      await deliveryFiles.validateManifest(artifactFiles.map(file=>file.artifact),task)
+    }
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
-      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),metadata:{crossChannelRequest:bound.request,destinationName:destination},signal:exec.signal,sourceText:destinationSource.text,assessmentRef,replacementScopeId:bound.replacementScopeId})
+      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),
+      metadata:{crossChannelRequest:bound.request,destinationName:destination,...taskDelivery?{crossChannelFileSelection:taskDelivery}:{}},
+      signal:exec.signal,assessmentRef,replacementScopeId:bound.replacementScopeId,
+      audience:{recipientActorIds,recipientNames,replyToMessageId,atAll},artifactFiles})
   }
   const outcomeAssessment=config.globalRouter===true&&config.asyncOutcomeAssessment!==false?createRouterOutcomeAssessment({
     ctx,query,command,models:()=>roleModels('router'),schedule:kickGroup,reportFailure:recordRouterFailure
@@ -1884,7 +1963,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     if(notification.kind==='cross-channel-reply'){
       if(['unknown','starting'].includes(notification.state))return true
-      return query('router.cross-channel-source-current',{request:notification.payload.crossChannelRequest})
+      return query('router.cross-channel-source-current',{request:notification.payload.crossChannelRequest,fileSelection:notification.payload.crossChannelFileSelection})
     }
     if(['triage-reply','router-reply','platform-reply'].includes(notification.kind)||notification.kind==='status'&&notification.payload.taskDelivery){
       const parent=notification.payload.artifact?await query('notification.get',{notificationId:notification.payload.deliveryId}):notification
@@ -2467,11 +2546,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }finally{hold.release()}
   }
   const api = {
-    sharedOperator(args,{bytes,requestId}){
+    sharedOperator(args,{bytes,file,streamFile,requestId}){
       if(closed||!shared)fail('SHARED_UNAVAILABLE')
       if(typeof requestId!=='string'||! /^[a-zA-Z0-9-]{1,100}$/u.test(requestId))fail('SHARED_INVALID')
       const identity={operator:true,actorId:config.webActorId,conversationId:'local-operator'}
-      return shared.execute(identity,args,{bytes,source:{kind:'local-operator',requestId},...['audit','index','search','read'].includes(args.action)?{}:{operation:'operator:'+requestId}})
+      return shared.execute(identity,args,{bytes,file,streamFile,source:{kind:'local-operator',requestId},...['audit','index','search','read'].includes(args.action)?{}:{operation:'operator:'+requestId}})
     },
     withChannelTargetSwitch,
     async sendRouterOperatorMessage({conversationId,requestId,text}){

@@ -97,7 +97,9 @@ export function groupNotificationParts(notification, artifactFiles = []) {
       payload: { ...Object.fromEntries(['conversationId', 'replyTopicId', 'topicRefs', 'taskIds', 'coveredEventIds', 'taskDelivery', 'privateFileRecipientActorId'].filter(key => p[key] !== undefined).map(key => [key, p[key]])), ...audience.recipientActorIds!==undefined?{recipientActorIds:audience.recipientActorIds}:{}, ...(p.atAll?{atAll:true}:{}), replyKind: 'substantive',
         deliveryId: notification.id, afterNotificationId: parts.at(-1).id,
         text: `${file.artifact.fileName}：${file.caption}`, artifact: file.artifact, ...(p.fact !== undefined ? { fact: p.fact } : {}),
-        ...(p.sourceRef ? { sourceRef: p.sourceRef, sourceId: p.sourceId, sourceVersion: p.sourceVersion } : {}) } })
+        ...(p.sourceRef ? { sourceRef: p.sourceRef, sourceId: p.sourceId, sourceVersion: p.sourceVersion } : {}),
+        ...notification.kind==='cross-channel-reply'?{channelDestination:p.channelDestination,crossChannelRequest:p.crossChannelRequest,crossChannelFileSelection:p.crossChannelFileSelection,
+          ...p.actorId!==undefined?{actorId:p.actorId}:{},recipientActorIds:[],atAll:false}:{} } })
   }
   return parts
 }
