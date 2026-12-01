@@ -657,13 +657,15 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
      }
      if(!last&&event.kind==='router.self-check.completed'&&event.lookupResult.state==='completed'){
       assert.match(text,/当轮用工具安排.*按原要求反馈或交付产物/)
+      assert.match(text,/收到答复就续办，到约定时间没回就跟进/)
       assert.deepEqual(Object.keys(event.lookupResult.selfCheckDiagnostics.timings).sort(),['collect','queue','summary'])
       reported.push(event.lookupResult.snapshots.map(row=>row.taskId))
      }
      if(event.kind==='router.self-check'&&!review){
       assert.match(text,/按任务关联性和证据量分组/)
       assert.match(text,/你是任务负责人，负责推进任务直到交付.*该开发的派开发，该测试的派测试，该验收的按标准验收/)
-      assert.match(text,/只问能解开卡点的具体问题，同时推进不依赖该答复的工作/)
+      assert.match(text,/能自己验证就验证，缺证据就自己补/)
+      assert.match(text,/直接通知对应人员.*核对回执.*何时跟进/)
       review=true
       return {toolBatch:[originalGroup,initialSmall].map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
      }
