@@ -383,6 +383,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function inboxEvent(row){
     const source=row.sourceId?read('sources',row.sourceId):undefined,conclusion=triageConclusion(row,source)
     const schedule=row.schedule??(['task.completed','task.blocked'].includes(row.kind)?scheduledSource(read('tasks',row.taskId,true)):null)
+    const scheduleTasks=row.kind==='router.schedule'&&row.conversationId===GLOBAL_ROUTER_SCOPE&&schedule
+      ?db.prepare(`SELECT t.body FROM dynamic_tasks t JOIN dynamic_sources s ON s.id=coalesce(
+          json_extract(t.body,'$.metadata.authorizationSourceId'),json_extract(t.body,'$.sourceRefs[0]'))
+        WHERE json_extract(s.body,'$.requestIdentity.routerSchedule.scheduleId')=?
+        AND julianday(json_extract(s.body,'$.requestIdentity.routerSchedule.occurrenceAt'))<julianday(?)
+        ORDER BY json_extract(t.body,'$.updatedAt') DESC`).all(schedule.scheduleId,schedule.occurrenceAt)
+        .map(({body})=>JSON.parse(body)).filter(task=>taskScope(task)===GLOBAL_ROUTER_SCOPE).slice(0,10)
+        .map(({taskId,title,status,control,drained,updatedAt,completion,lastDecision})=>({taskId,title,status,control,drained,updatedAt,result:completionResultView(completion?.result??lastDecision)}))
+      :undefined
     const assessmentActionReceipt=row.state==='pending'?assessedOperation(row):null
     let materialsResult=row.materialsResult,materialsRequest
     if(materialsResult){
@@ -393,7 +402,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(!currentMaterialTask(row.conversationId,ref))materialsResult={...ref,state:'stale'}
       }
     }
-    return {...row,source,...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent:row.taskEventId?readEvent(row.taskEventId):undefined,...conclusion?{triageConclusion:conclusion}:{}}
+    return {...row,source,...scheduleTasks?{scheduleTasks}:{},...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent:row.taskEventId?readEvent(row.taskEventId):undefined,...conclusion?{triageConclusion:conclusion}:{}}
   }
   function dependencyRecheckTarget(a){
     const conversation=conversationOf(a)

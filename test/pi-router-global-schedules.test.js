@@ -12,14 +12,15 @@ const taskInput=body=>requestText(body).flatMap(text=>{try{const value=JSON.pars
 test('one-shot can notify another channel; repeating silent schedule uses only the shared Router and Work, including restart', {timeout:nativeTestTimeout(50000)},async t=>{
   const rooms={a:channelMessage('origin',{text:'Set a one-shot reminder and a silent repeating check.',conversationName:'Origin'}),b:channelMessage('target',{channelId:'another',conversationId:'other-room',senderId:'bob',conversationName:'Reports',text:'Fixture destination'})}
   const created=[],wakes=new Set(),completed=new Set(),sessions=[],notified=new Set()
-  let at,firstDeliveryLost=false,stage=0
+  let at,firstDeliveryLost=false,stage=0,fixtureReady=false
+  let priorTask
   const h=await residentRouterHost(t,body=>{
     const router=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
     if(!router){
       const work=taskInput(body)
       if(!work)return {text:'Idle'}
       sessions.push(work.task.taskId)
-      return last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:'Verified the offline fixture.',evidence:[],limitations:[]}})
+      return last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:fixtureReady?'Acceptance evidence verified.':'Acceptance evidence unavailable.',evidence:[],limitations:[]}})
     }
     if(last==='resident_router_settle')return {text:'Settled'}
     const event=router.events[0]
@@ -29,7 +30,12 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
       wakes.add(event.id)
       assert.equal(event.source.conversationId,GLOBAL_ROUTER_SCOPE)
       if(event.schedule.instruction.includes('silent')){
-        if(last==='resident_task_plan')return settle(router)
+        if(last==='resident_task_plan'||last==='resident_task_action')return settle(router)
+        if(event.scheduleTasks.length){
+          assert.deepEqual(event.scheduleTasks.map(task=>[task.taskId,task.status]),[['timer-work','completed']])
+          if(fixtureReady)return call('resident_task_action',{operationId:'resume-after-evidence',kind:'reopen',sameGoal:true,taskId:priorTask.taskId,expectedRequirementRevision:priorTask.requirementRevision,expectedControlRevision:priorTask.controlRevision})
+          return settle(router)
+        }
         return call('resident_task_plan',{operationId:'one-work',sourceId:event.sourceId,messageVersion:1,tasks:[{taskId:'timer-work',title:'Verify fixture',objective:'Check the offline fixture',requirements:[],handoff:'Verify the offline fixture.'}],dependencies:[]})
       }
       if(last==='resident_schedule_reply'){notified.add(event.id);return settle(router)}
@@ -94,6 +100,23 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
   assert.equal(notice.payload.sourceRef,undefined)
   assert.equal(notice.payload.conversationId,destination.sessionId)
   assert.equal(wakes.size,2)
+  const following=recurring.get(created[1])
+  await recurring.put(created[1],{...following,record:{...following.record,scheduledAt:new Date(Date.now()-100).toISOString()}})
+  next.start()
+  await eventually(()=>wakes.size===3,'second recurring occurrence sees prior work')
+  await h.service.whenIdle()
+  assert.equal(completed.size,1)
+  priorTask=await h.query('task.get',{taskId:'timer-work'})
+  fixtureReady=true
+  const unblocked=recurring.get(created[1])
+  await recurring.put(created[1],{...unblocked,record:{...unblocked.record,scheduledAt:new Date(Date.now()-100).toISOString()}})
+  next.start()
+  await eventually(()=>completed.size===2,'third occurrence completes the original task after evidence becomes available')
+  await h.service.whenIdle()
+  const advanced=await h.query('task.get',{taskId:'timer-work'})
+  assert.ok(advanced.runSequence>priorTask.runSequence)
+  assert.match(JSON.stringify(advanced.completion),/Acceptance evidence verified/)
+  assert.deepEqual([...new Set(sessions)],['timer-work'])
   assert.equal((await next.catalog()).find(row=>row.id===created[1]).status,'active')
   assert.ok(!h.host.ctx.agents.get('session-platform-schedule-'+created[0]))
 })
