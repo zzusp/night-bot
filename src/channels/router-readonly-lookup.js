@@ -90,7 +90,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
      return {coverage:'unavailable',activities:[]}
    })
     signal.throwIfAborted()
-   if(evidencePage&&progress.coverage!=='committed-current-run')fail(progress.reason??'ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
+   if(evidencePage&&progress.coverage!=='committed-current-run')fail('ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
    nextCursor=progress.nextCursor??null
    const ledgerTextLimit=evidencePage?200:512
    tasks.push({...version(task),title:lookup.mode?task.title?.slice(0,200):task.title,status:task.status,control:task.control,observedAt:new Date().toISOString(),

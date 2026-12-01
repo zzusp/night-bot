@@ -576,11 +576,11 @@ test('single oversized self-check can review ledger first then paginate committe
   objective:'核'.repeat(512),lastDecision:{summary:'查'.repeat(512)},completion:{summary:'结'.repeat(512)}}
  const source={id:'start',type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',taskSession:binding}}}
  const tail=Array.from({length:2},(_,i)=>({id:'output-'+i,type:'message',message:{role:'toolResult',content:[{type:'text',text:i===1?'1'+String.fromCharCode(0).repeat(1198)+'🙂验收未通过':'0'+String.fromCharCode(0).repeat(1199)}]}}))
- let historyReads=0,uncommitted=false
- const persistence={stat:async()=>true,readNative:async()=>{
+ let historyReads=0,unavailableReason
+ const persistence={stat:async()=>unavailableReason!=='missing-journal',readNative:async()=>{
   historyReads++
-  if(uncommitted)throw Object.assign(Error('fixture journal is still committing'),{code:'PI_SESSION_UNCOMMITTED_TAIL'})
-  return {audit:[{domain:'task',kind:'identity',payload:{taskId,sessionId}}],entries:[source,...tail],context:{projection:{entries:tail.map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}}
+  if(unavailableReason==='uncommitted-tail')throw Object.assign(Error('fixture journal is still committing'),{code:'PI_SESSION_UNCOMMITTED_TAIL'})
+  return {audit:[{domain:'task',kind:'identity',payload:{taskId,sessionId}}],entries:unavailableReason==='missing-current-run'?tail:[source,...tail],context:{projection:{entries:tail.map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}}
  }}
  const h=await residentRouterHost(t,body=>{
   if(!system(body).includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))return {text:'No work'}
@@ -613,13 +613,15 @@ test('single oversized self-check can review ledger first then paginate committe
  assert.deepEqual(sent[0],{mode:'summary',progress:{coverage:'ledger-only',activities:[]}})
  const page=await submit('page-1',{mode:'evidence-page'})
  assert.deepEqual(JSON.parse(page.nextCursor),['output-1',1199])
- uncommitted=true
- const temporarilyUnavailable=await submit('page-unavailable',{mode:'evidence-page',cursor:page.nextCursor})
- assert.equal(temporarilyUnavailable.status,'failed')
- assert.equal(temporarilyUnavailable.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE')
- assert.equal(Object.hasOwn(temporarilyUnavailable,'nextCursor'),false)
- assert.equal(sent.length,2,'temporarily unreadable evidence cannot reach the model as an empty page')
- uncommitted=false
+ for(const reason of ['uncommitted-tail','missing-journal','missing-current-run']){
+  unavailableReason=reason
+  const unavailable=await submit('page-'+reason,{mode:'evidence-page',cursor:page.nextCursor})
+  assert.equal(unavailable.status,'failed',reason)
+  assert.equal(unavailable.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE',reason)
+  assert.equal(Object.hasOwn(unavailable,'nextCursor'),false,reason)
+ }
+ assert.equal(sent.length,2,'unavailable evidence cannot reach the model as an empty page')
+ unavailableReason=undefined
  const resumed=await submit('page-retry',{mode:'evidence-page',cursor:page.nextCursor})
  assert.equal(resumed.nextCursor,'output-1')
  assert.equal(sent[2].progress.activities[0].textPreview,'🙂验收未通过')
