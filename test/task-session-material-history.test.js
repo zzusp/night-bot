@@ -79,8 +79,7 @@ async function service(t, options = {}) {
     if (tools.includes('resident_router_settle')) {
       const input=requestEnvelope(body,'Router 请求：'),event=input.events.find(event=>event.source)
       if(body.messages.at(-1)?.role==='tool'&&host.results.at(-1)?.name==='resident_router_settle')return {text:'Synthetic settled'}
-      const fetched=input.events.find(item=>item.kind==='router.materials.completed')
-      if(fetched)fetchResults.push(fetched.materialsResult)
+      for(const completed of input.events.filter(item=>item.kind==='router.materials.completed'))fetchResults.push(completed.materialsResult)
       if(options.fetch&&event?.source.text==='Retry synthetic materials'){
         const request=requested.get(event.id)
         if(!request){
@@ -326,4 +325,49 @@ test('an edited attachment invalidates an in-flight fetch and never publishes it
   assert.equal(h.fetchResults.at(-1).resources,undefined)
   assert.deepEqual((await readdir(original.directory)).filter(name=>/^(source-|resource-)/.test(name)),[original.path.split(sep).at(-1)])
   assert.equal(reads,2)
+})
+
+for(const editFirst of [false,true])test(`concurrent attachment retry ${editFirst?'survives the first request being edited':'shares the download when both requests remain valid'}`,{timeout:nativeTestTimeout(30000)},async t=>{
+  const started=Promise.withResolvers(),release=Promise.withResolvers()
+  t.after(()=>release.resolve())
+  let fetch,reads=0
+  const h=await service(t,{config:{globalRouter:true},fetch:()=>fetch,readResource:async()=>{
+    if(++reads===1)return null
+    started.resolve()
+    await release.promise
+    return {text:'Recovered shared attachment',complete:true}
+  }})
+  await h.receive(channelMessage('shared-attachment',{resourceRefs:[{kind:'file',resourceId:'shared-file'}]}))
+  await h.service.whenIdle()
+  const [task]=await h.query('task.list'),{material}=await h.material(task)
+  fetch={taskId:task.taskId,sourceId:material.sourceId,messageVersion:material.version}
+
+  await h.receive(channelMessage('request-a',{text:'Retry synthetic materials'}))
+  await started.promise
+  const [first]=await h.query('router.materials.pending')
+  const consumed=async count=>await eventually(async()=>{
+    const eventIds=[...h.requested.keys()]
+    if(eventIds.length!==count)return false
+    return (await h.query('router.batch-events',{conversationId:first.conversationId,eventIds})).every(event=>event.state==='consumed')
+  },'all accepted requests settled while download is pending')
+  await consumed(1)
+  await h.receive(channelMessage('request-b',{text:'Retry synthetic materials'}))
+  await consumed(2)
+  const [second]=(await h.query('router.materials.pending')).filter(job=>job.id!==first.id)
+  assert.ok(second)
+  if(editFirst)await h.receive(channelMessage('request-a',{messageVersion:2,text:'Changed material source'}))
+  release.resolve()
+  await h.service.whenIdle()
+
+  const firstResult=h.fetchResults.find(item=>item.fetchId===first.id)
+  const secondResult=h.fetchResults.find(item=>item.fetchId===second.id)
+  assert.equal(secondResult?.state,'completed',JSON.stringify(secondResult))
+  assert.equal(secondResult.resources[0].status,'read')
+  if(editFirst){
+    assert.equal(firstResult,undefined,'the edited request receives no obsolete result')
+    assert.equal(reads,3,'the valid request starts one fresh download')
+  }else{
+    assert.equal(firstResult?.resources[0].sha256,secondResult.resources[0].sha256)
+    assert.equal(reads,2,'the valid requests reuse one download')
+  }
 })

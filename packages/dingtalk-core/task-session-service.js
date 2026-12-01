@@ -907,12 +907,20 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         const cached=await readLatest()
         if(cached)return cached
       }
-      const current = await abortableMaterialRead(existing.promise,signal)
+      let current
+      try { current = await abortableMaterialRead(existing.promise,signal) }
+      catch(error){
+        // A request-specific invalidation or deadline is not a result for
+        // another caller. Recheck its own binding; keep integrity failures fatal.
+        if(!validate||!(error.code==='TASK_SESSION_SOURCE_FORBIDDEN'||existing.signal?.aborted&&error===existing.signal.reason))throw error
+        await guard()
+        return materializeSource(taskId,source,{retryUnavailable,signal,validate})
+      }
       if(!retryUnavailable||existing.retryUnavailable||!current.resources.some(item=>item.status==='unavailable'))return current
       return materializeSource(taskId,source,{retryUnavailable,signal,validate})
     }
     signal?.throwIfAborted()
-    const flight={retryUnavailable,promise:readOrPublish()}
+    const flight={retryUnavailable,signal,promise:readOrPublish()}
     materializationFlights.set(target, flight)
     try { return await flight.promise } finally { materializationFlights.delete(target) }
 
