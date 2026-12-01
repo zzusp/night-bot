@@ -227,6 +227,10 @@ test('real Pi Work peers fix and verify directly; only final outcome reaches the
   if(!work)return {text:'Idle'}
   const id=work.task.taskId, messages=work.peerMessages??[]
   if(!last&&!messages.length){
+    const system=JSON.stringify(body.messages.filter(message=>message.role==='system'||message.role==='developer'))
+    assert.match(system,/Use a suitable peer from the peers snapshot in your task input first/)
+    assert.match(system,/Call task_peer_list only when the snapshot is missing/)
+    assert.doesNotMatch(system,/Find a relevant existing peer first with task_peer_list/)
     assert.equal(work.task.requirements,undefined)
     assert.doesNotMatch(JSON.stringify(work),/Internal-only plan note/)
     const expected=id==='work-dev'?['work-verify','verification',true]:['work-dev','development',false]
@@ -259,6 +263,11 @@ test('real Pi Work peers fix and verify directly; only final outcome reaches the
  assert.ok(dev&&verify,JSON.stringify(h.results))
  assert.notEqual(dev.sessionId,verify.sessionId)
  assert.equal(dev.metadata.work.id,verify.metadata.work.id)
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'),{readOnly:true})
+ try{
+   const plan=db.prepare("EXPLAIN QUERY PLAN SELECT body FROM dynamic_tasks WHERE json_extract(body,'$.metadata.work.id')=? ORDER BY rowid").all(dev.metadata.work.id)
+   assert.ok(plan.some(row=>/SEARCH dynamic_tasks USING INDEX dynamic_task_work_group/.test(row.detail)),JSON.stringify(plan))
+ }finally{db.close()}
  assert.ok(!h.results.some(row=>row.name==='task_peer_list'))
  assert.equal(verify.completion?.summary,'Verified candidate v2',JSON.stringify({seen,results:h.results.slice(-18)}))
  assert.ok(seen.includes('verifier reads original candidate')&&seen.includes('developer reads verification feedback')&&seen.includes('verifier reads repaired candidate'))
@@ -899,6 +908,7 @@ test('an unavailable peer wakes Router to add a session to the original work gro
      if(inputTask.peerMessages.some(m=>m.messageId==='verification-passed'))return decision('Independent verification received')
      return peerSend('added-review','ready-new-review','Fixture is ready for the check.')
    }
+   if(!last)assert.ok(!inputTask.peers?.some(row=>row.role==='verification'))
    if(last==='task_peer_list'){
      assert.deepEqual(receipt(body)?.peers,[]);asked=true
      return call('task_peer_request',{role:'verification',requestId:'need-reviewer',text:'Need independent verification for this fixture.'})
