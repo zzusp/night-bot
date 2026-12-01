@@ -391,7 +391,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(args.handoff!==undefined&&handoff===undefined)fail('ROUTER_HANDOFF_REQUIRES_SOURCE')
       return routerTaskReceipt(await applyTaskAction({...args,...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}))
     }},
-    {name:'resident_task_delivered',description:'仅由 Router 使用：对照目标、验收要求和证据，确认任务已达到交付条件时标记已交付。可使用当前完成事件或异步复核事件；若用户在后续消息确认交付，使用该当前消息事件，并从任务详情传入已核对的 completion.commandId 作为 completionCommandId。执行结束或发出进度不代表已交付。本动作不发送渠道消息。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:string,taskId:string,completionCommandId:string}},execute:async(args,exec)=>{
+    {name:'resident_task_delivered',description:'仅由 Router 使用：对照目标、验收要求和证据，确认任务已达到交付条件时标记已交付。可使用当前完成事件或异步复核事件；若用户在后续消息确认交付，使用该当前消息事件，并从任务详情传入已核对的 completion.commandId 作为 completionCommandId。执行结束或发出进度不代表已交付。本动作不发送渠道消息。登记成功后可按 handled-inline 结清当前确认消息，是否另外回复由 Router 决定。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:string,taskId:string,completionCommandId:string}},execute:async(args,exec)=>{
       const event=(await currentEvents(exec.agent)).find(item=>item.id===args.eventId)
       if(!event||!['task.completed','router.self-check.completed','source.message'].includes(event.kind))fail('ROUTER_TASK_DELIVERY_STALE')
       if(event.kind==='source.message'){

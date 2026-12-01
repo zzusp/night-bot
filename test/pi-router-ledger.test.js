@@ -1023,12 +1023,19 @@ test('Router can record delivery from a later authenticated message bound to the
  await f.command('source.record-direct',{routeDirect:true,source:{sourceId:'acceptance',groupId:conversationId,messageId:'acceptance',actorId:'alice',version:1,channel:'im',text:'Accept the existing result',conversation:{conversationId}}})
  const event=(await f.query('router.inbox',{conversationId})).find(row=>row.sourceId==='acceptance')
  const args={conversationId,generation,taskId:'a',eventId:event.id,operationId:'accept-existing',completionCommandId:task.completion.commandId}
+ const settlement={conversationId,generation,operationId:'confirm-processed',eventIds:[event.id],
+  noTaskDispositions:[{eventId:event.id,sourceQuote:'Accept the existing result',outcome:'handled-inline',reason:'Delivery was recorded.'}]}
  await assert.rejects(f.command('router.task-delivered',{...args,completionCommandId:'old-completion'}),/DELIVERY_STALE/)
+ await assert.rejects(f.command('router.settle',settlement),/ROUTER_DIRECT_REPLY_REQUIRED/)
  const marked=(await f.command('router.task-delivered',args)).result.task.completion.goalDeliveredAt
  assert.ok(marked)
  await f.reopen()
  assert.equal((await f.query('task.get',{taskId:'a'})).completion.goalDeliveredAt,marked)
  assert.equal((await f.command('router.task-delivered',args)).result.task.completion.goalDeliveredAt,marked)
+ await f.command('router.settle',settlement)
+ const [settled]=await f.query('router.batch-events',{conversationId,eventIds:[event.id]})
+ assert.equal(settled.state,'consumed')
+ assert.deepEqual(await f.query('notification.list'),[])
 })
 
 test('one self-check admits more than 24 candidates, including blocked and waiting work',async t=>{
