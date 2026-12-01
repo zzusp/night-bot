@@ -1141,3 +1141,23 @@ test('three Work sessions need current team evidence before closing, and a resol
  assert.deepEqual(await inspection(),row)
  assert.equal((await query('notification.get',{notificationId})).payload.teamReview.decision,'limited')
 })
+
+test('oversized self-check authorizes only smaller subsets after its original event settles',async t=>{
+ const f=await fixture(t,{channel:'im'});await f.plan()
+ const now=Date.now(), identity={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.self-check.tick',{now})
+ await f.command('router.self-check.tick',{now:now+3600000})
+ const check=(await f.query('router.inbox',identity)).find(row=>row.kind==='router.self-check')
+ const submit=async(event,taskIds,operationId)=>(await f.command('router.lookup.submit',{...identity,selfCheckEventId:event.id,taskIds,operationId})).result.lookup
+ const finish=async(lookup,code)=>(await f.command('router.lookup.complete',{...identity,lookupId:lookup.id,status:'failed',selfCheckDiagnostics:{timings:{collect:1},stage:'collect',code}})).result.event
+ const oversized=await finish(await submit(check,['a','b'],'bulk'),'ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
+ await f.command('router.settle',{...identity,eventIds:[check.id],operationId:'settle-hourly'})
+ await assert.rejects(submit(oversized,['a','b'],'same-size'),/ROUTER_SELF_CHECK_SCOPE/)
+ await assert.rejects(submit(oversized,['other'],'outside-group'),/ROUTER_SELF_CHECK_SCOPE/)
+ const smaller=await submit(oversized,['a'],'smaller')
+ assert.equal((await submit(oversized,['a'],'smaller')).id,smaller.id)
+ const singleton=await finish(smaller,'ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
+ await assert.rejects(submit(singleton,['a'],'same-singleton'),/ROUTER_SELF_CHECK_SCOPE/)
+ const otherFailure=await finish(await submit(oversized,['b'],'smaller-b'),'ROUTER_SELF_CHECK_FAILED')
+ await assert.rejects(submit(otherFailure,['b'],'other-failure'),/ROUTER_SELF_CHECK_SCOPE/)
+})

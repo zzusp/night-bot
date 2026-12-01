@@ -157,9 +157,9 @@ test('lookup timeout cancels its isolated provider, returns a durable result and
  assert.equal(h.sent.length,0)
 })
 
-test('two lookups from one Router run together; overflow is durable and skips expired work',{timeout:nativeTestTimeout(55000)},async t=>{
+test('all independent Router lookups start without waiting for a concurrency slot',{timeout:nativeTestTimeout(55000)},async t=>{
  const {createRouterReadonlyLookups}=await import('../src/channels/router-readonly-lookup.js')
- const started=[],released=Array.from({length:3},()=>Promise.withResolvers())
+ const started=[],released=Array.from({length:4},()=>Promise.withResolvers())
  let active=0,peak=0
  t.after(()=>{for(const gate of released)gate.resolve()})
  const h=await residentRouterHost(t,async body=>{
@@ -180,29 +180,26 @@ test('two lookups from one Router run together; overflow is durable and skips ex
  await h.store.command({id:'queue-paused',kind:'task.control',args:{taskId:'queue-existing',control:'paused',expectedControlRevision:1}})
  const task=await h.query('task.get',{taskId:'queue-existing'}),notifications=[]
  const query=(kind,args={})=>h.query(kind,args),command=(kind,args,id)=>h.store.command({kind,args,id})
- let clockOffset=0
- const worker=createRouterReadonlyLookups({ctx:h.host.ctx,query,command,models:()=>h.config.model,schedule:cid=>notifications.push(cid),now:()=>Date.now()+clockOffset})
+ const worker=createRouterReadonlyLookups({ctx:h.host.ctx,query,command,models:()=>h.config.model,schedule:cid=>notifications.push(cid)})
  t.after(()=>worker.close())
  const args=sources.map((source,i)=>({conversationId,generation:router.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:'queue-operation-'+i,taskIds:['queue-existing']}))
  const receipts=[];for(const arg of args)receipts.push(await worker.submit(arg))
  assert.equal(receipts.length,4);assert.equal(new Set(receipts.map(r=>r.lookupId)).size,4);assert.ok(receipts.every(r=>r.readOnly&&r.status==='pending'))
- await eventually(()=>started.length===2,'two queries reached the provider')
- await worker.recover();assert.equal((await query('router.lookup.pending')).length,4);assert.equal(started.length,2)
+ await eventually(()=>started.length===4,'four reads reached the provider before any completed')
+ await worker.recover();assert.equal((await query('router.lookup.pending')).length,4);assert.equal(started.length,4)
  assert.deepEqual(await worker.submit(args[2]),receipts[2])
- released[0].resolve();await eventually(()=>started.length===3,'third query started when its slot freed')
- assert.equal(peak,2);clockOffset=31000;released[1].resolve();released[2].resolve()
+ assert.equal(peak,4);for(const gate of released)gate.resolve()
  await eventually(()=>notifications.length===4,'all completion events durably enqueued')
- assert.equal(started.length,3);assert.ok(notifications.every(cid=>cid===conversationId));assert.deepEqual(await query('router.lookup.pending'),[])
+ assert.equal(started.length,4);assert.ok(notifications.every(cid=>cid===conversationId));assert.deepEqual(await query('router.lookup.pending'),[])
  for(const [index,arg] of args.entries()){
   const row=await query('router.action',{conversationId,operationId:arg.operationId})
   assert.equal(row.result.lookup.id,receipts[index].lookupId);assert.equal(row.result.lookup.sourceId,arg.sourceId)
-  if(index===3){assert.equal(row.result.lookup.state,'timed-out');assert.equal(row.result.lookup.result,undefined)}
-  else{assert.equal(row.result.lookup.state,'completed');assert.equal(row.result.lookup.result.snapshots[0].taskId,'queue-existing')}
+  assert.equal(row.result.lookup.state,'completed');assert.equal(row.result.lookup.result.snapshots[0].taskId,'queue-existing')
  }
  await worker.close();assert.deepEqual(await query('task.get',{taskId:'queue-existing'}),task);assert.equal(h.sent.length,0)
 })
 
-test('queued lookups time out independently and an unresponsive read does not hang shutdown',{timeout:nativeTestTimeout(55000)},async t=>{
+test('parallel lookups time out independently and an unresponsive read does not hang shutdown',{timeout:nativeTestTimeout(55000)},async t=>{
  const {createRouterReadonlyLookups}=await import('../src/channels/router-readonly-lookup.js')
  const h=await residentRouterHost(t,async body=>{
   if(!requestTools(body).includes('resident_router_settle'))return {text:'No work'}
@@ -231,13 +228,13 @@ test('queued lookups time out independently and an unresponsive read does not ha
  t.after(()=>worker.close())
  const args=sources.map((s,i)=>({conversationId,generation:router.generation,sourceId:s.sourceId,messageVersion:s.version,operationId:'deadline-operation-'+i}))
  for(const a of args.slice(0,4))assert.equal((await worker.submit(a)).status,'pending')
- assert.deepEqual(started,args.slice(0,2).map(a=>a.sourceId))
+ assert.deepEqual(started,args.slice(0,4).map(a=>a.sourceId))
  assert.equal(timers.length,4)
  timers[0].fire();timers[2].fire()
- await eventually(()=>notifications.length===2,'the first lookup and waiting lookup both publish timeouts')
+ await eventually(()=>notifications.length===2,'two lookups publish independent timeouts')
  const status=a=>h.query('router.action',{conversationId,operationId:a.operationId}).then(row=>row.result.lookup.state)
  assert.deepEqual(await Promise.all(args.slice(0,4).map(status)),['timed-out','pending','timed-out','pending'])
- assert.deepEqual(started,args.slice(0,2).map(a=>a.sourceId),'timed-out work retains its execution slots until exit')
+ assert.equal(started.length,4,'timeouts do not replay already-started jobs')
  const late=worker.submit(args[4]);await admissionReading.promise
  const closing=worker.close();lateAdmission.resolve()
  assert.equal((await late).status,'pending')

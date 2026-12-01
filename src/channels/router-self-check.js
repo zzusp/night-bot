@@ -7,6 +7,10 @@ export const selfCheckTaskScope=task=>!task?undefined:task.groupId&&task.convers
   task.groupId==null&&task.conversationId==null?STANDALONE_SELF_CHECK_SCOPE:undefined
 const fail=code=>Object.assign(new Error(code),{code})
 export const selfCheckEvent=event=>event?.kind==='router.self-check'||event?.kind==='router.self-check.completed'
+export const oversizedSelfCheck=event=>event?.kind==='router.self-check.completed'&&event.lookupResult?.state==='failed'
+  &&event.lookupResult.selfCheckDiagnostics?.code==='ROUTER_SELF_CHECK_INPUT_TOO_LARGE'
+export const canReviewSelfCheckGroup=(event,taskIds)=>event?.kind==='router.self-check'
+  ||oversizedSelfCheck(event)&&taskIds.length<event.selfCheck.taskIds.length
 export const taskGoalDelivered=task=>task?.status==='completed'&&!!task.completion?.goalDeliveredAt
 // Review is read-only; pending dependencies, replies and blocked results must be
 // visible to Router. The narrower predicate below still guards automatic wakes.
@@ -31,11 +35,11 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup}){
     return event
   }
   return [
-    {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'仅在每小时自检事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。每 5 个任务一组，末组可以不足 5 个，不限制本轮总任务数量。独立分组同轮并行提交，同一任务不要重复提交。全部所需核查获接纳后结清触发事件，不等结果；每组结果分别回 Router。',
+    {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'仅在每小时自检事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。由 Router 按任务关联性和证据量分组，不固定组大小，不限并发组数。独立分组并行提交，同一任务不要重复提交。收到输入过大的失败回报时，用该回报的 eventId 把原任务拆成更小的组重提；单任务仍超限不原样重试。提交获接纳后结清当前事件，不等结果；每组结果分别回 Router。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskIds'],properties:{eventId:text(300),taskIds:{type:'array',minItems:1,uniqueItems:true,items:text(300)}}},
       async execute({eventId,taskIds},exec){
         const event=await scope(exec,eventId,taskIds)
-        if(event.kind!=='router.self-check')throw fail('ROUTER_SELF_CHECK_RECURSION')
+        if(!canReviewSelfCheckGroup(event,taskIds))throw fail('ROUTER_SELF_CHECK_RECURSION')
         return startLookup({conversationId:binding.conversationId,generation:binding.generation,selfCheckEventId:eventId,taskIds})
       }},
   ]
