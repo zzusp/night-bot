@@ -33,8 +33,22 @@ export const routerPendingQueueIndex = `CREATE INDEX IF NOT EXISTS dynamic_route
 // 以派生索引筛出还需要核对的行，不为巡检解码整份 Router 历史。
 const outcomeCandidates = `json_extract(body,'$.trackOutcome')=1 AND json_extract(body,'$.suppressChannelOutcome') IS NOT 1
  AND (json_extract(body,'$.state')='pending' OR json_extract(body,'$.state')='consumed' AND (json_extract(body,'$.outcomeDisposition.kind')='not-reported' OR json_extract(body,'$.reuseDecisionPending')=1))`
+const selfCheckPageSize=200
+const selfCheckCreatedAt="json_extract(body,'$.createdAt')"
+const selfCheckRecentCandidate=`json_extract(body,'$.state') IN ('pending','consumed')
+  AND json_extract(body,'$.kind') IN ('source.message','task.completed','task.blocked')`
+const selfCheckWorkCandidate=`json_extract(body,'$.control') IN ('active','paused')
+  AND coalesce(json_extract(body,'$.archivedAt'),'')=''
+  AND (json_extract(body,'$.status')='active' OR
+    (json_extract(body,'$.status')='completed' AND coalesce(json_extract(body,'$.completion.goalDeliveredAt'),'')=''))`
 export const routerOutcomeInspectionIndex = `CREATE INDEX IF NOT EXISTS dynamic_router_outcome_pending_decision
  ON dynamic_router_inbox(json_extract(body,'$.state'),json_extract(body,'$.createdAt')) WHERE ${outcomeCandidates};
+CREATE INDEX IF NOT EXISTS dynamic_router_self_check_recent
+ ON dynamic_router_inbox(${selfCheckCreatedAt},id) WHERE ${selfCheckRecentCandidate};
+CREATE INDEX IF NOT EXISTS dynamic_router_self_check_scope_recent
+ ON dynamic_router_inbox(json_extract(body,'$.conversationId'),${selfCheckCreatedAt} DESC,id) WHERE ${selfCheckRecentCandidate};
+CREATE INDEX IF NOT EXISTS dynamic_task_self_check_candidate
+ ON dynamic_tasks(id) WHERE ${selfCheckWorkCandidate};
 CREATE INDEX IF NOT EXISTS dynamic_router_cross_channel_effect
  ON dynamic_notifications(json_extract(body,'$.payload.crossChannelRequest.effectId')) WHERE json_extract(body,'$.kind')='cross-channel-reply';
 CREATE TABLE IF NOT EXISTS dynamic_reuse_audiences(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
@@ -579,6 +593,31 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     saveTask(current)
     return result
   }
+  function* selfCheckWorkPages(){
+    const page=db.prepare(`SELECT id,body FROM dynamic_tasks WHERE ${selfCheckWorkCandidate}
+      AND id>? ORDER BY id LIMIT ?`)
+    let afterId=''
+    for(;;){
+      const rows=page.all(afterId,selfCheckPageSize)
+      yield rows
+      if(rows.length<selfCheckPageSize)return
+      afterId=rows.at(-1).id
+    }
+  }
+  function* selfCheckRecentPages(since,until){
+    const page=db.prepare(`SELECT id,${selfCheckCreatedAt} AS createdAt,json_extract(body,'$.conversationId') AS conversationId
+      FROM dynamic_router_inbox WHERE ${selfCheckRecentCandidate}
+      AND ${selfCheckCreatedAt}>=? AND ${selfCheckCreatedAt}<=?
+      AND (${selfCheckCreatedAt},id)>(?,?)
+      ORDER BY ${selfCheckCreatedAt},id LIMIT ?`)
+    let afterTime=since,afterId=''
+    for(;;){
+      const rows=page.all(since,until,afterTime,afterId,selfCheckPageSize)
+      yield rows
+      if(rows.length<selfCheckPageSize)return
+      const last=rows.at(-1);afterTime=last.createdAt;afterId=last.id
+    }
+  }
   function selfCheckClock() {
     const clock=read('router_upgrade_audit',ROUTER_SELF_CHECK_CLOCK,true)
     // Unversioned cadence rows predate the one-hour interval.
@@ -599,19 +638,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       write('router_upgrade_audit',{id:ROUTER_SELF_CHECK_CLOCK,nextAt,intervalMs:ROUTER_SELF_CHECK_INTERVAL,...prior?{lastOccurrenceAt:a.now}:{}})
       if(!prior)return changed({nextAt,conversations:[]})
       const scoped=new Map()
-      for(const task of rows('tasks')){
+      for(const page of selfCheckWorkPages())for(const row of page){
+        const task=JSON.parse(row.body)
+        if(!selfCheckReviewCandidate(task))continue
         const scope=selfScope(task)
-        if(!scope||!selfCheckReviewCandidate(task))continue
+        if(!scope)continue
         if(!scoped.has(scope))scoped.set(scope,[])
         scoped.get(scope).push(task.taskId)
       }
       const since=new Date(a.now-ROUTER_SELF_CHECK_INTERVAL).toISOString()
       const until=new Date(a.now).toISOString()
       // Recent ingress/outcome activity also gets reviewed when no Work is open.
-      for(const {id} of db.prepare(`SELECT DISTINCT json_extract(body,'$.conversationId') AS id FROM dynamic_router_inbox
-        WHERE json_extract(body,'$.createdAt')>=? AND json_extract(body,'$.createdAt')<=?
-          AND json_extract(body,'$.kind') IN ('source.message','task.completed','task.blocked')`).all(since,until)){
-        if(id&&!scoped.has(id))scoped.set(id,[])
+      for(const page of selfCheckRecentPages(since,until))for(const {conversationId} of page){
+        if(conversationId&&!scoped.has(conversationId))scoped.set(conversationId,[])
       }
       for(const [id,taskIds]of scoped){
         enqueue(id,'self-check:'+hash([prior.nextAt,0]),
@@ -1373,8 +1412,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||!check.selfCheck.activitySince)return []
       return all('dynamic_router_inbox',`WHERE json_extract(body,'$.conversationId')=?
         AND json_extract(body,'$.createdAt')>=? AND json_extract(body,'$.createdAt')<=? AND id<>?
-        AND json_extract(body,'$.kind') IN ('source.message','task.completed','task.blocked')
-        ORDER BY json_extract(body,'$.createdAt') DESC,id LIMIT 16`,
+        AND ${selfCheckRecentCandidate}
+        ORDER BY ${selfCheckCreatedAt} DESC,id LIMIT 16`,
       [q.conversationId,check.selfCheck.activitySince,check.selfCheck.occurrenceAt,check.id]).map(row=>{
         const source=row.sourceId&&read('sources',row.sourceId,true)
         if(source&&(source.retracted||source.authorizationRevoked||source.archiveRestoreHold||source.triageHold||!latest(source)))return null

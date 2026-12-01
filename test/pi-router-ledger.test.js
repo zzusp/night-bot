@@ -947,6 +947,23 @@ test('hourly self-check shows recent Router activity without an open Work task',
  assert.deepEqual(await f.query('router.self-check.activity',{conversationId:'unrelated',eventId:review.id}),[])
 })
 
+test('hourly self-check reads past two full pages at the same timestamp and filters before paging',async t=>{
+ const f=await fixture(t,{channel:'im'}),now=Date.now()+1000
+ await f.command('router.self-check.tick',{now:now-3600000})
+ const db=new DatabaseSync(f.dbPath)
+ const put=db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)')
+ try{
+  const add=(id,conversationId,state='consumed',kind='source.message',at=now-2000)=>
+   put.run(id,JSON.stringify({id,eventId:id,conversationId,state,kind,createdAt:new Date(at).toISOString()}))
+  for(let i=0;i<401;i++)add('recent-'+String(i).padStart(3,'0'),i===400?'last-page':'first-pages',i%2?'consumed':'pending')
+  add('wrong-state','excluded-state','discarded')
+  add('wrong-kind','excluded-kind','consumed','router.self-check')
+  add('too-old','excluded-old','consumed','source.message',now-3600001)
+ }finally{db.close()}
+ const {result}=await f.command('router.self-check.tick',{now})
+ assert.deepEqual(new Set(result.conversations),new Set([f.conversationId,'first-pages','last-page']))
+})
+
 test('hourly self-check advances an existing two-hour clock without double waking',async t=>{
  const f=await fixture(t),start=Date.now()
  await f.command('router.self-check.tick',{now:start})
