@@ -1,3 +1,4 @@
+export const ROUTER_SELF_CHECK_TIMEOUT_MS=60*60*1000
 export const ROUTER_SELF_CHECK_INTERVAL=60*60*1000
 export const ROUTER_SELF_CHECK_CLOCK='router-self-check-clock-v1'
 // A Host-only routing bucket, not a channel or a task's reply destination.
@@ -30,7 +31,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup}){
     return event
   }
   return [
-    {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'仅在每小时自检事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。由 Router 按任务关联性和所需证据量决定分组，不设任务数量上限。独立分组同轮并行提交，同一任务不要重复提交。全部所需核查获接纳后结清触发事件，不等结果；每组结果分别回 Router。',
+    {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'仅在每小时自检事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。每 5 个任务一组，末组可以不足 5 个，不限制本轮总任务数量。独立分组同轮并行提交，同一任务不要重复提交。全部所需核查获接纳后结清触发事件，不等结果；每组结果分别回 Router。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskIds'],properties:{eventId:text(300),taskIds:{type:'array',minItems:1,uniqueItems:true,items:text(300)}}},
       async execute({eventId,taskIds},exec){
         const event=await scope(exec,eventId,taskIds)

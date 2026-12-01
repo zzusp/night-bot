@@ -31,7 +31,7 @@ export function createJobDeadlineQueue(jobs,{kind,label,outputLimitBytes,concurr
   let jobId,work
   const cancel=(status='interrupted')=>{if(!controller.signal.aborted){stop.resolve({status});controller.abort()}}
   async function produce(){
-   const timeout=timer(()=>cancel('timed-out'),Math.min(timeoutMs,remaining(entry)))
+   const timeout=timer(()=>cancel('timed-out'),Math.min(entry.timeoutMs??timeoutMs,remaining(entry)))
    const operation=(async()=>entry.run(controller.signal))()
    const outcome=operation.then(value=>({status:'completed',value}),()=>({status:'failed'}))
    const {status,value}=await Promise.race([stop.promise,outcome])

@@ -1,5 +1,5 @@
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
-import {ROUTER_SELF_CHECK_INTERVAL,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
+import {ROUTER_SELF_CHECK_TIMEOUT_MS,ROUTER_SELF_CHECK_INTERVAL,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {collaborationKey,peerRoles,peerAvailable} from '../tasks/peer-work.js'
 import {bindTaskMilestone,taskMilestonePending} from '../tasks/milestone-notification.js'
 import {triageHandoff,routerTriageConclusion} from './triage-conclusion.js'
@@ -770,7 +770,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             ||a.taskIds.some(id=>!event.selfCheck.taskIds.includes(id)||selfScope(read('tasks',id,true))!==a.conversationId))fail('ROUTER_SELF_CHECK_SCOPE')
           const id='router-action:'+hash([a.conversationId,a.operationId])
           return changed({lookup:{id,conversationId:a.conversationId,taskIds:a.taskIds,selfCheckEventId:event.id,state:'pending',
-            createdAt:new Date().toISOString(),deadlineAt:new Date(Date.now()+30000).toISOString()}})
+            createdAt:new Date().toISOString(),deadlineAt:new Date(Date.now()+ROUTER_SELF_CHECK_TIMEOUT_MS).toISOString()}})
         })
       }
 
@@ -800,6 +800,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const source=lookup.selfCheckEventId?null:read('sources',lookup.sourceId,true)
       const fresh=lookup.selfCheckEventId?true:source&&source.groupId===a.conversationId&&source.version===lookup.messageVersion&&latest(source)&&!source.retracted&&!source.authorizationRevoked&&!source.triageHold&&!source.archiveRestoreHold
       lookup.state=fresh?a.status:'discarded';lookup.completedAt=new Date().toISOString()
+      if(lookup.selfCheckEventId){
+        if(a.selfCheckDiagnostics)lookup.selfCheckDiagnostics=a.selfCheckDiagnostics
+        else if(a.status==='interrupted')lookup.selfCheckDiagnostics={timings:{},code:'ROUTER_SELF_CHECK_INTERRUPTED'}
+      }
       if(fresh&&a.diagnostics){
         if(!Array.isArray(a.diagnostics)||a.diagnostics.length>2||a.diagnostics.some(d=>!d||!['history','summary'].includes(d.stage)||typeof d.code!=='string'||!(/^[A-Z][A-Z0-9_]{1,63}$/).test(d.code)))fail('ROUTER_LOOKUP_RESULT_INVALID')
         lookup.diagnostics=a.diagnostics.map(({stage,code})=>({stage,code}))
@@ -811,7 +815,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       write('router_actions',row)
       const selfCheck=lookup.selfCheckEventId?{taskIds:lookup.taskIds,requestEventId:lookup.selfCheckEventId}:undefined
-      const event=fresh?enqueue(a.conversationId,'lookup:'+lookup.id,{kind:selfCheck?'router.self-check.completed':'router.lookup.completed',...selfCheck?{selfCheck}:{},lookupResult:{lookupId:lookup.id,...selfCheck?{}:{sourceId:lookup.sourceId,messageVersion:lookup.messageVersion},state:lookup.state,completedAt:lookup.completedAt,...lookup.result??{}}}):undefined
+      const event=fresh?enqueue(a.conversationId,'lookup:'+lookup.id,{kind:selfCheck?'router.self-check.completed':'router.lookup.completed',...selfCheck?{selfCheck}:{},lookupResult:{lookupId:lookup.id,...selfCheck?{}:{sourceId:lookup.sourceId,messageVersion:lookup.messageVersion},state:lookup.state,completedAt:lookup.completedAt,...lookup.selfCheckDiagnostics?{selfCheckDiagnostics:lookup.selfCheckDiagnostics}:{},...lookup.result??{}}}):undefined
       return changed({lookup,...event?{event}:{}})
     }
     if(kind==='router.schedule.enqueue'){

@@ -1,4 +1,4 @@
-import {selfCheckPrompt,selfCheckTaskScope} from './router-self-check.js'
+import {ROUTER_SELF_CHECK_TIMEOUT_MS,selfCheckPrompt,selfCheckTaskScope} from './router-self-check.js'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {classifyPiFailure} from '../pi-provider-events.js'
@@ -99,7 +99,8 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
     result:task.completion?.summary?.slice(0,512)??null,progress:{coverage:progress.coverage,activities:progress.activities.map(row=>({at:row.at,kind:row.kind,textPreview:row.textPreview,verification:row.verification,truncated:row.truncated}))}})
   }
   const body=JSON.stringify({tasks})
-  if(Buffer.byteLength(body)>16384||containsSecret(body))fail('ROUTER_LOOKUP_INPUT_UNAVAILABLE')
+  if(Buffer.byteLength(body)>16384)fail(lookup.selfCheckEventId?'ROUTER_SELF_CHECK_INPUT_TOO_LARGE':'ROUTER_LOOKUP_INPUT_UNAVAILABLE')
+  if(containsSecret(body))fail(lookup.selfCheckEventId?'ROUTER_SELF_CHECK_INPUT_SENSITIVE':'ROUTER_LOOKUP_INPUT_UNAVAILABLE')
   return {tasks,body,diagnostics}
  }
  async function infer(body,signal,systemPrompt=prompt,schema=answerSchema){
@@ -157,7 +158,6 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
   return result(period+'查到'+matches.length+'条匹配的本渠道安排：'+details+(matches.length>5?'；其余'+(matches.length-5)+'条未展开。':'。'),limitations)
  }
  async function runLookup(lookup,signal){
-  if(lookup.selfCheckEventId){const input=await collect(lookup,lookup.taskIds,signal);return {...await infer(input.body,signal,selfCheckPrompt),snapshots:input.tasks.map(version)}}
   if(lookup.arrangement)return findArrangements(lookup,signal)
   const taskIds=await select(lookup,signal)
   if(!taskIds.length)return {summary:lookup.lookupFocus?'本次未在同会话 Bot 任务记录中匹配到查询目标，未读取任务进度，也未查询外部工单。':'没能确定你问的是哪个任务。可以发一下任务名或链接。',limitations:[],snapshots:[]}
@@ -181,9 +181,33 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
     await command('router.lookup.submit',args,args.operationId)
     const lookup=(await query('router.action',{conversationId:args.conversationId,operationId:args.operationId})).result.lookup
     if(lookup.state==='pending'&&!queue.has(lookup.id)){
-     const admitted=queue.enqueue(lookup.id,{deadlineAt:Date.parse(lookup.deadlineAt),run:signal=>runLookup(lookup,signal),
-      // Keep the existing live-cancel result and wake; shutdown never wakes Router.
-      settle:({status,value})=>finish(lookup,{status:status==='cancelled'?'timed-out':status,...value},status!=='interrupted')})
+     const selfCheck=!!lookup.selfCheckEventId
+     let stage='queue',stageAt=Date.parse(lookup.createdAt),failureCode
+     const timings={}
+     const changeStage=next=>{
+      const at=now();timings[stage]=Math.max(0,at-stageAt);stage=next;stageAt=at
+     }
+     const admitted=queue.enqueue(lookup.id,{deadlineAt:Date.parse(lookup.deadlineAt),
+      ...selfCheck?{timeoutMs:ROUTER_SELF_CHECK_TIMEOUT_MS}:{},
+      run:async signal=>{
+       if(!selfCheck)return runLookup(lookup,signal)
+       changeStage('collect')
+       try{
+        const input=await collect(lookup,lookup.taskIds,signal)
+        changeStage('summary')
+        return {...await infer(input.body,signal,selfCheckPrompt),snapshots:input.tasks.map(version)}
+       }catch(error){
+        failureCode=typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)?error.code:'ROUTER_SELF_CHECK_FAILED'
+        throw error
+       }
+      },
+      settle:({status,value})=>{
+       const state=status==='cancelled'?'timed-out':status
+       const failedStage=stage
+       if(selfCheck)changeStage('done')
+       return finish(lookup,{status:state,...value,...selfCheck?{selfCheckDiagnostics:{timings:{...timings},...state==='completed'?{}:{stage:failedStage,
+        code:state==='timed-out'?'ROUTER_SELF_CHECK_TIMEOUT':state==='interrupted'?'ROUTER_SELF_CHECK_INTERRUPTED':failureCode??'ROUTER_SELF_CHECK_FAILED'}}}:{}},status!=='interrupted')
+      }})
      if(!admitted)try{await finish(lookup,{status:'interrupted'},false)}catch(error){
       if(closed)lateDrainErrors.push(error)
       throw error
