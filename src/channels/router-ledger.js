@@ -2141,6 +2141,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const previousHandoff=handoffs.at(-1)?.ref
     const evidence={...previousHandoff?.text?{workHandoff:previousHandoff.text}:{},eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
       requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
+      ...event.scheduleOccurrences?.length?{scheduleOccurrences:event.scheduleOccurrences}:{},
       result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
       team,...row.assessmentReplacement?{unsentReply:{destinationName:row.assessmentReplacement.destinationName??null,
         attachmentCount:row.assessmentReplacement.attachmentCount??0,...row.assessmentReplacement.textAlreadyDelivered?{textAlreadyDelivered:true}:{}}}:{},

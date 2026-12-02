@@ -153,6 +153,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
   const ids=['original-a','original-b'],timers=new Map(),scopes=new Map(),occurrences=new Map()
   let lostAck=false,loseNextAck=false,legacyDenied=false,revokedOccurrence
   const boundResults=new Map()
+  let requestedReview,reviewedInput,receivedReview,reviewReturned
   let unknownTimer,legacyCreationEvent,proofGate,secondDecisionEvent
   const toolResult=body=>{
     const content=body.messages.at(-1).content
@@ -160,7 +161,16 @@ test('bound schedules continue the original Work in two channel scopes, includin
     return JSON.parse(content)
   }
   const h=await residentRouterHost(t,async body=>{
+    if(requestText(body).join(' ').includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
+      reviewedInput=JSON.parse(body.messages.at(-1).content)
+      return {text:JSON.stringify({met:['Routine verified'],gaps:[{item:'Missing repeat-run evidence',nextStep:'Verify the new run'}]})}
+    }
     const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+    if(last==='resident_task_outcome_review'){
+      requestedReview=toolResult(body)
+      assert.equal(requestedReview.status,'accepted')
+      return {text:'Review requested'}
+    }
     if(!input||!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
       const work=taskInput(body)
       return !work||last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:'Executed '+work.task.taskId,evidence:[],limitations:[]}})
@@ -215,6 +225,13 @@ test('bound schedules continue the original Work in two channel scopes, includin
       return settle(input)
     }
     if(event.kind==='task.completed'&&ids.includes(event.taskId)){
+      if(event.taskId===ids[1]&&event.schedule?.targetTaskId===ids[1]){
+        if(event.id!==requestedReview?.reviewEventId){
+          return call('resident_task_outcome_review',{eventId:event.id})
+        }
+        receivedReview=event.outcomeAssessment
+        reviewReturned=true
+      }
       boundResults.set(event.id,{taskId:event.taskId,runSequence:event.taskEvent?.runSequence,schedule:event.schedule,
         hasReview:requestText(body).join(' ').includes('按原目标审核这轮执行结果')})
     }
@@ -242,7 +259,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
       return call('platform_schedule_update',{...source,operationId,scheduleId:messageId.startsWith('unknown-')?unknownTimer:timers.get(taskId),change:{targetTaskId:taskId}})
     }
     return settle(input,{noTaskDispositions:[{eventId:event.id,sourceQuote:text,outcome:'handled-inline',reason:'Processed the timer request.'}]})
-  },{config:{globalRouter:true},wrapStore:store=>({...store,async query(query){
+  },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(query){
     if(proofGate&&query.kind==='router.batch-events'&&query.eventIds?.includes(legacyCreationEvent)){
       proofGate.started=true
       await proofGate.promise
@@ -293,6 +310,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
   const complete=async(i)=>eventually(async()=>{const current=await task(ids[i]);return current.status==='completed'&&current.drained&&current.leaseEpoch>=original[i].leaseEpoch+(i===0?2:1)&&current},'bound wake completes the existing Work')
   const a=await complete(0)
   await fire(ids[1]);const b=await complete(1)
+  await eventually(()=>reviewReturned,'Router receives the asynchronous scheduled review')
   await h.service.whenIdle()
   for(const [i,actual]of [a,b].entries()){
     assert.equal(actual.sessionId,original[i].sessionId)
@@ -312,6 +330,11 @@ test('bound schedules continue the original Work in two channel scopes, includin
       assert.equal(row.hasReview,true)
     }
   }
+  assert.equal(requestedReview?.status,'accepted')
+  assert.equal(reviewedInput?.taskId,ids[1])
+  assert.deepEqual(reviewedInput?.scheduleOccurrences?.map(({scheduleId,instruction})=>[scheduleId,instruction]),
+    [[timers.get(ids[1]),'Recheck the existing work without notifying anyone.']])
+  assert.deepEqual(receivedReview?.review?.gaps,[{item:'Missing repeat-run evidence',nextStep:'Verify the new run'}])
   const info=await h.query('router.schedule-tasks',{conversationId:scopes.get(ids[0]),eventId:secondDecisionEvent})
   assert.equal(info.continuations.count,2,'Router explicitly chose two executions, with no extra timer delivery')
   assert.equal(info.tasks[0].status,'completed')
