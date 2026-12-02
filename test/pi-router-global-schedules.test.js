@@ -146,20 +146,30 @@ test('bound schedules continue the original Work in two channel scopes, includin
   const room=(id,messageId,extra={})=>channelMessage(messageId,{conversationId:'room-'+id,senderId:id,...extra})
   const ids=['original-a','original-b'],timers=new Map(),scopes=new Map(),occurrences=new Map()
   let lostAck=false,loseNextAck=false,legacyDenied=false,revokedOccurrence
-  let unknownTimer,legacyCreationEvent,proofGate
+  let unknownTimer,legacyCreationEvent,proofGate,secondDecisionEvent
   const toolResult=body=>{
     const content=body.messages.at(-1).content
     assert.match(content,/^\{/,content)
     return JSON.parse(content)
   }
-  const h=await residentRouterHost(t,body=>{
+  const h=await residentRouterHost(t,async body=>{
     const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
     if(!input||!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
       const work=taskInput(body)
       return !work||last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:'Executed '+work.task.taskId,evidence:[],limitations:[]}})
     }
-    if(last==='resident_router_settle')return {text:'Settled'}
     const event=input.events[0]
+    if(last==='resident_router_settle'){
+      if(event.schedule?.targetTaskId===ids[0]&&!secondDecisionEvent){
+        await eventually(async()=>{
+          const task=await h.query('task.get',{taskId:ids[0]})
+          return task.status==='completed'&&task.drained&&task.leaseEpoch>original[0].leaseEpoch
+        },'first continuation finished')
+        secondDecisionEvent=event.id
+        return call('resident_schedule_task_query',{eventId:event.id})
+      }
+      return {text:'Settled'}
+    }
     if(event.kind==='router.schedule'){
       if(!event.schedule.targetTaskId){
         assert.equal(input.conversationId,GLOBAL_ROUTER_SCOPE)
@@ -183,15 +193,18 @@ test('bound schedules continue the original Work in two channel scopes, includin
         return call('resident_schedule_task_query',{eventId:event.id})
       }
       if(last==='resident_schedule_task_query'){
-        const {tasks,nextCursor}=toolResult(body)
+        const {tasks,nextCursor,continuations}=toolResult(body)
         assert.equal(nextCursor,null)
+        assert.equal(continuations.count,event.id===secondDecisionEvent?1:0)
+        if(event.id===secondDecisionEvent)assert.equal(continuations.lastAccepted.kind,'reopen')
         assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[[targetTaskId,'completed']])
         const [{requirementRevision,controlRevision}]=tasks
-        return call('resident_task_action',{operationId:'continue:'+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
+        return call('resident_task_action',{operationId:(event.id===secondDecisionEvent?'again:':'continue:')+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
           expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision})
       }
       assert.equal(last,'resident_task_action')
       assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_|DYNAMIC_TASK_/)
+      if(event.id===secondDecisionEvent)return {text:'Finished decision'}
       return settle(input)
     }
     if(event.kind!=='source.message'||!event.source)return settle(input)
@@ -266,17 +279,20 @@ test('bound schedules continue the original Work in two channel scopes, includin
   loseNextAck=true
   await fire(ids[0]);await eventually(()=>lostAck,'bound occurrence must survive the lost acknowledgement')
   await h.restart()
-  const complete=async(i)=>eventually(async()=>{const current=await task(ids[i]);return current.status==='completed'&&current.drained&&current.leaseEpoch>original[i].leaseEpoch&&current},'bound wake completes the existing Work')
+  const complete=async(i)=>eventually(async()=>{const current=await task(ids[i]);return current.status==='completed'&&current.drained&&current.leaseEpoch>=original[i].leaseEpoch+(i===0?2:1)&&current},'bound wake completes the existing Work')
   const a=await complete(0)
   await fire(ids[1]);const b=await complete(1)
   await h.service.whenIdle()
   for(const [i,actual]of [a,b].entries()){
     assert.equal(actual.sessionId,original[i].sessionId)
-    assert.equal(actual.leaseEpoch,original[i].leaseEpoch+1)
-    assert.equal(actual.runSequence,original[i].runSequence+1)
+    assert.equal(actual.leaseEpoch,original[i].leaseEpoch+(i===0?2:1))
+    assert.equal(actual.runSequence,original[i].runSequence+(i===0?2:1))
     assert.equal(actual.objective,original[i].objective)
   }
   assert.deepEqual([...occurrences.values()].sort(),ids)
+  const info=await h.query('router.schedule-tasks',{conversationId:scopes.get(ids[0]),eventId:secondDecisionEvent})
+  assert.equal(info.continuations.count,2,'Router explicitly chose two executions, with no extra timer delivery')
+  assert.equal(info.tasks[0].status,'completed')
   await send(room('b','bind-'+ids[1],{messageVersion:2,text:'[Withdrawn]',platformFlags:{retracted:true,retractedBy:'b',retractedAt:new Date().toISOString()}}))
   await fire(ids[1]);await eventually(()=>revokedOccurrence?.scheduleId===timers.get(ids[1]),'revoked source prevents a new Router occurrence')
   await h.service.whenIdle()

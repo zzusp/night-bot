@@ -171,7 +171,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   agentCtx.get('systemPrompt').context({name:'conversation-state',order:140,required:true,interpolate:false,officialText:async({actor})=>{
     const events=await currentEvents(actor),concurrency=readConcurrency()
     const timed=events.filter(event=>event.schedule)
-    if(timed.some(event=>event.schedule.targetTaskId))return '这是一条给你的定时提醒，不是新用户消息。按 schedule.instruction 看当时交代了什么；schedule.targetTaskId 是原任务的引用。用 resident_schedule_task_query 看现状，由你判断这次要不要做、怎么推进。沿原目标继续时用 resident_task_action 恢复或重开原执行会话，不造新用户交接；达到停止条件时可以停止本排期。'
+    if(timed.some(event=>event.schedule.targetTaskId))return '这是一条给你的定时提醒，不是新用户消息。按 schedule.instruction 看当时交代了什么；schedule.targetTaskId 是原任务的引用。用 resident_schedule_task_query 看任务现状及本期已经接纳的续办；接纳不等于执行完成。由你判断怎么推进、是否还需要再执行。工具请求重试沿用原 operationId，明确决定再执行才用新的 operationId。沿原目标继续时用 resident_task_action 恢复或重开原执行会话，不造新用户交接；达到停止条件时可以停止本排期。'
     if(timed.length)return '这是定时任务触发或这轮定时任务派出的执行结果，不是新用户消息。按 schedule.instruction 处理；需要长线工作就派 Work。'
       +(timed.some(event=>event.kind==='router.schedule')?'查询此排期的历史任务和结果用 resident_schedule_task_query，eventId 填本轮触发事件的 id，不把历史任务 ID 当成本轮工作范围。':'')
       +'用 resident_schedule_channels 查可用会话，仅当这次有应通知的内容时用 resident_schedule_reply 指定会话；没有默认渠道、不发例行收悉。工作未完成时不要提前报告。达到提示词里的结束条件时可用 platform_schedule_delete 停止后续触发。'
@@ -266,9 +266,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     {name:'platform_schedule_submit',description:'创建统一 Router 定时任务。at 是带时区的一次性时间，every_seconds 是固定周期，二选一。跟进当前真实用户的原任务时，传 targetTaskId、sourceId 和 messageVersion；提示词中的 ID 不绑定权限。'+neutralScheduleModes,parameters:{type:'object',additionalProperties:false,required:['operationId','title','prompt'],properties:{operationId:string,...scheduleSource,targetTaskId,...scheduleContent,...scheduleTiming}},execute:withScheduleOperation(routerSchedules.create)},
     {name:'platform_schedule_update',description:'按 scheduleId 修改统一 Router 的定时任务。原发起人要给已有排期补绑定时，change 只传 targetTaskId，并传当前交办的 sourceId 和 messageVersion；周期和下次触发不变。已有绑定的排期也须从原认证会话修改。通知对象写在提示词里。',parameters:{type:'object',additionalProperties:false,required:['operationId','scheduleId','change'],properties:{operationId:string,scheduleId:string,...scheduleSource,change:{type:'object',additionalProperties:false,properties:{...scheduleContent,...scheduleTiming,targetTaskId}}}},execute:withScheduleOperation(routerSchedules.update)},
     {name:'platform_schedule_delete',description:'按 scheduleId 停止统一 Router 后续定时唤醒；不会撤回已交付的消息。停止已绑定排期时使用本轮绑定事件，或传当前原发起人的 sourceId 和 messageVersion。',parameters:{type:'object',additionalProperties:false,required:['operationId','scheduleId'],properties:{operationId:string,scheduleId:string,...scheduleSource}},execute:withScheduleOperation(routerSchedules.delete)},
-    {name:'resident_schedule_task_query',isConcurrencySafe:()=>true,description:'用当前触发事件 ID 查询。已绑定原任务时只返回准确目标和现状；普通排期返回同一排期的历史任务。历史分页用 nextCursor，单项详情用 resident_task_query。',parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:string,limit:{type:'integer',minimum:1,maximum:50},
+    {name:'resident_schedule_task_query',isConcurrencySafe:()=>true,description:'用当前触发事件 ID 查询。已绑定原任务时返回其现状，以及本期已接纳的续办次数和最近一次回执；普通排期返回同一排期的历史任务。历史分页用 nextCursor，单项详情用 resident_task_query。',parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:string,limit:{type:'integer',minimum:1,maximum:50},
       cursor:{type:'object',additionalProperties:false,required:['eventId','occurrence','sourceId','taskId'],properties:{eventId:string,occurrence:{type:'number'},sourceId:string,taskId:string}}}},execute:async(args,exec)=>{
-      if(!(await currentEvents(exec.agent)).some(event=>event.id===args.eventId&&event.kind==='router.schedule'))fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      const events=await packetEvents((await exec.agent.admission.current())?.messages??[])
+      if(!events.some(event=>event.id===args.eventId&&event.kind==='router.schedule'))fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       await current(exec);return query('router.schedule-tasks',{...args,conversationId})
     }},
     {name:'resident_schedule_channels',isConcurrencySafe:()=>true,description:'定时任务需要通知时，查询已接入的会话名称和投递用 scopeId；不要猜渠道，也不要因为定时被触发就发消息。',parameters:{type:'object',additionalProperties:false,properties:{}},execute:async(_,exec)=>{
@@ -562,7 +563,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }else if(tool.name==='resident_operator_reply')fail('ROUTER_OPERATOR_EVENT_FORBIDDEN')
     const events=await packetEvents(packets)
     const admittedEvents=events.filter(event=>event.state==='pending'&&!event.sharedHold)
-    const timed=admittedEvents.find(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId)
+    const timed=events.find(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId)
     if(timed&&args.taskId===timed.schedule.targetTaskId){
       if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
         &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision'].includes(key))){
@@ -570,7 +571,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       }
       if(['resident_task_query','resident_task_action'].includes(tool.name))await query('router.schedule-tasks',{conversationId,eventId:timed.id})
     }
-    if(timed&&tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
+    if(timed?.state==='pending'&&tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
       return routerSchedules.delete({scheduleId:args.scheduleId,requestId:'stop:'+timed.id,authority:{conversationId,generation},event:timed},exec.signal)
     if(outcomeAssessment&&['resident_router_reply','resident_channel_send'].includes(tool.name)){
       const assessed=admittedEvents.find(event=>tool.name==='resident_channel_send'?args.eventId===event.id:(args.completionEventId??args.outcomeEventId)===event.taskEventId)

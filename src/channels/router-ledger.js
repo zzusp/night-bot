@@ -141,8 +141,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
   }
-  function boundScheduleTask(event,conversationId){
-    if(event?.kind!=='router.schedule'||event.state!=='pending'||event.sharedHold||event.deliveryHold
+  function boundScheduleTask(event,conversationId,allowConsumed=false){
+    if(event?.kind!=='router.schedule'||(event.state!=='pending'&&!(allowConsumed&&event.state==='consumed'))||event.sharedHold||event.deliveryHold
       ||event.conversationId!==conversationId||!event.schedule?.targetTaskId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
     const grant=scheduleGrant(event.schedule.scheduleId)
     if(grant?.revision!==event.schedule.grantRevision||grant?.taskId!==event.schedule.targetTaskId
@@ -1100,26 +1100,31 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.schedule.continue'){
       conversationOf(a)
       const event=read('router_inbox',required(a.eventId),true)
-      const task=boundScheduleTask(event,a.conversationId)
+      const task=boundScheduleTask(event,a.conversationId,true)
       if(task.taskId!==a.taskId)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
-      const operationId='schedule-continue:'+event.id
-      const prior=read('router_actions',`router-action:${hash([a.conversationId,operationId])}`,true)
-      if(prior)return changed(prior.result)
+      // One operation identity refers to one submission, not all decisions made for this reminder.
+      const operationId='schedule-continue:'+hash([event.id,required(a.operationId)])
       return operation({...a,operationId},()=>{
         if(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision)fail('DYNAMIC_TASK_REVISION_STALE')
         if(!task.drained||task.control!=='active'||task.recovering||!dependenciesReady(task)||blockers(task.taskId).operations.length
           ||task.effectReconciliations?.some(row=>row.state==='prepared'))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId}
-        if(a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed')return reduce('task.reopen',{...args,sameGoal:true},commandId,{routerScheduling:true})
-        if(a.kind!=='resume'||a.sameGoal!==undefined||task.status!=='active'||task.humanRequests?.some(row=>row.status==='waiting-reply'))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
-        const inspected=inspectionHoldsExecution(task)
-        if(inspected){
-          task.providerRecovery=null;task.technicalFailure=null
-          Object.assign(task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:operationId})
-          saveTask(task)
+        let result
+        if(a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed')result=reduce('task.reopen',{...args,sameGoal:true},commandId,{routerScheduling:true})
+        else{
+          if(a.kind!=='resume'||a.sameGoal!==undefined||task.status!=='active'||task.humanRequests?.some(row=>row.status==='waiting-reply'))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
+          if(inspectionHoldsExecution(task)){
+            task.providerRecovery=null;task.technicalFailure=null
+            Object.assign(task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:operationId})
+            saveTask(task)
+          }
+          const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.schedule.resume',key:'wake:'+operationId},commandId)
+          result=changed({task,wakeId})
         }
-        const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.schedule.resume',key:'wake:'+operationId},commandId)
-        return changed({task,wakeId})
+        event.continuations={count:(event.continuations?.count??0)+1,lastAccepted:{kind:a.kind,at:new Date().toISOString(),
+          runSequence:result.result.task.runSequence,requirementRevision:result.result.task.requirementRevision}}
+        write('router_inbox',event)
+        return result
       })
     }
     if(kind==='router.schedule.enqueue'){
@@ -1910,11 +1915,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const event=read('router_inbox',required(q.eventId),true)
       if(event?.schedule?.targetTaskId){
         if(q.cursor!==undefined)fail('ROUTER_SCHEDULE_CURSOR_INVALID')
-        const task=boundScheduleTask(event,q.conversationId)
+        const task=boundScheduleTask(event,q.conversationId,true)
         const {taskId,title,status,control,drained,updatedAt,requirementRevision,controlRevision,completion,lastDecision}=task
         const result=completion?.result??lastDecision
         return {tasks:[{taskId,title:evidenceText(title,256),status,control,drained,updatedAt,requirementRevision,controlRevision,
-          delivered:taskGoalDelivered(task),...result?{result:completionResultView(result)}:{}}],nextCursor:null}
+          delivered:taskGoalDelivered(task),...result?{result:completionResultView(result)}:{}}],nextCursor:null,
+          continuations:event.continuations??{count:0,lastAccepted:null}}
       }
       if(q.conversationId!==GLOBAL_ROUTER_SCOPE||event?.conversationId!==q.conversationId
         ||event.kind!=='router.schedule'||event.state!=='pending'||!event.schedule)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')

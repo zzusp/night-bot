@@ -71,7 +71,7 @@ test('A completion is not dependency acceptance; evidence and the current Router
   assert.equal(claim.task.taskId,'b');assert.ok(claim.wakeIds.length>0)
 })
 
-test('a bound schedule resumes an idle original task once and keeps its source and revision',async t=>{
+test('a schedule action retry after restart returns the same receipt and keeps the task source and revision',async t=>{
   const f=await fixture(t,{channel:'chat-room'})
   await f.plan()
   const taskId='a',scheduleId='resume-fixture',scope={conversationId:f.conversationId,generation:f.generation}
@@ -86,8 +86,12 @@ test('a bound schedule resumes an idle original task once and keeps its source a
   await assert.rejects(f.command('router.schedule.continue',{...args,expectedControlRevision:prior.controlRevision+1}),/DYNAMIC_TASK_REVISION_STALE/)
   const first=await f.command('router.schedule.continue',args)
   await f.reopen()
-  const retry=await f.command('router.schedule.continue',{...args,operationId:'another-operation-id'})
+  const retry=await f.command('router.schedule.continue',args)
   assert.equal(retry.result.wakeId,first.result.wakeId)
+  await assert.rejects(f.command('router.schedule.continue',{...args,expectedControlRevision:prior.controlRevision+1}),/ROUTER_OPERATION_CONFLICT/)
+  const observed=await f.query('router.schedule-tasks',{...scope,eventId})
+  assert.equal(observed.continuations.count,1,'a retry does not count as a new Router decision')
+  assert.equal(observed.continuations.lastAccepted.kind,'resume')
   const next=(await f.command('task.claim',{taskId})).result
   assert.deepEqual(next.wakeIds,[first.result.wakeId])
   assert.equal(next.task.sessionId,prior.sessionId)
