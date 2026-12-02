@@ -120,12 +120,15 @@ test('link evidence gives later tasks a share and exposes partial coverage',()=>
  assert.ok(Buffer.byteLength(JSON.stringify(value.linkEvidence))<=LOOKUP_LINK_EVIDENCE_BYTES)
  assert.deepEqual(lookupLinkEvidence([{linkEvidence:[],linkEvidenceTruncated:true}]),{linkEvidence:[],linkEvidenceTruncated:true})
 })
-for(const change of ['source-edit','source-retract','task-change'])test('queued successful evidence is redacted after '+change+' without changing the audit receipt',async t=>{
+for(const style of ['structured-link','summary-only'])for(const change of ['source-edit','source-retract','task-change'])test('queued '+style+' lookup is redacted after '+change+' without changing the audit receipt',async t=>{
  const f=await fixture(t),lookup=(await f.command('router.lookup.submit',f.args)).result.lookup
- const completion={conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Original link: '+linkEvidence[0].url,limitations:[],linkEvidence,linkEvidenceTruncated:true,snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]}
+ const completion={conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Original link: '+linkEvidence[0].url,limitations:[],...style==='structured-link'?{linkEvidence,linkEvidenceTruncated:true}:{},snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]}
  const committed=(await f.command('router.lookup.complete',completion)).result
  const event=()=>f.query('router.inbox-page',{conversationId:'room'}).then(r=>r.events.find(row=>row.id===committed.event.id).lookupResult)
- assert.deepEqual((await event()).linkEvidence,linkEvidence)
+ const live=await event()
+ assert.equal(live.state,'completed')
+ assert.equal(live.summary,completion.summary)
+ assert.deepEqual(live.linkEvidence,style==='structured-link'?linkEvidence:undefined)
  if(change==='task-change')await f.command('task.control',{taskId:'task',control:'paused',expectedControlRevision:1})
  else await f.command('source.record-direct',{source:{sourceId:'source-v2',groupId:'room',messageId:'message',actorId:'alice',version:2,text:'Updated question',...change==='source-retract'?{retracted:true}:{}},conversation:{conversationId:'room'}})
  const projected=await event()

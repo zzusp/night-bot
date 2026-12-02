@@ -382,7 +382,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     &&(task.contextRevision??0)===snap.contextRevision&&(task.runSequence??0)===snap.runSequence&&task.status===snap.status&&(task.leaseEpoch??0)===snap.leaseEpoch
   function projectedLookup(row){
     const result=row.lookupResult
-    if(row.kind!=='router.lookup.completed'||result?.state!=='completed'||!(result.linkEvidence?.length||result.linkEvidenceTruncated))return result
+    if(row.kind!=='router.lookup.completed'||result?.state!=='completed')return result
     const {lookupId,sourceId,messageVersion,completedAt}=result
     const current=currentMaterialSource(row.conversationId,sourceId,messageVersion)
     const valid=current&&Array.isArray(result.snapshots)&&result.snapshots.every(snap=>{
