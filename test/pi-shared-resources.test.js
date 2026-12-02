@@ -414,7 +414,7 @@ test('unified Router replaces a shared file from a reported task artifact only i
   assert.match(denied.content[0].text,/SHARED_IMPORT_REQUEST_REQUIRED/)
   assert.equal((await operate({action:'search',query:id,kind:'knowledge'})).result.status,'not-found')
  }
- await h.receive(channelMessage('import-draft',{text:`请把原联系人名册 \`${path}\` 收录到知识库。`}))
+ await h.receive(channelMessage('import-draft',{text:'请把刚才那份名册收录到共享知识库；只在本群报备，不跨群发送原件。'}))
  await h.service.whenIdle()
  const importResult=h.results.findLast(row=>row.name==='resident_router_shared_import')?.result
  const imported=importResult?.value??JSON.parse(importResult?.content[0].text??'null')

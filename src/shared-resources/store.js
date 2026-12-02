@@ -46,7 +46,10 @@ const unquotedRequest=source=>source.replace(/^[\t ]*>.*$/gmu,' ').replace(/(?:�
 // An explicit scope restriction is not a decision about local file access.
 export function sharedImportDeclined(source){
  const direct=unquotedRequest(source)
- return instanceSharingDenied(direct)||/(?:仅限本群|仅限本会话|不跨群|不跨会话|(?:不要|先别|请勿|禁止|不用)(?:把[^。！？\n]{0,900}?)?(?:迁入|导入|入库|收录)|\b(?:do not|don't|never)\s+(?:import|publish)\b)/iu.test(direct)
+ // Visibility of the stored material is separate from where to send or report it.
+ const restrictedVisibility=/(?:仅(?:限)?|只)(?:在|给)?(?:本|当前)(?:群(?:聊)?|会话)(?:内|成员)?\s*(?:可见|可读|共享|查阅|访问)|(?:可见范围|共享范围|访问范围)\s*(?:[:：]|是|为)?\s*(?:仅|只)(?:在|给|限)?(?:本|当前)(?:群(?:聊)?|会话)|不(?:向|对)(?:其他|别的)(?:群(?:聊)?|会话)\s*(?:共享|开放访问)|不跨(?:群(?:聊)?|会话)\s*(?:共享|可见|查阅|访问)|(?:不要|请勿|禁止|不得)共享|(?:private only|only (?:visible|readable|accessible) in this (?:chat|conversation))/iu.test(direct)
+ const declinedImport=/(?:不要|先别|请勿|禁止|不用)(?:(?:把|将)[^。！？\n]{0,900}?)?(?:迁入|导入|入库|收录)|\b(?:do not|don't|never)\s+(?:import|publish)\b/iu.test(direct)
+ return restrictedVisibility||declinedImport
 }
 export function sharedForwardRequested(source){
  if(typeof source!=='string'||source.length>4096)return false
