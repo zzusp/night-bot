@@ -457,7 +457,7 @@ test('Router same-group coordination uses collaboration guidance without changin
   if(!event||last==='resident_router_settle')return {text:'Done'}
   const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
   assert.match(systemText,/群聊普通答复只写结论和下一步/)
-  assert.match(systemText,/在原群回复请人协助[^\n]+不受普通答复只写结论和下一步的限制[^\n]+请在 × 月 × 日 × 点前回复/)
+  assert.match(systemText,/在原群回复请人协助[^\n]+不受普通答复只写结论和下一步的限制[^\n]+在什么时间前反馈、确认或提供什么/)
   if(last==='resident_router_reply')return settle(event,'handled-inline')
   return call('resident_router_reply',{operationId:'coordinate-in-origin',sourceId:event.sourceId,messageVersion:event.messageVersion,text})
  },{config:{globalRouter:true},strictModelDecisions:true})
@@ -487,7 +487,7 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
   if(event.taskEvent?.result?.action!=='blocked')return settle(event)
   const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
   assert.match(systemText,/确需外部协助时[^\n]+resident_channel_search[^\n]+resident_channel_send/)
-  assert.match(systemText,/任务背景和当前进展或卡点[^\n]+不限制句数[^\n]+明确写「请在 × 月 × 日 × 点前回复」[^\n]+没有时按紧急程度和后续安排提出合理的回复时间[^\n]+回复时限和任务完成时间是两回事/)
+  assert.match(systemText,/任务背景和当前进展或卡点[^\n]+不限制句数[^\n]+明确写对方要在什么时间前反馈、确认或提供什么[^\n]+没有时按紧急程度和后续安排提出合理的回复时间[^\n]+回复时限和任务完成时间是两回事/)
   assert.match(systemText,/对方能访问的背景、现状或任务链接[^\n]+随正文附上[^\n]+在对方能看到的渠道记录、当前上下文中已有的信息不重复/)
   taskEvent=event
   if(last==='resident_channel_send'){
