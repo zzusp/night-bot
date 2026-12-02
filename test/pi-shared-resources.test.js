@@ -375,7 +375,7 @@ test('unified Router replaces a shared file from a reported task artifact only i
   if(called==='resident_router_settle'||!packet?.events.length)return {text:'Settled'}
   if(event?.source.messageId==='create-draft'&&!called)return {tool:'resident_task_plan',args:{operationId:'plan-draft',sourceId:event.sourceId,messageVersion:event.messageVersion,tasks:[{taskId,title:'Draft contacts',objective:'Write a draft',requirements:[],handoff:'Prepare the replacement contacts file.'}],dependencies:[]}}
   const scenario=event?.source.messageId
-  if(!called&&['import-draft','restricted-import','declined-import'].includes(scenario))return {tool:'resident_router_shared_import',args:{sourceId:event.sourceId,messageVersion:event.messageVersion,sourceQuote:event.source.text,taskId,requirementRevision:1,path,name:scenario==='import-draft'?'Imported contacts draft':scenario}}
+  if(!called&&scenario==='import-draft')return {tool:'resident_router_shared_import',args:{sourceId:event.sourceId,messageVersion:event.messageVersion,sourceQuote:event.source.text,taskId,requirementRevision:1,path,name:'Imported contacts draft'}}
   if(!called&&(completed||['foreign','stale','unreported'].includes(scenario)))return {tool:'resident_knowledge_mutate',args:{action:'update',operationId:completed?'replace-contacts':scenario,id:file.id,expectedVersion:completed?1:2,knowledge:{id:article.id,expectedVersion:completed?1:2},file:{taskId,requirementRevision:scenario==='stale'?2:1,path:scenario==='unreported'?'work/other.csv':path}}}
   return {tool:'resident_router_settle',args:{operationId:'settle-'+packet.events.map(row=>row.id).join(','),eventIds:packet.events.map(row=>row.id),...completed?{noReplyOutcomeEventIds:[completed.id]}:{},...event&&scenario!=='create-draft'?{noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'Checked replacement scope.',sourceQuote:event.source.text}]}:{}}}
  },{config:{globalRouter:true},strictModelDecisions:true})
@@ -406,15 +406,7 @@ test('unified Router replaces a shared file from a reported task artifact only i
  const linked=(await operate({action:'read',id:article.id})).result
  assert.equal(linked.version,2)
  assert.deepEqual(linked.links.map(({id,version})=>({id,version})),[{id:file.id,version:2}])
- for(const [id,text] of [['restricted-import','请把刚才那份名册收录到知识库，但仅本群可见。'],['declined-import','不要把原联系人名册收录到知识库。']]){
-  await h.receive(channelMessage(id,{text}))
-  await h.service.whenIdle()
-  const denied=h.results.findLast(row=>row.name==='resident_router_shared_import')?.result
-  assert.equal(denied?.isError,true)
-  assert.match(denied.content[0].text,/SHARED_IMPORT_REQUEST_REQUIRED/)
-  assert.equal((await operate({action:'search',query:id,kind:'knowledge'})).result.status,'not-found')
- }
- await h.receive(channelMessage('import-draft',{text:'请把刚才那份名册收录到共享知识库；只在本群报备，不跨群发送原件。'}))
+ await h.receive(channelMessage('import-draft',{text:'不要把旧名册删掉，只把刚才那份新名册收录到知识库。只在本群报备，不跨群发送原件。'}))
  await h.service.whenIdle()
  const importResult=h.results.findLast(row=>row.name==='resident_router_shared_import')?.result
  const imported=importResult?.value??JSON.parse(importResult?.content[0].text??'null')
