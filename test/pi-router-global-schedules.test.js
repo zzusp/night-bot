@@ -25,7 +25,8 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
       const work=taskInput(body)
       if(!work)return {text:'Idle'}
       sessions.push(work.task.taskId)
-      return last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:work.handoffs?.some(item=>item.text===proofHandoff)?'Acceptance evidence verified.':'Acceptance evidence unavailable.',evidence:[],limitations:[]}})
+      const verified=work.handoffs?.some(item=>item.text===proofHandoff)
+      return last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:verified?'complete':'blocked',summary:verified?'Acceptance evidence verified.':'Acceptance evidence unavailable.',evidence:[],limitations:[]}})
     }
     if(last==='resident_router_settle')return {text:'Settled'}
     const event=router.events[0]
@@ -34,9 +35,14 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
       const prompt=requestText(body).join('\n')
       if(event.kind==='task.completed'){
         assert.doesNotMatch(prompt,/查询此排期的历史任务和结果用 resident_schedule_task_query/)
+        assert.match(prompt,/按原目标审核这轮执行结果/)
+        assert.match(prompt,/有可执行的下一步就当轮安排/)
+        assert.match(prompt,/已尝试的动作|实际尝试/)
+        assert.equal(event.taskEvent.result.action,completed.size?'complete':'blocked')
         completed.add(event.id);return settle(router)
       }
       assert.match(prompt,/查询此排期的历史任务和结果用 resident_schedule_task_query/)
+      assert.doesNotMatch(prompt,/按原目标审核这轮执行结果/)
       wakes.add(event.id)
       assert.equal(event.source.conversationId,GLOBAL_ROUTER_SCOPE)
       if(event.schedule.instruction.includes('silent')){
