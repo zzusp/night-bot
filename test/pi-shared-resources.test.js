@@ -287,14 +287,14 @@ test('real Router and execution tools publish an original task file and read its
 })
 
 test('Router-owned tasks without a group read and maintain shared files in their authenticated source scope',{timeout:nativeTestTimeout(60000)},async t=>{
- const decided=new Set(),oldBody='id,name\n1,Fixture\n',newBody='id,name,alias\n1,Fixture,Sample\n'
+ const decided=new Set(),nestedWritten=new Set(),nestedBody='id,name,alias\n1,Nested,Legacy\n',oldBody='id,name\n1,Fixture\n',newBody='id,name,alias\n1,Fixture,Sample\n'
  let file,article
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=body.messages.at(-1),called=last.role==='tool'?last.name??body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
   if(tools.includes('resident_task_plan')){
    const packet=requestEnvelope(body,'Router 请求：'),event=packet?.events.find(row=>row.source),source=event?.source
    if(called==='resident_router_settle'||!packet?.events.length)return {text:'Settled'}
-   if(source&&['update','conflict','revoke'].includes(source.messageId)&&!source.retracted&&!decided.has(source.messageId)){
+   if(source&&['update','conflict','revoke','legacy'].includes(source.messageId)&&!source.retracted&&!decided.has(source.messageId)){
     decided.add(source.messageId)
     const title='scope-fixture-'+source.messageId
     return {tool:'resident_task_plan',args:{operationId:title,sourceId:source.sourceId,messageVersion:source.version,tasks:[{taskId:title,title,objective:title,request:title,requirements:[],handoff:title}],dependencies:[]}}
@@ -302,18 +302,22 @@ test('Router-owned tasks without a group read and maintain shared files in their
    return {tool:'resident_router_settle',args:{operationId:'settle-'+packet.events.map(row=>row.id).join(','),eventIds:packet.events.map(row=>row.id)}}
   }
   if(!tools.includes('task_result')||called==='task_result')return {text:'Done'}
-  const scenario=requestText(body).join('\n').match(/scope-fixture-(update|conflict|revoke)/)?.[1]
+  const scenario=requestText(body).join('\n').match(/scope-fixture-(update|conflict|revoke|legacy)/)?.[1]
   const done={tool:'task_result',args:{decision:{action:'complete',summary:'Shared lookup and update attempted.',evidence:[],limitations:[]}}}
   if(called==='shared_resource_maintain')return done
   if(called==='write'){
+   if(['update','legacy'].includes(scenario)&&!nestedWritten.has(scenario)){
+    nestedWritten.add(scenario)
+    return {tool:'write',args:{path:'work/work/contacts.csv',content:nestedBody}}
+   }
    if(scenario==='revoke'){
     const task=await h.query('task.get',{taskId:'scope-fixture-revoke'})
     assert.equal(task.sourceRefs.length,1)
     const source=await h.query('source.get',{sourceId:task.sourceRefs[0]})
     await h.store.command({id:'withdraw-fixture-source',kind:'source.record-direct',args:{source:{sourceId:'fixture-retracted',groupId:source.groupId,messageId:source.messageId,actorId:source.actorId,channel:source.channel,version:2,text:'[Withdrawn]',retracted:true}}})
    }
-   const expectedVersion=scenario==='revoke'?2:1
-   return {tool:'shared_resource_maintain',args:{id:file.id,expectedVersion,path:'work/contacts.csv',knowledge:{id:article.id,expectedVersion}}}
+   const expectedVersion=['legacy','revoke'].includes(scenario)?2:1
+   return {tool:'shared_resource_maintain',args:{id:file.id,expectedVersion,path:'work/contacts.csv',...scenario==='legacy'?{}:{pathBase:'task'},knowledge:{id:article.id,expectedVersion}}}
   }
   if(called==='shared_resource_lookup'){
    const value=JSON.parse(last.content)
@@ -329,7 +333,7 @@ test('Router-owned tasks without a group read and maintain shared files in their
   assert.ok(output,`${name} ran in the task session`)
   return output.value??JSON.parse(output.content[0].text)
  }
- const scenarios=[['update',{status:'updated',version:2}],['conflict',{status:'not-performed',code:'SHARED_VERSION_CONFLICT'}],['revoke',{status:'not-performed',code:'SHARED_SOURCE_STALE'}]]
+ const scenarios=[['update',{status:'updated',version:2}],['conflict',{status:'not-performed',code:'SHARED_VERSION_CONFLICT'}],['revoke',{status:'not-performed',code:'SHARED_SOURCE_STALE'}],['legacy',{status:'updated',version:3}]]
  for(const [scenario,expected] of scenarios){
   const request=channelMessage(scenario,{text:'Update the shared contacts file and its knowledge entry.'})
   const scope=h.host.ctx.channels.identity(request).sessionId
@@ -345,11 +349,13 @@ test('Router-owned tasks without a group read and maintain shared files in their
   for(const [key,value] of Object.entries(expected))assert.equal(write[key],value,JSON.stringify(write))
  }
  const linked=(await operate({action:'read',id:article.id})).result
- assert.equal(linked.version,2)
- assert.deepEqual(linked.links.map(({id,version})=>({id,version})),[{id:file.id,version:2}])
+ assert.equal(linked.version,3)
+ assert.deepEqual(linked.links.map(({id,version})=>({id,version})),[{id:file.id,version:3}])
  const saved=await operate({action:'read',id:file.id})
- assert.equal(saved.result.version,2)
- assert.equal(saved.bytes.toString(),newBody)
+ assert.equal(saved.result.version,3)
+ assert.equal(saved.bytes.toString(),nestedBody)
+ const explicit=await operate({action:'read',id:file.id,version:2})
+ assert.equal(explicit.bytes.toString(),newBody)
  const historical=await operate({action:'read',id:file.id,version:1})
  assert.equal(historical.bytes.toString(),oldBody)
  assert.equal(h.sent.length,0)

@@ -586,7 +586,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(path!==undefined&&!['publish','update'].includes(request.action))fail('SHARED_INVALID')
     let inputFile
     if(path!==undefined){
-      const workPath=maintaining&&path.startsWith('work/')?path.slice('work/'.length):path
+      const taskRelative=maintaining&&args.pathBase==='task'
+      if(taskRelative&&(!path.startsWith('work/')||path.includes('\\')))fail('SHARED_FILE_INVALID')
+      const workPath=taskRelative?path.slice('work/'.length):path
       let file
       try{file=await openTaskWorkFile(await taskWorkspace(root,task.taskId,task),workPath,signal)}
       catch(error){
