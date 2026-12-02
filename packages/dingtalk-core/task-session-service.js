@@ -1590,29 +1590,44 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     })().finally(()=>{selfCheckFlight=undefined})
   }
   const routerScheduleService=()=>ctx.get('schedule')
-  async function legacyScheduleOrigin(scheduleId,requestDigest,instruction){
+  async function legacyScheduleOrigins(scheduleId,requestDigest){
     if(!requestDigest)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
     const native=await ctx.get('sessionPersistence').readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
     const entries=new Map(native.entries.map(entry=>[entry.id,entry]))
     const admitted=new Map(native.audit.filter(row=>row.domain==='admission'&&row.kind==='admitted').map(({payload})=>[payload.entryId,payload.id]))
     const origins=new Map()
+    const matches=(ids,args)=>Array.isArray(ids)&&ids.length>0&&
+      routerScheduleId(residentOperationId(GLOBAL_ROUTER_SESSION,JSON.stringify([ids,args.operationId])))===scheduleId
     for(const entry of native.entries){
-      const m=entry.message
-      if(m?.role!=='toolResult'||m.toolName!=='platform_schedule_submit'||m.isError!==false||m.details?.nativeResult?.value?.scheduleId!==scheduleId)continue
-      let args,input
+      const m=entry.message,receipt=m?.details?.nativeResult?.value
+      if(m?.role!=='toolResult'||m.toolName!=='platform_schedule_submit'||m.isError!==false||receipt?.scheduleId!==scheduleId)continue
+      let args,ref,ids
+      // Older receipts do not carry event IDs. Reconstruct a batch from the
+      // admitted inputs (including steers) and require the exact operation ID.
+      const admittedIds=[]
       for(let p=entries.get(entry.parentId);p;p=entries.get(p.parentId)){
-        if(p.customType==='night.business-input'){input=p;break}
         if(p.message?.role==='assistant')args??=p.message.content.find(c=>c.type==='toolCall'&&c.name===m.toolName&&c.id===m.toolCallId)?.arguments
+        if(p.customType!=='night.business-input')continue
+        const source=p.details?.source
+        if(!args||routerScheduleRequestDigest(args)!==requestDigest
+          ||admitted.get(p.id)!==p.details?.packetId||source?.kind!=='conversation-router'||!Array.isArray(source.eventIds)
+          ||ref&&(source.conversationId!==ref.conversationId||source.generation!==ref.generation))break
+        ref??=source
+        if(matches(receipt.creationEventIds,args)){ids=receipt.creationEventIds;break}
+        admittedIds.unshift(...source.eventIds)
+        const unique=[...new Set(admittedIds)]
+        if(matches(unique,args)){ids=unique;break}
       }
-      const ref=input?.details?.source,ids=ref?.eventIds
-      if(!args||!input||admitted.get(input.id)!==input.details.packetId||ref?.kind!=='conversation-router'||ids?.length!==1
-        ||instruction!==undefined&&String(args.prompt).trim()!==instruction.trim()
-        ||routerScheduleRequestDigest(args)!==requestDigest||routerScheduleId(residentOperationId(GLOBAL_ROUTER_SESSION,JSON.stringify([ids,args.operationId])))!==scheduleId)continue
-      const [event]=await query('router.batch-events',{conversationId:ref.conversationId,eventIds:ids})
-      if(event?.kind==='source.message'&&event.sourceId&&event.messageVersion)origins.set(event.sourceId,{sourceId:event.sourceId,messageVersion:event.messageVersion})
+      if(!ids)continue
+      const events=await query('router.batch-events',{conversationId:ref.conversationId,eventIds:ids})
+      for(const event of events){
+        if(event?.kind!=='source.message'||!event.sourceId||!event.messageVersion
+          ||args.sourceId!==undefined&&(event.sourceId!==args.sourceId||event.messageVersion!==args.messageVersion))continue
+        origins.set(event.sourceId,{sourceId:event.sourceId,messageVersion:event.messageVersion})
+      }
     }
-    if(origins.size!==1)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
-    return origins.values().next().value
+    if(!origins.size)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
+    return [...origins.values()]
   }
   const legacyReminderProofs=new Map()
   async function legacyReminderProof(event,signal){
@@ -1622,22 +1637,23 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       &&row.routerRequestDigest&&row.record?.prompt===instruction
     const timer=table.get(scheduleId)
     if(!valid(timer))return
-    const key=hash([scheduleId,timer.routerRequestDigest,instruction])
+    // Source is fixed at creation; current text is checked separately against this occurrence.
+    const key=hash([scheduleId,timer.routerRequestDigest])
     let proof=legacyReminderProofs.get(key)
     if(!proof){
-      proof=legacyScheduleOrigin(scheduleId,timer.routerRequestDigest,instruction).catch(error=>{
+      proof=legacyScheduleOrigins(scheduleId,timer.routerRequestDigest).catch(error=>{
         legacyReminderProofs.delete(key)
         if(error.code!=='ROUTER_SCHEDULE_ORIGIN_UNPROVEN')throw error
       })
       if(legacyReminderProofs.size>=64)legacyReminderProofs.delete(legacyReminderProofs.keys().next().value)
       legacyReminderProofs.set(key,proof)
     }
-    const origin=await proof,current=table.get(scheduleId)
+    const origins=await proof,current=table.get(scheduleId)
     signal.throwIfAborted()
-    return valid(current)&&current.routerRequestDigest===timer.routerRequestDigest?origin:undefined
+    return valid(current)&&current.routerRequestDigest===timer.routerRequestDigest?origins:undefined
   }
-  async function scheduleBinding(scheduleId,operationId,{authority,event,taskId,legacyOrigin}){
-    const args={scheduleId,operationId,...authority,...event?{eventId:event.id}:{},...taskId?{taskId}:{},...legacyOrigin?{legacyOrigin}:{}}
+  async function scheduleBinding(scheduleId,operationId,{authority,event,taskId,legacyOrigins}){
+    const args={scheduleId,operationId,...authority,...event?{eventId:event.id}:{},...taskId?{taskId}:{},...legacyOrigins?{legacyOrigins}:{}}
     const kind=taskId?'bind':'revoke'
     return command('router.schedule.'+kind,args,'schedule-'+kind+':'+operationId)
   }
@@ -1647,7 +1663,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const visible=new Map((await query('router.schedule-visible',{conversationId,scheduleIds:records.map(record=>record.id)})).map(({scheduleId,targetTaskId})=>[scheduleId,targetTaskId]))
       return {schedules:records.filter(({id})=>visible.has(id)).map(({id,...record})=>({...record,scheduleId:id,targetTaskId:visible.get(id)}))}
     },
-    create:async({title,prompt,at,every_seconds,requestId,targetTaskId,authority},signal)=>{
+    create:async({title,prompt,at,every_seconds,requestId,targetTaskId,authority,creationEventIds},signal)=>{
       if(Number(at!==undefined)+Number(every_seconds!==undefined)!==1)fail('ROUTER_SCHEDULE_TIMING_REQUIRED')
       const record=await routerScheduleService().createRouter({title,prompt,at,every_seconds},requestId,signal,async(scheduleId,existing)=>{
         const binding=await query('router.schedule-binding',{scheduleId})
@@ -1655,7 +1671,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         if(!authority||binding?.revoked||existing&&!binding)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
         await scheduleBinding(scheduleId,requestId,{authority,taskId:targetTaskId})
       })
-      return {status:'scheduled',scheduleId:record.id,at:record.scheduledAt,...record.everySeconds?{every_seconds:record.everySeconds}:{},...targetTaskId?{targetTaskId}:{}}
+      return {status:'scheduled',scheduleId:record.id,at:record.scheduledAt,...record.everySeconds?{every_seconds:record.everySeconds}:{},...targetTaskId?{targetTaskId}:{},...creationEventIds?.length>1?{creationEventIds}:{}}
     },
     update:async({scheduleId,change,requestId,authority},signal)=>{
       if(!Object.keys(change).length)fail('ROUTER_SCHEDULE_CHANGE_REQUIRED')
@@ -1672,12 +1688,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         const {routerRequestDigest}=getActive()
         const binding=await query('router.schedule-binding',{scheduleId})
         // Reading the shared Pi journal must not hold up unrelated due timers.
-        const legacyOrigin=binding?undefined:await legacyScheduleOrigin(scheduleId,routerRequestDigest)
+        const legacyOrigins=binding?undefined:await legacyScheduleOrigins(scheduleId,routerRequestDigest)
         return scheduler.serialize(async()=>{
           signal.throwIfAborted()
           const {record,routerRequestDigest:currentDigest}=getActive()
           if(currentDigest!==routerRequestDigest)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
-          await scheduleBinding(scheduleId,requestId,{authority,taskId:change.targetTaskId,legacyOrigin})
+          await scheduleBinding(scheduleId,requestId,{authority,taskId:change.targetTaskId,legacyOrigins})
           return {status:'updated',scheduleId,at:record.scheduledAt,...record.everySeconds?{every_seconds:record.everySeconds}:{},targetTaskId:change.targetTaskId}
         })
       }
@@ -1698,10 +1714,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       return {status:receipt.deleted?'cancelled':'not-found',scheduleId}
     },
     followExisting:async({event,...args},signal)=>{
-      const legacyOrigin=await legacyReminderProof(event,signal)
-      if(!legacyOrigin)return {status:'origin-unavailable',tasks:[]}
-      if(args.taskId===undefined)return {status:'candidates',...await query('router.schedule-legacy-candidates',{...args,eventId:event.id,legacyOrigin})}
-      const input={...args,eventId:event.id,legacyOrigin}
+      const legacyOrigins=await legacyReminderProof(event,signal)
+      if(!legacyOrigins)return {status:'origin-unavailable',tasks:[]}
+      if(args.taskId===undefined)return {status:'candidates',...await query('router.schedule-legacy-candidates',{...args,eventId:event.id,legacyOrigins})}
+      const input={...args,eventId:event.id,legacyOrigins}
       const {result}=await command('router.schedule.follow-existing',input,'legacy-schedule-follow:'+hash(input))
       if(result.eventId)void kickGroup(result.conversationId).catch(()=>{})
       return {status:result.status,...result.eventId?{followUpEventId:result.eventId}:{}}

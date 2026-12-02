@@ -272,7 +272,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     if(!origins.length)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
     const authority=args.targetTaskId!==undefined||args.change?.targetTaskId!==undefined||args.sourceId!==undefined||args.messageVersion!==undefined
       ?await scheduleAuthority(args,exec):undefined
-    return run({...args,authority,requestId:residentOperationId(binding.sessionId,JSON.stringify([origins,args.operationId]))},exec.signal)
+    return run({...args,authority,creationEventIds:origins,requestId:residentOperationId(binding.sessionId,JSON.stringify([origins,args.operationId]))},exec.signal)
   }
   const scheduleSource={sourceId:string,messageVersion:integer},targetTaskId={...string,minLength:1}
   const neutralTools=routerSchedules?[

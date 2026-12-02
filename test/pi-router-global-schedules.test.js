@@ -566,14 +566,19 @@ test('scheduled progress uses actual past receipts, not a consumed reminder, for
  assert.deepEqual(h.sent.map(row=>row.text),[blocker,progress,uncertain])
 })
 
-test('an unbound legacy reminder finds the original Work and continues it without changing the timer binding',{timeout:nativeTestTimeout(45000)},async t=>{
+for(const variant of ['original','edited','batched','legacy-batched'])test('an unbound legacy reminder continues the original Work: '+variant,{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='release-alpha',keyword='release-alpha',origin=channelMessage('start-release'),reminder=channelMessage('request-old-reminder')
  const proof='Prepare the verified candidate in the original task.'
  const sameRoomOtherActor=channelMessage('release-other-actor',{senderId:'bob'})
+ const batched=variant.endsWith('batched')
+ const batchNeighbor=channelMessage('same-batch-unrelated',{senderId:'charlie'})
+ const held=channelMessage('hold-router',{conversationId:'hold-router-room'})
+ const holding=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
  const otherRoom=channelMessage('release-other-room',{conversationId:'other-release-room'})
  const neighbors=new Map([[sameRoomOtherActor.messageId,'release-alpha-other-actor'],[otherRoom.messageId,'release-alpha-other-room']])
- let timer,scope,continued=false,candidates,forwarded
- const h=await residentRouterHost(t,body=>{
+ let timer,creationEventIds,scope,continued=false,candidates,forwarded
+ const h=await residentRouterHost(t,async body=>{
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
    const result=()=>{const value=body.messages.at(-1).content;assert.match(value,/^\{/,value);return JSON.parse(value)}
    if(!input||!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
@@ -583,7 +588,12 @@ test('an unbound legacy reminder finds the original Work and continues it withou
      return call('task_result',{decision:{action:continued?'complete':'blocked',summary:continued?'Prepared':'Waiting on the candidate',evidence:[],limitations:[]}})
    }
    if(last==='resident_router_settle')return {text:'Done'}
-   const event=input.events[0]
+   const event=input.events.find(event=>event.source?.messageId===reminder.messageId)??input.events[0]
+   if(event.kind==='source.message'&&!last&&event.source.messageId===held.messageId){
+     holding.resolve()
+     await release.promise
+     return settle(input)
+   }
    if(event.kind==='source.message'&&!last&&event.source.messageId===origin.messageId){
      scope=input.conversationId
      return call('resident_task_plan',{operationId:'original-release',sourceId:event.sourceId,messageVersion:event.messageVersion,
@@ -595,7 +605,7 @@ test('an unbound legacy reminder finds the original Work and continues it withou
    }
    if(event.kind==='source.message'&&event.source.messageId===reminder.messageId){
      if(!last)return call('platform_schedule_submit',{operationId:'legacy-release-reminder',title:'Old timer',prompt:'Follow the existing release-alpha work.',every_seconds:600})
-     if(last==='platform_schedule_submit')timer=result().scheduleId
+     if(last==='platform_schedule_submit')({scheduleId:timer,creationEventIds}=result())
    }
    if(event.kind==='router.schedule'&&!event.schedule.targetTaskId){
      assert.equal(input.conversationId,GLOBAL_ROUTER_SCOPE)
@@ -627,8 +637,33 @@ test('an unbound legacy reminder finds the original Work and continues it withou
  }
  const before=await h.query('task.get',{taskId})
  assert.equal(before.status,'completed')
- await h.receive(reminder);await h.service.whenIdle()
+ if(batched){
+   await h.receive(held)
+   await holding.promise
+   try{
+     await h.receive(batchNeighbor)
+     await h.receive(reminder)
+   }finally{release.resolve()}
+ }else await h.receive(reminder)
+ await h.service.whenIdle()
  assert.ok(timer)
+ if(batched)assert.equal(creationEventIds?.length,2,'schedule was actually created from two admitted events')
+ if(variant==='legacy-batched'){
+   // Replay only the old receipt shape, leaving the actual admitted Pi inputs unchanged.
+   const persistence=h.host.ctx.sessionPersistence,readNative=persistence.readNative.bind(persistence)
+   persistence.readNative=async(...args)=>{
+     const snapshot=await readNative(...args)
+     if(args[0]===GLOBAL_ROUTER_SESSION)for(const {message} of snapshot.entries)
+       if(message?.details?.nativeResult?.value?.scheduleId===timer)delete message.details.nativeResult.value.creationEventIds
+     return snapshot
+   }
+ }
+ if(variant==='edited'){
+   const schedule=h.host.ctx.schedule
+   const expected=(await schedule.list({sessionId:GLOBAL_ROUTER_SESSION})).find(row=>row.id===timer)
+   const edit=await schedule.update({id:timer,sessionId:GLOBAL_ROUTER_SESSION,expected,prompt:'Continue the existing release-alpha work.'})
+   assert.equal(edit.updated,true)
+ }
  const table=(await h.host.ctx.schedule.getDomain()).table('tasks')
  const old=table.get(timer)
  await table.put(timer,{...old,record:{...old.record,scheduledAt:new Date(Date.now()-10).toISOString()}})
