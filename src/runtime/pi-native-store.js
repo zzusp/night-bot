@@ -6,7 +6,6 @@ import {dirname,join} from 'node:path'
 import {SessionManager,buildSessionProjection,convertToLlm} from '@earendil-works/pi-coding-agent'
 import {validatePiJournalEntry,validateNativeAudit} from './pi-journal.js'
 import {deepFreeze} from '../native-values.js'
-import {GLOBAL_ROUTER_SESSION} from '../channels/router-identity.js'
 
 const fail=code=>Object.assign(new Error(code),{code})
 const clone=value=>structuredClone(value)
@@ -42,7 +41,7 @@ export function nativeStore({backend,path,header,initial,lease,data,options={}})
     const leaf=manager.getLeafId(),entryCount=initial.length-1
     if(!newFile&&entryCount===committedCount&&leaf===lastCommit.id)return
     const suffix=initial.slice(committedCount+1),ids=new Set(),batchAudits=[]
-    const observed=id===GLOBAL_ROUTER_SESSION?[]:undefined
+    const index=backend.routerHistoryIndexToken(id),observed=index?[]:undefined
     const entries={has:id=>seen.has(id)||ids.has(id)}
     const lines=suffix.map(entry=>{
       const stored=JSON.parse(JSON.stringify(entry))
@@ -97,7 +96,7 @@ export function nativeStore({backend,path,header,initial,lease,data,options={}})
       seen.add(marker);for(const entry of batchAudits)audits.push(entry)
       // Publishing the first hard link changes ctime, but not the written mtime.
       if(observed&&(newFile?published.mtimeMs===written.mtimeMs:stamp===fileStamp(written))){
-        backend.recordRouterCommit(id,path,previousStamp,stamp,header,observed,commit)
+        backend.recordRouterCommit(id,index,path,previousStamp,stamp,header,observed,commit)
       }
     }catch(error){
       if(started)poisoned=Object.assign(new Error('PI_SESSION_COMMIT_UNCERTAIN',{cause:error}),{code:'PI_SESSION_COMMIT_UNCERTAIN'})

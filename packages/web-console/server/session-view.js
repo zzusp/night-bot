@@ -933,7 +933,8 @@ async function projection({base, identity, persistence, validIdentity, notStarte
   if (!sessionId || !persistence?.readNative) return {...base, status: 'unavailable', reason: 'SESSION_UNAVAILABLE'}
   const identityKey = JSON.stringify(identity), secretKey = digest(JSON.stringify(secrets))
   // Cordis 服务门面每次查询都会改变；proof 绑定底层持久化身份。
-  const authority = persistence.identity ?? persistence
+  const indexToken=identity.fullRouterHistory?persistence.routerHistoryIndexToken?.():undefined
+  const authority = indexToken ?? persistence.identity ?? persistence
   const scoped = JSON.stringify([proofScope,identityKey,secretKey,includeTaskUsage,executionActivity])
   let proofs = liveProofs.get(authority)
   if (!proofs) {proofs = new Map(); liveProofs.set(authority, proofs)}
@@ -971,7 +972,7 @@ async function projection({base, identity, persistence, validIdentity, notStarte
     proofs.set(token,{scope:proofScope,identity:identityKey,secret:secretKey,digest:nativeDigest,calls,cut,expires:Date.now()+proofTTL})
     return token
   }
-  if(identity.fullRouterHistory&&persistence.readRouterJournal){
+  if(indexToken&&persistence.readRouterJournal){
     let saved
     try{saved=await updateRouterIndex({persistence,authority,identity,secrets,secretKey,executionActivity,resourceDetails:!!readResourceContents,requestTiming,validIdentity})}
     catch(error){
@@ -1284,7 +1285,8 @@ const globalIdentity={sessionId:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUT
 const validGlobalIdentity=({header})=>header.runtimeOwner==='conversation-router'&&header.conversationId===GLOBAL_ROUTER_SCOPE&&header.generation===1
 const globalRouterProjection=options=>projection({...options,notStarted:true,base:globalBase,identity:globalIdentity,validIdentity:validGlobalIdentity})
 export async function prepareGlobalRouterHistory(persistence,secrets){
-  if(persistence?.readRouterJournal)await updateRouterIndex({persistence,secrets,authority:persistence.identity??persistence,
+  const indexToken=persistence?.routerHistoryIndexToken?.()
+  if(indexToken&&persistence.readRouterJournal)await updateRouterIndex({persistence,secrets,authority:indexToken,
     identity:globalIdentity,validIdentity:validGlobalIdentity,secretKey:digest(JSON.stringify(secrets)),executionActivity:true,resourceDetails:true})
 }
 export const globalRouterSessionView=options=>readPage(globalRouterProjection,options)

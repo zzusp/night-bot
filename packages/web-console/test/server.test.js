@@ -1776,7 +1776,12 @@ test('unified Router indexes committed rows without reading the full file for pa
   }
   await writer.commit()
   const path='/api/router/session?stream=1&limit=200'
+  assert.equal(persistence.routerHistoryIndexToken(),undefined)
+  await assert.rejects(persistence.readRouterJournal(),{code:'PI_ROUTER_HISTORY_INDEX_INACTIVE'})
   await f.restart();await f.login()
+  const initial=await f.fetchApi(path)
+  assert.equal(initial.body.status,'ready')
+  assert.equal(initial.body.total,511)
   const nativeRead=fs.readFile,nativeOpen=fs.open
   let physicalBytes=0
   const stat=await fs.stat(file)
@@ -1849,6 +1854,19 @@ test('unified Router indexes committed rows without reading the full file for pa
     await fs.writeFile(file,bytes)
     assert.equal((await get(path)).body.status,'ready')
     assert.ok(physicalBytes>=bytes.length,'external changes force strict verification')
+    const oldCut=(await persistence.readRouterJournal()).cut
+    await f.web.close()
+    assert.equal(persistence.routerHistoryIndexToken(),undefined)
+    assert.equal(await persistence.checkRouterJournal(oldCut),false)
+    const headless=await persistence.openNative(GLOBAL_ROUTER_SESSION)
+    headless.manager.appendMessage({role:'assistant',content:[{type:'text',text:'index-added-while-headless'}],stopReason:'stop',timestamp:Date.now()})
+    await headless.close()
+    await assert.rejects(persistence.readRouterJournal(oldCut),{code:'PI_ROUTER_HISTORY_INDEX_INACTIVE'})
+    await f.restart();await f.login()
+    const resumed=await get(path)
+    assert.equal(resumed.body.items.at(-1).text,'index-added-while-headless')
+    assert.notEqual((await persistence.readRouterJournal()).cut.epoch,oldCut.epoch)
+
   } finally {
     t.mock.restoreAll();syncBuiltinESMExports()
   }

@@ -159,15 +159,36 @@ export default class PiSessionPersistence extends Service {
       try {listener(kind)} catch { /* Web observers own their own failure handling. */ }
     }
   }
+  retainRouterHistoryIndex() {
+    if(this.closed)throw fail('PI_PERSISTENCE_CLOSED')
+    const state=routerJournals.get(this.identity)
+    const cache=state.cache??={users:0,token:{}}
+    cache.users++
+    let released=false
+    return ()=>{
+      if(released)return
+      released=true
+      if(--cache.users===0&&state.cache===cache){
+        delete state.cache
+        delete cache.token
+        delete cache.journal
+        delete cache.reading
+      }
+    }
+  }
+  routerHistoryIndexToken(id=GLOBAL_ROUTER_SESSION) {
+    if(id===GLOBAL_ROUTER_SESSION&&!this.closed)return routerJournals.get(this.identity)?.cache?.token
+  }
   beginRouterCommit(id) {
     if (id!==GLOBAL_ROUTER_SESSION||this.closed) return
     const state=routerJournals.get(this.identity)
     state.pending=true
     return ()=>{state.pending=false}
   }
-  recordRouterCommit(id, path, previousStamp, stamp, header, suffix, commit) {
-    if (id !== GLOBAL_ROUTER_SESSION || this.closed) return
-    const state=routerJournals.get(this.identity), journal=state.journal
+  recordRouterCommit(id, token, path, previousStamp, stamp, header, suffix, commit) {
+    if(!token||this.routerHistoryIndexToken(id)!==token)return
+    const state=routerJournals.get(this.identity).cache
+    const journal=state.journal
     if (previousStamp === undefined) seedRouterJournal(state,path,{fileStamp:stamp,header,entries:[...suffix,commit]})
     else if (journal?.path === path && journal.stamp === previousStamp) {
       for (const entry of suffix) journal.entries.push(entry)
@@ -177,25 +198,27 @@ export default class PiSessionPersistence extends Service {
   }
   async readRouterJournal(after) {
     if(this.closed)throw fail('PI_PERSISTENCE_CLOSED')
-    const state=routerJournals.get(this.identity), id=GLOBAL_ROUTER_SESSION, path=this.path(id)
+    const control=routerJournals.get(this.identity), state=control?.cache, id=GLOBAL_ROUTER_SESSION, path=this.path(id)
+    if(!state)throw fail('PI_ROUTER_HISTORY_INDEX_INACTIVE')
     const info=await this.checkedFile(id,true)
+    if(control.cache!==state||control.pending)throw fail('PI_SESSION_CHANGED')
     let journal=state.journal
     const stamp=info&&fileStamp(info)
     if(journal?.path!==path||journal.stamp!==stamp){
-      if(state.pending)throw fail('PI_SESSION_CHANGED')
       if(!info)throw new SessionPersistenceNotFoundError(id)
       // A file outside the observed writer chain must go through strict decode.
       state.reading??=(async()=>{
         const previous=state.journal
         const data=await load(path,id,this.ctx.get('portablePaths'),true)
         const current=await this.checkedFile(id)
-        if(this.closed||state.pending||this.path(id)!==path||data.fileStamp!==fileStamp(current)||
+        if(this.closed||control.cache!==state||control.pending||this.path(id)!==path||data.fileStamp!==fileStamp(current)||
           (state.journal!==previous&&state.journal?.stamp!==data.fileStamp))throw fail('PI_SESSION_CHANGED')
         seedRouterJournal(state,path,data)
         return state.journal
       })().finally(()=>{delete state.reading})
       journal=await state.reading
     }
+    if(control.cache!==state||control.pending)throw fail('PI_SESSION_CHANGED')
     const {epoch,entries,header}=journal, count=entries.length, last=entries.at(-1).id
     const offset=after?.epoch===epoch&&entries[after.count-1]?.id===after.last?after.count:0
     const sourceHeader=entries[0].data.header, codec=this.ctx.get('portablePaths')
@@ -207,8 +230,8 @@ export default class PiSessionPersistence extends Service {
   async checkRouterJournal(cut) {
     const id=GLOBAL_ROUTER_SESSION, path=this.path(id)
     const info=await this.checkedFile(id)
-    const journal=routerJournals.get(this.identity)?.journal
-    return !this.closed&&this.path(id)===path&&journal?.path===path&&journal.epoch===cut.epoch&&
+    const state=routerJournals.get(this.identity), journal=state?.cache?.journal
+    return !this.closed&&!state?.pending&&this.path(id)===path&&journal?.path===path&&journal.epoch===cut.epoch&&
       journal.entries.length===cut.count&&fileStamp(info)===journal.stamp
   }
   readLive(id) {
@@ -283,11 +306,12 @@ export default class PiSessionPersistence extends Service {
     await this.checkedFile(id)
     const path=this.path(id),lease=await acquire(path,id)
     try {
+      const index=this.routerHistoryIndexToken(id)
       const data=await load(path,id,this.ctx.get('portablePaths'),true)
       if(data.format!=='pi-native-v1')throw fail('PI_SESSION_NATIVE_UPGRADE_REQUIRED')
       options.signal?.throwIfAborted()
       const writer=nativeStore({backend:this,path,header:data.header,initial:[data.piHeader,...data.entries],lease,data,options})
-      if(id===GLOBAL_ROUTER_SESSION&&!this.closed)seedRouterJournal(routerJournals.get(this.identity),path,data)
+      if(index&&index===this.routerHistoryIndexToken(id))seedRouterJournal(routerJournals.get(this.identity).cache,path,data)
       return writer
     }catch(error){await lease.close();throw error}
   }
