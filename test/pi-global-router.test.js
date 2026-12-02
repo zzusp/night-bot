@@ -1511,6 +1511,42 @@ test('hourly self-check sends a missed final result to its original channel once
  assert.equal(h.sent.length,1)
 })
 
+test('mixed self-check receipts expose only their own review transitions',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const failed=code=>({state:'failed',selfCheckDiagnostics:{code}})
+ const receipt=(id,taskIds,mode,lookupResult)=>({id,kind:'router.self-check.completed',state:'pending',selfCheck:{taskIds,mode},lookupResult})
+ const oversized=failed('ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
+ const events=[receipt('normal',['a','b'],undefined,{state:'completed'}),receipt('split',['c','d'],undefined,oversized),
+   receipt('single',['e'],undefined,oversized),receipt('summary',['e'],'summary',{state:'completed'}),
+   receipt('page',['e'],'evidence-page',{state:'completed',nextCursor:'part-2'}),receipt('last',['e'],'evidence-page',{state:'completed',nextCursor:null}),
+   receipt('unreadable',['e'],'evidence-page',failed('ROUTER_SELF_CHECK_EVIDENCE_UNAVAILABLE'))]
+ let context
+ const launches=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(spec){if(spec.name==='conversation-state')context=spec.officialText}}})[key]},binding,{
+   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:null,
+   startSelfCheck:async args=>{launches.push(args);return {status:'accepted'}},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(event=>event.id)}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const modelContext=await context({actor:exec.agent})
+ const {reviewAvailability}=JSON.parse(modelContext.split('\n').at(-1))
+ assert.deepEqual(reviewAvailability.map(({eventId,split,summary,evidencePage})=>[eventId,split,summary,evidencePage]),[
+   ['normal',false,false,null],['split',true,false,null],['single',false,true,null],['summary',false,false,'first'],
+   ['page',false,false,'next'],['last',false,false,null],['unreadable',false,false,'same-position-unavailable']])
+ assert.match(modelContext,/不是|不代表必须再查/)
+ const review=(eventId,taskIds,mode)=>registered.get('resident_self_check_review').execute({eventId,taskIds,...mode?{mode}:{}},exec)
+ await assert.rejects(review('normal',['a'],'evidence-page'),/ROUTER_SELF_CHECK_RECURSION.*"evidencePage":null/)
+ await assert.rejects(review('last',['e'],'evidence-page'),/ROUTER_SELF_CHECK_RECURSION/)
+ await assert.rejects(review('summary',['a'],'evidence-page'),{message:'ROUTER_SELF_CHECK_SCOPE'})
+ assert.equal(launches.length,0)
+ await review('split',['c'])
+ await review('single',['e'],'summary')
+ for(const id of ['summary','page','unreadable'])await review(id,['e'],'evidence-page')
+ assert.deepEqual(launches.map(({selfCheckEventId,mode})=>[selfCheckEventId,mode]),[
+   ['split',undefined],['single','summary'],['summary','evidence-page'],['page','evidence-page'],['unreadable','evidence-page']])
+})
+
 test('hourly self-check continuation uses only the receipt chosen by Router',async()=>{
  const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
