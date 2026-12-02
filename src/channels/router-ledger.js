@@ -125,6 +125,32 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if (a.generation !== undefined && row.generation !== a.generation || business && row.phase !== 'active') fail('ROUTER_GENERATION_STALE')
     return row
   }
+  const scheduleGrantId=id=>`router-schedule-grant:${id}`
+  const scheduleGrant=id=>read('router_actions',scheduleGrantId(id),true)
+  const scheduleGoal=task=>digest([task.title,task.objective,task.requirements])
+  function scheduleAuthority(source,conversationId,actorId,version){
+    return isOutcomeChannelSource(source,conversationId)
+      &&source.actorId===actorId&&source.version===version&&!source.retracted&&!source.authorizationRevoked
+      &&!source.triageHold&&!source.archiveRestoreHold&&latest(source)
+  }
+  function scheduleGrantTask(grant){
+    if(!grant||grant.revoked)return null
+    const task=read('tasks',grant.taskId,true),source=read('sources',grant.sourceId,true)
+    const originId=outcomeOriginId(task),origin=originId&&read('sources',originId,true)
+    return task&&taskScope(task)===grant.conversationId&&task.ownerActorId===grant.actorId&&!task.archivedAt
+      &&scheduleGoal(task)===grant.goalDigest
+      &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
+      &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
+      &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
+  }
+  function boundScheduleTask(event,conversationId){
+    if(event?.kind!=='router.schedule'||event.state!=='pending'||event.sharedHold||event.deliveryHold
+      ||event.conversationId!==conversationId||!event.schedule?.targetTaskId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+    const grant=scheduleGrant(event.schedule.scheduleId)
+    if(grant?.revision!==event.schedule.grantRevision||grant?.taskId!==event.schedule.targetTaskId
+      ||grant?.conversationId!==conversationId)fail('ROUTER_SCHEDULE_GRANT_STALE')
+    return scheduleGrantTask(grant)??fail('ROUTER_SCHEDULE_GRANT_STALE')
+  }
   function selfCheckAcceptedTasks(eventId,taskIds){
     return db.prepare(`SELECT DISTINCT task.value AS taskId FROM dynamic_router_actions action
         JOIN json_each(action.body,'$.result.lookup.taskIds') task
@@ -1039,12 +1065,76 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const event=fresh?enqueue(a.conversationId,'lookup:'+lookup.id,{kind:selfCheck?'router.self-check.completed':'router.lookup.completed',...selfCheck?{selfCheck}:{},lookupResult:{lookupId:lookup.id,...selfCheck?{}:{sourceId:lookup.sourceId,messageVersion:lookup.messageVersion},state:lookup.state,completedAt:lookup.completedAt,...lookup.selfCheckDiagnostics?{selfCheckDiagnostics:lookup.selfCheckDiagnostics}:{},...pageUnavailable?{retryCursor:lookup.cursor??null}:{},...lookup.result??{}}}):undefined
       return changed({lookup,...event?{event}:{}})
     }
+    if(kind==='router.schedule.bind'||kind==='router.schedule.revoke'){
+      conversationOf(a)
+      return operation(a,()=>{
+        const id=required(a.scheduleId),prior=scheduleGrant(id)
+        if(kind==='router.schedule.revoke'&&a.eventId){
+          const event=read('router_inbox',a.eventId,true)
+          boundScheduleTask(event,a.conversationId)
+          if(event.schedule.scheduleId!==id)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+          write('router_actions',{...prior,revoked:true})
+          return changed({status:'revoked'})
+        }
+        const source=sourceOf(a)
+        const requestEvent=sourceMessageEvent(source)
+        if(!scheduleAuthority(source,a.conversationId,a.actorId,a.messageVersion)
+          ||requestEvent?.state!=='pending'||requestEvent.sharedHold||requestEvent.deliveryHold)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        if(prior&&(prior.conversationId!==a.conversationId||prior.actorId!==source.actorId||prior.revoked&&kind==='router.schedule.bind'))fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        if(kind==='router.schedule.revoke'){
+          if(!prior)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+          write('router_actions',{...prior,revoked:true})
+          return changed({status:'revoked'})
+        }
+        if(a.legacyOrigin){
+          const origin=read('sources',required(a.legacyOrigin.sourceId),true)
+          if(!scheduleAuthority(origin,a.conversationId,source.actorId,a.legacyOrigin.messageVersion))fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        }
+        const taskId=required(a.taskId),task=read('tasks',taskId,true)
+        if(!task)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        const grant={id:scheduleGrantId(id),conversationId:a.conversationId,actorId:source.actorId,sourceId:source.sourceId,
+          messageVersion:source.version,taskId,goalDigest:scheduleGoal(task),revision:(prior?.revision??0)+1,boundAt:new Date().toISOString()}
+        if(!scheduleGrantTask(grant))fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        write('router_actions',grant)
+        return changed({status:'bound'})
+      })
+    }
+    if(kind==='router.schedule.continue'){
+      conversationOf(a)
+      const event=read('router_inbox',required(a.eventId),true)
+      const task=boundScheduleTask(event,a.conversationId)
+      if(task.taskId!==a.taskId)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+      const operationId='schedule-continue:'+event.id
+      const prior=read('router_actions',`router-action:${hash([a.conversationId,operationId])}`,true)
+      if(prior)return changed(prior.result)
+      return operation({...a,operationId},()=>{
+        if(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision)fail('DYNAMIC_TASK_REVISION_STALE')
+        if(!task.drained||task.control!=='active'||task.recovering||!dependenciesReady(task)||blockers(task.taskId).operations.length
+          ||task.effectReconciliations?.some(row=>row.state==='prepared'))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
+        const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId}
+        if(a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed')return reduce('task.reopen',{...args,sameGoal:true},commandId,{routerScheduling:true})
+        if(a.kind!=='resume'||a.sameGoal!==undefined||task.status!=='active'||task.humanRequests?.some(row=>row.status==='waiting-reply'))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
+        const inspected=inspectionHoldsExecution(task)
+        if(inspected){
+          task.providerRecovery=null;task.technicalFailure=null
+          Object.assign(task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:operationId})
+          saveTask(task)
+        }
+        const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.schedule.resume',key:'wake:'+operationId},commandId)
+        return changed({task,wakeId})
+      })
+    }
     if(kind==='router.schedule.enqueue'){
       const scheduleId=required(a.scheduleId),occurrenceAt=required(a.occurrenceAt),instruction=required(a.instruction)
       if(!Number.isFinite(Date.parse(occurrenceAt))||instruction.length>8000)fail('ROUTER_SCHEDULE_INVALID')
       const schedule={scheduleId,occurrenceAt,instruction}
       const key=hash([scheduleId,occurrenceAt]),sourceId='router-schedule:'+key
-      const source=read('sources',sourceId,true)
+      const source=read('sources',sourceId,true),grant=scheduleGrant(scheduleId)
+      if(grant){
+        if(source||!scheduleGrantTask(grant)||Date.parse(occurrenceAt)<Date.parse(grant.boundAt))return changed({status:'not-authorized'})
+        const event=enqueue(grant.conversationId,'schedule:'+key,{kind:'router.schedule',schedule:{...schedule,targetTaskId:grant.taskId,grantRevision:grant.revision}})
+        return changed({eventId:event.id,conversationId:grant.conversationId})
+      }
       if(source){
         if(digest(source.requestIdentity?.routerSchedule)!==digest(schedule))fail('ROUTER_SCHEDULE_CONFLICT')
       }else{
@@ -1802,8 +1892,32 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.list')return rows('conversations')
     if(q.kind==='router.operator.request'){const event=rows('router_inbox').find(row=>row.conversationId===q.conversationId&&row.kind==='operator.message'&&row.operator?.requestId===q.requestId&&row.operator.actorId===q.actorId);return event?{requestId:q.requestId,eventId:event.id,status:'accepted',webOnly:true}:null}
     if(q.kind==='router.pending-conversations')return [...new Set([...rows('router_inbox').filter(row=>row.state==='pending'&&(row.selfCheck?.readyAt??0)<=Date.now()&&(!row.sharedHold&&!row.deliveryHold||heldSource(row)&&!row.heldReviews?.some(review=>review.handoffId===reviewHoldId(row)))).map(row=>row.conversationId),...rows('conversations').filter(row=>row.phase!=='active').map(row=>row.id)])]
+    if(q.kind==='router.schedule-visible')return q.scheduleIds.filter(id=>{
+      const grant=scheduleGrant(id)
+      return !grant||grant.conversationId===q.conversationId
+    })
+    if(q.kind==='router.schedule-binding'){
+      const grant=scheduleGrant(required(q.scheduleId))
+      if(grant&&q.authorizeUpdate){
+        const a=q.authority
+        if(!a||grant.revoked||a.conversationId!==grant.conversationId||a.actorId!==grant.actorId)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        conversationOf(a)
+        const source=sourceOf(a),event=sourceMessageEvent(source)
+        if(!scheduleAuthority(source,a.conversationId,a.actorId,a.messageVersion)||event?.state!=='pending'
+          ||event.sharedHold||event.deliveryHold)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+      }
+      return grant?{conversationId:grant.conversationId,actorId:grant.actorId,revoked:grant.revoked===true}:null
+    }
     if(q.kind==='router.schedule-tasks'){
       const event=read('router_inbox',required(q.eventId),true)
+      if(event?.schedule?.targetTaskId){
+        if(q.cursor!==undefined)fail('ROUTER_SCHEDULE_CURSOR_INVALID')
+        const task=boundScheduleTask(event,q.conversationId)
+        const {taskId,title,status,control,drained,updatedAt,requirementRevision,controlRevision,completion,lastDecision}=task
+        const result=completion?.result??lastDecision
+        return {tasks:[{taskId,title:evidenceText(title,256),status,control,drained,updatedAt,requirementRevision,controlRevision,
+          delivered:taskGoalDelivered(task),...result?{result:completionResultView(result)}:{}}],nextCursor:null}
+      }
       if(q.conversationId!==GLOBAL_ROUTER_SCOPE||event?.conversationId!==q.conversationId
         ||event.kind!=='router.schedule'||event.state!=='pending'||!event.schedule)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       const limit=q.limit??20,cursor=q.cursor

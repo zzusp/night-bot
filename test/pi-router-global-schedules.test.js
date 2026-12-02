@@ -142,6 +142,130 @@ test('one-shot can notify another channel; repeating silent schedule uses only t
   assert.ok(!h.host.ctx.agents.get('session-platform-schedule-'+created[0]))
 })
 
+test('bound schedules continue the original Work in two channel scopes, including a legacy timer and a lost queue acknowledgement', {timeout:nativeTestTimeout(65000)},async t=>{
+  const room=(id,messageId,extra={})=>channelMessage(messageId,{conversationId:'room-'+id,senderId:id,...extra})
+  const ids=['original-a','original-b'],timers=new Map(),scopes=new Map(),occurrences=new Map()
+  let lostAck=false,loseNextAck=false,legacyDenied=false,revokedOccurrence
+  let unknownTimer
+  const toolResult=body=>{
+    const content=body.messages.at(-1).content
+    assert.match(content,/^\{/,content)
+    return JSON.parse(content)
+  }
+  const h=await residentRouterHost(t,body=>{
+    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+    if(!input||!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
+      const work=taskInput(body)
+      return !work||last==='task_result'?{text:'Done'}:call('task_result',{decision:{action:'complete',summary:'Executed '+work.task.taskId,evidence:[],limitations:[]}})
+    }
+    if(last==='resident_router_settle')return {text:'Settled'}
+    const event=input.events[0]
+    if(event.kind==='router.schedule'){
+      if(!event.schedule.targetTaskId){
+        assert.equal(input.conversationId,GLOBAL_ROUTER_SCOPE)
+        if(!last)return call('resident_task_query',{taskId:ids[1]})
+        assert.match(body.messages.at(-1).content,/ROUTER_TASK_FORBIDDEN/)
+        legacyDenied=true
+        return settle(input)
+      }
+      const {targetTaskId,scheduleId}=event.schedule
+      assert.equal(input.conversationId,scopes.get(targetTaskId))
+      assert.equal(event.source,undefined)
+      assert.equal(event.schedule.grantRevision,undefined)
+      occurrences.set(event.id,targetTaskId)
+      if(!last)return call('resident_task_query',{taskId:ids.find(id=>id!==targetTaskId)})
+      if(last==='resident_task_query'){
+        assert.match(body.messages.at(-1).content,/ROUTER_SCHEDULE_ACTION_FORBIDDEN/)
+        return call('resident_schedule_task_query',{eventId:event.id})
+      }
+      if(last==='resident_schedule_task_query'){
+        const {tasks,nextCursor}=toolResult(body)
+        assert.equal(nextCursor,null)
+        assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[[targetTaskId,'completed']])
+        const [{requirementRevision,controlRevision}]=tasks
+        return call('resident_task_action',{operationId:'continue:'+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
+          expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision})
+      }
+      assert.equal(last,'resident_task_action')
+      assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_|DYNAMIC_TASK_/)
+      return settle(input)
+    }
+    if(event.kind!=='source.message'||!event.source)return settle(input)
+    const {messageId,text}=event.source,source={sourceId:event.sourceId,messageVersion:event.messageVersion}
+    const taskId=ids.find(id=>messageId.endsWith(id)),operationId=messageId
+    if(messageId.startsWith('plan-')){
+      if(last==='resident_task_plan')return settle(input)
+      scopes.set(taskId,input.conversationId)
+      return call('resident_task_plan',{...source,operationId,tasks:[{taskId,title:taskId,objective:'Check the fixture',requirements:[],handoff:'Check the fixture.'}],dependencies:[]})
+    }
+    if(last==='platform_schedule_submit'){
+      assert.equal(toolResult(body).status,'scheduled')
+      timers.set(taskId,toolResult(body).scheduleId)
+    }else if(last==='platform_schedule_update'){
+      if(messageId.startsWith('refuse-'))assert.match(body.messages.at(-1).content,/ROUTER_SCHEDULE_AUTHORITY_REQUIRED/)
+      else if(messageId.startsWith('unknown-'))assert.match(body.messages.at(-1).content,/ROUTER_SCHEDULE_ORIGIN_UNPROVEN/)
+      else assert.equal(toolResult(body).targetTaskId,taskId)
+    }else if(messageId.startsWith('timer-')){
+      assert.ok(body.tools.some(tool=>tool.function.name==='platform_schedule_submit'),JSON.stringify({messageId,tools:body.tools.map(tool=>tool.function.name)}))
+      const args={operationId,title:'Check '+taskId,prompt:'Recheck the existing work without notifying anyone.',every_seconds:600}
+      return call('platform_schedule_submit',taskId===ids[0]?{...args,...source,targetTaskId:taskId}:args)
+    }else if(/^(bind|refuse|unknown)-/.test(messageId)){
+      return call('platform_schedule_update',{...source,operationId,scheduleId:messageId.startsWith('unknown-')?unknownTimer:timers.get(taskId),change:{targetTaskId:taskId}})
+    }
+    return settle(input,{noTaskDispositions:[{eventId:event.id,sourceQuote:text,outcome:'handled-inline',reason:'Processed the timer request.'}]})
+  },{config:{globalRouter:true},wrapStore:store=>({...store,async command(command){
+    const receipt=await store.command(command)
+    if(command.kind==='router.schedule.enqueue'&&receipt.result.status==='not-authorized')revokedOccurrence=command.args
+    if(command.kind==='router.schedule.enqueue'&&loseNextAck&&!lostAck){lostAck=true;throw new Error('lost native acknowledgement')}
+    return receipt
+  }})})
+  const send=async input=>{await h.receive(input);await h.service.whenIdle()}
+  const task=taskId=>h.query('task.get',{taskId})
+  const table=async()=>(await h.host.ctx.schedule.getDomain()).table('tasks')
+  const fire=async taskId=>{
+    const domain=await table(),id=timers.get(taskId),row=domain.get(id)
+    await domain.put(id,{...row,record:{...row.record,scheduledAt:new Date().toISOString()}})
+    h.host.ctx.schedule.start()
+  }
+  for(const [idx,id]of ids.entries()){
+    const actor=idx?'b':'a'
+    await send(room(actor,'plan-'+id))
+    await eventually(async()=>{const value=await task(id);return value?.status==='completed'&&value.drained},'original Work reached its first result')
+    await send(room(actor,'timer-'+id))
+  }
+  assert.equal(timers.size,2)
+  await fire(ids[1]);await eventually(()=>legacyDenied,'legacy timer cannot read a channel task');await h.service.whenIdle()
+  const before=(await table()).get(timers.get(ids[1]))
+  await send(room('b','refuse-author-'+ids[1],{senderId:'other'}))
+  await send(room('other','refuse-scope-'+ids[1],{senderId:'b'}))
+  unknownTimer=(await h.host.ctx.schedule.createRouter({title:'Unproven timer',prompt:'Fixture without a committed creation call',every_seconds:600},'fixture-unproven')).id
+  await send(room('b','unknown-'+ids[1]))
+  await send(room('b','bind-'+ids[1]))
+  assert.deepEqual((await table()).get(timers.get(ids[1])),before,'binding leaves the timer and its receipts intact')
+  assert.equal((await h.query('router.schedule-binding',{scheduleId:timers.get(ids[1])}))?.conversationId,scopes.get(ids[1]))
+  const original=await Promise.all(ids.map(task))
+  loseNextAck=true
+  await fire(ids[0]);await eventually(()=>lostAck,'bound occurrence must survive the lost acknowledgement')
+  await h.restart()
+  const complete=async(i)=>eventually(async()=>{const current=await task(ids[i]);return current.status==='completed'&&current.drained&&current.leaseEpoch>original[i].leaseEpoch&&current},'bound wake completes the existing Work')
+  const a=await complete(0)
+  await fire(ids[1]);const b=await complete(1)
+  await h.service.whenIdle()
+  for(const [i,actual]of [a,b].entries()){
+    assert.equal(actual.sessionId,original[i].sessionId)
+    assert.equal(actual.leaseEpoch,original[i].leaseEpoch+1)
+    assert.equal(actual.runSequence,original[i].runSequence+1)
+    assert.equal(actual.objective,original[i].objective)
+  }
+  assert.deepEqual([...occurrences.values()].sort(),ids)
+  await send(room('b','bind-'+ids[1],{messageVersion:2,text:'[Withdrawn]',platformFlags:{retracted:true,retractedBy:'b',retractedAt:new Date().toISOString()}}))
+  await fire(ids[1]);await eventually(()=>revokedOccurrence?.scheduleId===timers.get(ids[1]),'revoked source prevents a new Router occurrence')
+  await h.service.whenIdle()
+  assert.equal((await task(ids[1])).leaseEpoch,b.leaseEpoch)
+  assert.equal(occurrences.size,2)
+  assert.equal(h.sent.length,0)
+})
+
 test('channel-free Router can find, update and cancel a timer without rearming a cancelled create', {timeout:nativeTestTimeout(35000)},async t=>{
   let targetId
   const management=[]
