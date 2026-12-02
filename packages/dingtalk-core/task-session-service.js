@@ -1528,19 +1528,18 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   function curateChannelKnowledge(options){
     return dailyKnowledgeFlight??=runChannelKnowledge(options).finally(()=>{dailyKnowledgeFlight=undefined})
   }
-  async function runChannelKnowledge({day,timezone,cutoff,after,sourceScopes,sourceAfter=null,checkpoint,signal:parentSignal}){
-    if(closed||config.globalRouter!==true||!shared||!day||!sourceScopes?.length)return
+  async function runChannelKnowledge({day,timezone,cutoff,after,sourceAfter=null,checkpoint,signal:parentSignal}){
+    if(closed||config.globalRouter!==true||!shared||!day)return
     const signal=AbortSignal.any([parentSignal,dailyKnowledgeShutdown.signal,AbortSignal.timeout(15*60_000)].filter(Boolean))
     const from=Math.max(dayCutoff(cutoff,shiftDay(day,-1),timezone)+1,after??0)
     if(from>cutoff)return
     const channels=ctx.get('channels')
     const principal={actorId:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE}
-    const allowed=new Set(sourceScopes.map(({channelId,conversationId})=>JSON.stringify([channelId,conversationId])))
     const check=async source=>{
       signal.throwIfAborted()
       if(closed||!inDay(source.timestamp,day,timezone,cutoff)||Date.parse(source.timestamp)<from)return false
       const context=channels.groupContext(source.groupId),fact=context?.messageFacts?.[source.messageId]
-      if(context?.type!=='chat-room'||!allowed.has(JSON.stringify([context.channelId,context.conversationId]))
+      if(context?.type!=='chat-room'
         ||fact?.retracted||fact?.automated||fact?.actorId!==source.actorId||fact?.version!==source.version)return false
       try{
         channels.assertGroupTarget(source.groupId)

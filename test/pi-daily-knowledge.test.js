@@ -6,8 +6,8 @@ import {channelMessage,eventually,requestEnvelope,requestText,residentRouterHost
 test('daily Router knowledge uses current group evidence, works off the normal inbox, and updates the same entry', {timeout:60000}, async t=>{
  const release=Promise.withResolvers()
  t.after(()=>release.resolve())
- const fact='合成 A03：已确认供所有接入渠道使用，按勾选项导出 Excel。'
- const extra='合成 A03：已确认供所有接入渠道使用，空清单导出包含表头。'
+ const fact='合成 A03：已确认按勾选项导出 Excel。'
+ const extra='合成 A03：已确认空清单导出包含表头。'
  const revoked='合成 A03：待撤回的原文。'
  let scans=0,plans=0,knowledge,lookupSeen=false,afterDaySeen=false
  const h=await residentRouterHost(t,async body=>{
@@ -53,16 +53,15 @@ test('daily Router knowledge uses current group evidence, works off the normal i
  const now=Date.now(),day=new Date(now).toISOString().slice(0,10),cutoff=Date.parse(day+'T23:59:59.999Z')
  const seed=(id,text,extra={})=>h.receive(channelMessage(id,{text,sentAt:new Date(now).toISOString(),...extra}))
  await seed('fact',fact)
- await seed('extra',extra)
+ await seed('extra',extra,{conversationId:'another-group'})
  await seed('revoked',revoked)
- await seed('other-room','未授权全 Bot 共享的群聊资料',{conversationId:'unlisted-room'})
  await seed('automated','合成 A03 自动消息',{platformFlags:{automated:true}})
  // Generate synthetic credential-shaped input at runtime. No credential is stored in source.
  const syntheticSecret='sk-'+randomBytes(18).toString('hex')
  await seed('secret','api_key: '+syntheticSecret)
  await seed('private','合成 A03 私聊原文',{type:'chat',conversationId:'alice-private'})
  await h.service.whenIdle()
- const window={day,timezone:'UTC',cutoff,sourceScopes:[{channelId:'resident-fixture',conversationId:'shared-room'}]}
+ const window={day,timezone:'UTC',cutoff}
  const run=h.service.curateChannelKnowledge(window)
  try{
   await eventually(()=>scans===1,'daily knowledge model is waiting')
