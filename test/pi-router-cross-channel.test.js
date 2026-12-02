@@ -451,14 +451,15 @@ for(const oversized of [false,true])test(oversized?'oversized cross-channel file
 
 
 for(const type of ['chat','chat-room'])test('blocked Work reports internally and Router notifies a directory '+type,{timeout:nativeTestTimeout(40000)},async t=>{
- const assistantName='协助方',targetId='directory-target',targetConversation='unsubscribed-target',text='请在明天前提供测试日志。'
+ const assistantName='协助方',targetId='directory-target',targetConversation='unsubscribed-target',text='发布前需要复核测试日志，目前缺回归日志。请在明天 17:00 前补发回归日志。'
  const sends=[],searches=[],resolutions=[]
  let taskEvent
  const h=await residentRouterHost(t,body=>{
   const names=requestTools(body),last=lastCall(body)
   if(names.includes('task_result')){
    assert.ok(!names.includes('resident_channel_search')&&!names.includes('resident_channel_send'))
-   return last==='task_result'?{text:'Reported internally'}:call('task_result',{decision:{action:'blocked',summary:'缺测试日志。',evidence:['项目分工表指向协助方。'],limitations:[text]}})
+   assert.doesNotMatch(requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n'),/对方能访问的任务链接/)
+   return last==='task_result'?{text:'Reported internally'}:call('task_result',{decision:{action:'blocked',summary:'缺测试日志。',evidence:['项目分工表指向协助方。'],limitations:['缺回归日志。']}})
   }
   const event=requestEnvelope(body,'Router 请求：')?.events[0]
   if(!event||last==='resident_router_settle')return {text:'Done'}
@@ -470,6 +471,8 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
   if(event.taskEvent?.result?.action!=='blocked')return settle(event)
   const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
   assert.match(systemText,/确需外部协助时[^\n]+resident_channel_search[^\n]+resident_channel_send/)
+  assert.match(systemText,/任务背景、当前进展或卡点、请对方做什么、何时需要结果[^\n]+截止时间就写清，没有就不编造/)
+  assert.match(systemText,/对方能访问的任务链接[^\n]+在对方能看到的渠道记录、当前上下文中已有的信息不重复/)
   taskEvent=event
   if(last==='resident_channel_send'){
    sends.push(lastResult(body))
@@ -491,7 +494,7 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
   canSend:()=>true,
  })
  if(type==='chat-room')await h.host.ctx.channels.registerConversation(channelMessage('alias',{conversationId:targetConversation,conversationName:assistantName}))
- const source=channelMessage('verify-blocker',{text:'复核测试日志。如果缺日志，请通知协助方索取，不用在这里重复发。'})
+ const source=channelMessage('verify-blocker',{text:'发布前请复核测试日志。如果缺回归日志，请通知协助方在明天 17:00 前补发，不用在这里重复发。'})
  await h.receive(source);await h.service.whenIdle()
  assert.ok(taskEvent,'Router received the committed blocked decision')
  assert.deepEqual(searches,[{type,query:assistantName}])
