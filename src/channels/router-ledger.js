@@ -160,12 +160,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
   }
-  function legacyReminderOrigins(event,proofs){
+  function legacyReminderOrigins(event){
     if(event?.kind!=='router.schedule'||event.state!=='pending'||event.sharedHold||event.deliveryHold
-      ||event.conversationId!==GLOBAL_ROUTER_SCOPE||!event.schedule||event.schedule.targetTaskId||scheduleGrant(event.schedule.scheduleId))
+      ||event.conversationId!==GLOBAL_ROUTER_SCOPE||!event.schedule||event.schedule.targetTaskId||scheduleGrant(event.schedule.scheduleId)
+      ||event.scheduleOriginResult!=='ready')
       fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
     const origins=new Map()
-    for(const proof of proofs??[]){
+    for(const proof of event.scheduleOriginProofs??[]){
       const origin=proof?.sourceId&&read('sources',proof.sourceId,true)
       if(origin&&scheduleAuthority(origin,origin.groupId,origin.actorId,proof.messageVersion))
         origins.set(origin.actorId,origin)
@@ -1225,9 +1226,28 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         return changed({status:'bound'})
       })
     }
+    if(kind==='router.schedule.origin.start'){
+      conversationOf(a)
+      const event=read('router_inbox',required(a.eventId),true)
+      if(a.conversationId!==GLOBAL_ROUTER_SCOPE||event?.kind!=='router.schedule'||event.conversationId!==a.conversationId
+        ||event.state!=='pending'||event.sharedHold||event.deliveryHold||event.schedule?.targetTaskId
+        ||event.scheduleOriginResult||scheduleGrant(event.schedule?.scheduleId))fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      if(!event.scheduleOriginLookup)write('router_inbox',{...event,scheduleOriginLookup:'pending'})
+      return changed({status:event.scheduleOriginLookup??'pending'})
+    }
+    if(kind==='router.schedule.origin.finish'){
+      const event=read('router_inbox',required(a.eventId),true)
+      if(event?.scheduleOriginLookup!=='pending')fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      write('router_inbox',{...event,scheduleOriginLookup:'processed'})
+      if(a.status==='stale'||scheduleGrant(event.schedule.scheduleId))return changed({status:'stale'})
+      const receipt=enqueue(event.conversationId,'schedule-origin:'+hash(event.id),{kind:'router.schedule',
+        sourceId:event.sourceId,messageVersion:event.messageVersion,schedule:event.schedule,
+        scheduleOriginEventId:event.id,scheduleOriginResult:a.status,scheduleOriginProofs:a.proofs})
+      return changed({status:a.status,eventId:receipt.id})
+    }
     if(kind==='router.schedule.follow-existing'){
       conversationOf(a)
-      const parent=read('router_inbox',required(a.eventId),true),origins=legacyReminderOrigins(parent,a.legacyOrigins)
+      const parent=read('router_inbox',required(a.eventId),true),origins=legacyReminderOrigins(parent)
       if(a.conversationId!==parent.conversationId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       const known=read('tasks',required(a.taskId),true),origin=origins.get(known?.ownerActorId)
       const task=origin&&scheduleGrantTask(legacyGrant(known.taskId,origin))
@@ -2109,8 +2129,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       })
       return {replies,nextCursor:hits.length>20?hits[19].sequence:null}
     }
+    if(q.kind==='router.schedule.origin.pending')
+      return all('dynamic_router_inbox',"WHERE json_extract(body,'$.scheduleOriginLookup')='pending'")
     if(q.kind==='router.schedule-legacy-candidates'){
-      const event=read('router_inbox',required(q.eventId),true),origins=legacyReminderOrigins(event,q.legacyOrigins)
+      const event=read('router_inbox',required(q.eventId),true),origins=legacyReminderOrigins(event)
       if(q.conversationId!==event.conversationId||!Array.isArray(q.keywords)||!q.keywords.length)
         fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       const result=queryTaskIndex(db,{conversationId:origins.values().next().value.groupId,ownerActorIds:[...origins.keys()],

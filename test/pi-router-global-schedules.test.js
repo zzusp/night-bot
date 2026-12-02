@@ -8,6 +8,7 @@ import {openDynamicTaskStore} from '../packages/dingtalk-core/dynamic-task-store
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
+import {scheduleOriginEvents} from '../src/channels/router-schedule-origin.js'
 
 const call=(tool,args)=>({tool,args})
 const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
@@ -566,7 +567,7 @@ test('scheduled progress uses actual past receipts, not a consumed reminder, for
  assert.deepEqual(h.sent.map(row=>row.text),[blocker,progress,uncertain])
 })
 
-for(const variant of ['original','edited','batched','legacy-batched'])test('an unbound legacy reminder continues the original Work: '+variant,{timeout:nativeTestTimeout(45000)},async t=>{
+for(const variant of ['original','edited','batched','legacy-batched','changed-goal','slow-history','recover-history'])test('an unbound legacy reminder continues the original Work: '+variant,{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='release-alpha',keyword='release-alpha',origin=channelMessage('start-release'),reminder=channelMessage('request-old-reminder')
  const proof='Prepare the verified candidate in the original task.'
  const sameRoomOtherActor=channelMessage('release-other-actor',{senderId:'bob'})
@@ -577,6 +578,10 @@ for(const variant of ['original','edited','batched','legacy-batched'])test('an u
  t.after(()=>release.resolve())
  const otherRoom=channelMessage('release-other-room',{conversationId:'other-release-room'})
  const neighbors=new Map([[sameRoomOtherActor.messageId,'release-alpha-other-actor'],[otherRoom.messageId,'release-alpha-other-room']])
+ const foreground=channelMessage('foreground-during-origin-check',{conversationId:'other-foreground'})
+ const reading=Promise.withResolvers(),finishRead=Promise.withResolvers()
+ t.after(()=>finishRead.resolve())
+ let foregroundHandled=false,originEventId
  let timer,creationEventIds,scope,continued=false,candidates,forwarded
  const h=await residentRouterHost(t,async body=>{
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
@@ -589,6 +594,10 @@ for(const variant of ['original','edited','batched','legacy-batched'])test('an u
    }
    if(last==='resident_router_settle')return {text:'Done'}
    const event=input.events.find(event=>event.source?.messageId===reminder.messageId)??input.events[0]
+   if(event.kind==='source.message'&&event.source.messageId===foreground.messageId){
+     foregroundHandled=true
+     return settle(input)
+   }
    if(event.kind==='source.message'&&!last&&event.source.messageId===held.messageId){
      holding.resolve()
      await release.promise
@@ -610,10 +619,22 @@ for(const variant of ['original','edited','batched','legacy-batched'])test('an u
    if(event.kind==='router.schedule'&&!event.schedule.targetTaskId){
      assert.equal(input.conversationId,GLOBAL_ROUTER_SCOPE)
      if(!last)return call('resident_schedule_follow_existing',{eventId:event.id,keywords:[keyword]})
+     if(!event.scheduleOriginResult){
+       assert.equal(result().status,'accepted')
+       originEventId=event.id
+       return settle(input)
+     }
+     assert.equal(event.scheduleOriginResult,'ready')
+     if(last==='resident_task_plan'){assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_TASK_TIMING_REQUIRED/);return settle(input)}
      if(!candidates){
        candidates=result()
        assert.equal(candidates.status,'candidates')
        assert.deepEqual(candidates.tasks.map(row=>row.taskId),[taskId])
+       if(variant==='changed-goal'){
+         assert.equal(event.schedule.instruction,'Prepare the separate release-beta work.')
+         return call('resident_task_plan',{operationId:'separate-beta',sourceId:event.sourceId,messageVersion:event.messageVersion,
+           tasks:[{taskId:'release-beta',title:'Release beta',objective:'Prepare separate release beta',requirements:[],handoff:'Prepare release beta.',deliveryAt:'2099-12-31T00:00:00Z',deliveryAtEstimated:true}],dependencies:[]})
+       }
        const [{requirementRevision,controlRevision}]=candidates.tasks
        return call('resident_schedule_follow_existing',{eventId:event.id,taskId,expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision})
      }
@@ -650,35 +671,75 @@ for(const variant of ['original','edited','batched','legacy-batched'])test('an u
  if(batched)assert.equal(creationEventIds?.length,2,'schedule was actually created from two admitted events')
  if(variant==='legacy-batched'){
    // Replay only the old receipt shape, leaving the actual admitted Pi inputs unchanged.
-   const persistence=h.host.ctx.sessionPersistence,readNative=persistence.readNative.bind(persistence)
-   persistence.readNative=async(...args)=>{
-     const snapshot=await readNative(...args)
-     if(args[0]===GLOBAL_ROUTER_SESSION)for(const {message} of snapshot.entries)
+   const persistence=h.host.ctx.sessionPersistence
+   persistence.readRouterScheduleOriginEvents=async(scheduleId,digest)=>{
+     const snapshot=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
+     for(const {message} of snapshot.entries)
        if(message?.details?.nativeResult?.value?.scheduleId===timer)delete message.details.nativeResult.value.creationEventIds
-     return snapshot
+     return scheduleOriginEvents(snapshot,scheduleId,digest)
    }
  }
- if(variant==='edited'){
+ if(variant==='edited'||variant==='changed-goal'){
    const schedule=h.host.ctx.schedule
    const expected=(await schedule.list({sessionId:GLOBAL_ROUTER_SESSION})).find(row=>row.id===timer)
-   const edit=await schedule.update({id:timer,sessionId:GLOBAL_ROUTER_SESSION,expected,prompt:'Continue the existing release-alpha work.'})
+   const edit=await schedule.update({id:timer,sessionId:GLOBAL_ROUTER_SESSION,expected,prompt:variant==='edited'?'Continue the existing release-alpha work.':'Prepare the separate release-beta work.'})
    assert.equal(edit.updated,true)
+ }
+ if(variant==='recover-history'){
+   const persistence=h.host.ctx.sessionPersistence
+   persistence.readRouterScheduleOriginEvents=async(_scheduleId,_digest,signal)=>{
+     reading.resolve()
+     return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+   }
+ }
+ if(variant==='slow-history'){
+   const persistence=h.host.ctx.sessionPersistence,read=persistence.readRouterScheduleOriginEvents.bind(persistence)
+   persistence.readRouterScheduleOriginEvents=async(...args)=>{
+     reading.resolve()
+     await finishRead.promise
+     return read(...args)
+   }
  }
  const table=(await h.host.ctx.schedule.getDomain()).table('tasks')
  const old=table.get(timer)
  await table.put(timer,{...old,record:{...old.record,scheduledAt:new Date(Date.now()-10).toISOString()}})
  h.host.ctx.schedule.start()
+ if(variant==='slow-history'){
+   await reading.promise
+   try{
+     await h.receive(foreground)
+     await eventually(()=>foregroundHandled,'another channel is handled while the old history is still blocked')
+   }finally{finishRead.resolve()}
+ }
+ if(variant==='recover-history'){
+   await reading.promise
+   await eventually(async()=>{
+     if(!originEventId)return
+     const [row]=await h.query('router.batch-events',{conversationId:GLOBAL_ROUTER_SCOPE,eventIds:[originEventId]})
+     return row?.state==='consumed'
+   },'initial reminder is settled while its background lookup stays pending')
+   assert.equal((await h.query('router.schedule.origin.pending')).length,1)
+   await h.restart({waitForRouter:false})
+ }
+ if(variant==='changed-goal'){
+   await eventually(async()=> (await h.query('task.get',{taskId:'release-beta'})),'Router chooses the new release')
+   await h.service.whenIdle()
+   assert.equal(continued,false)
+   assert.equal((await h.query('task.get',{taskId})).controlRevision,before.controlRevision)
+   return
+ }
  await eventually(()=>continued,'legacy reminder continues the original task')
  await h.service.whenIdle()
  assert.equal(forwarded.status,'queued')
+ assert.equal((await h.query('router.schedule.origin.pending')).length,0)
  assert.deepEqual(await h.query('router.schedule-binding',{scheduleId:timer}),null)
  assert.equal((await h.query('task.get',{taskId})).sessionId,before.sessionId)
  assert.deepEqual(new Set((await h.query('task.list')).map(row=>row.taskId)),new Set([taskId,...neighbors.values()]))
 })
 
-test('new Work requires timing and preserves the difference between a user deadline and an estimate',{timeout:nativeTestTimeout(30000)},async t=>{
+test('new Work records deadlines without requiring a follow-up for dispatch',{timeout:nativeTestTimeout(30000)},async t=>{
  const deadline='2027-02-01T07:00:00Z',estimate='2027-02-02T05:00:00Z',followUpAt='2027-02-01T04:00:00Z'
- let scope,rejected=false
+ let scope
  const h=await residentRouterHost(t,body=>{
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
    if(!input||last==='resident_router_settle'||!body.tools?.some(tool=>tool.function.name==='resident_router_settle'))return {text:'Done'}
@@ -687,19 +748,13 @@ test('new Work requires timing and preserves the difference between a user deadl
    scope=input.conversationId
    const tasks=['with-deadline','estimated-deadline'].map(taskId=>({taskId,title:taskId,objective:'Prepare '+taskId,requirements:[],handoff:'Prepare the assigned output.'}))
    const dispatch=items=>call('resident_task_plan',{operationId:'schedule-new-work',sourceId:event.sourceId,messageVersion:event.messageVersion,tasks:items,dependencies:[]})
-   if(!last)return dispatch(tasks)
-   if(!rejected){
-     assert.match(body.messages.at(-1).content,/ROUTER_TASK_TIMING_REQUIRED/)
-     rejected=true
-     return dispatch([{...tasks[0],deliveryAt:deadline,followUpAt},{...tasks[1],deliveryAt:estimate,deliveryAtEstimated:true,followUpAt}])
-   }
+   if(!last)return dispatch([{...tasks[0],deliveryAt:deadline},{...tasks[1],deliveryAt:estimate,deliveryAtEstimated:true,followUpAt}])
    return settle(input)
- },{config:{globalRouter:true},hostOptions:{requireExplicitTaskTiming:true}})
+ },{config:{globalRouter:true}})
  await h.receive(channelMessage('new-timed-work',{text:'Please finish the first item by 2027-02-01 15:00 +08:00; schedule the second yourself.'}))
  await h.service.whenIdle()
- assert.equal(rejected,true)
  const timing=async taskId=>h.query('router.external-progress.timing',{conversationId:scope,taskId})
- assert.deepEqual(await timing('with-deadline'),{deliveryAt:new Date(deadline).toISOString(),reassessAt:new Date(followUpAt).toISOString()})
+ assert.deepEqual(await timing('with-deadline'),{deliveryAt:new Date(deadline).toISOString(),reassessAt:null})
  assert.deepEqual(await timing('estimated-deadline'),{deliveryAt:new Date(estimate).toISOString(),reassessAt:new Date(followUpAt).toISOString(),deliveryAtEstimated:true})
  const task=await h.query('task.get',{taskId:'estimated-deadline'})
  await h.store.command({id:'replace-estimate',kind:'router.external-progress.follow-up',args:{conversationId:scope,
