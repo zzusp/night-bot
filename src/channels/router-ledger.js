@@ -649,13 +649,24 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!isOutcomeChannelSource(origin,row.conversationId)||origin.actorId!==task.ownerActorId||origin.authorizationRevoked||origin.retracted||origin.triageHold||origin.archiveRestoreHold||!latest(origin))return {kind:'channel-source-unavailable'}
     return {kind:'not-reported'}
   }
+  function isCurrentOutcomeRow(row,event){
+    if(!event||row.taskId!==event.taskId||row.kind!==event.kind)return false
+    if(row.eventId===event.id)return row.outcomeDisposition?.kind!=='router-review-requested'
+    if(row.outcomeReviewRequested!==true)return false
+    // Review takes over the same completion. Only the original row's exact
+    // hand-off can replace it; ordinary retries are not a new outcome.
+    const original=read('router_inbox',`router-event:${hash([row.conversationId,event.id])}`,true)
+    return original?.taskEventId===event.id&&original.taskId===row.taskId&&original.kind===row.kind
+      &&original.state==='consumed'&&original.outcomeDisposition?.kind==='router-review-requested'
+      &&original.outcomeDisposition.reviewEventId===row.id&&row.eventId==='outcome-review:'+original.id
+  }
   function inspectOutcomes(overdueBefore){
     const candidates=db.prepare(`SELECT body FROM dynamic_router_inbox WHERE ${outcomeCandidates}
       AND (json_extract(body,'$.state')='consumed' OR json_type(body,'$.deliveryHold')='object'
         OR json_extract(body,'$.createdAt')<=?)`).all(required(overdueBefore))
     return candidates.flatMap(({body})=>{
       const row=JSON.parse(body),event=row.taskEventId&&readEvent(row.taskEventId)
-      if(!event||row.eventId!==event.id&&!row.assessmentReplacement||outcomeDisposition(row,event).kind!=='not-reported')return []
+      if(!event||!isCurrentOutcomeRow(row,event)&&!row.assessmentReplacement||outcomeDisposition(row,event).kind!=='not-reported')return []
       const code=row.deliveryHold?'ROUTER_OUTCOME_HELD':row.state==='consumed'?'ROUTER_OUTCOME_NOT_REPORTED':'ROUTER_OUTCOME_OVERDUE'
       return [{id:'router-outcome:'+row.id,code,taskEventId:event.id,conversationId:row.conversationId,taskId:row.taskId,at:row.createdAt}]
     })
@@ -773,7 +784,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       for(const {body} of db.prepare(`SELECT body FROM dynamic_router_inbox WHERE ${outcomeCandidates}
         AND json_extract(body,'$.state')='consumed' AND json_extract(body,'$.kind')='task.completed'`).all()){
         const row=JSON.parse(body),event=row.taskEventId&&readEvent(row.taskEventId)
-        if(!event||row.eventId!==event.id||row.sharedHold||row.deliveryHold)continue
+        if(!isCurrentOutcomeRow(row,event)||row.sharedHold||row.deliveryHold)continue
         const task=read('tasks',row.taskId,true)
         const retryOriginal=outcomeDisposition(row,event).kind==='not-reported'
         const retryAudience=row.reuseDecisionPending===true&&outcomeBinding(task,event,row.conversationId)&&currentReuseAudiences(task).length>0
