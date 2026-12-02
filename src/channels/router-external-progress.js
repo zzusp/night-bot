@@ -292,10 +292,11 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
 
 export function createExternalProgressJobs({ctx,command,query,wake}){
  const queues=new Map(),jobs=ctx.get('jobs'),channels=ctx.get('channels')
- const active=new Set(),admitting=new Set(),physicalReads=new Map()
+ const active=new Set(),submissions=new Set(),admitting=new Set(),physicalReads=new Map()
  const report=error=>jobs.warn?.(error?.code??'ROUTER_PROGRESS_ADMISSION_FAILED')
- const notify=rows=>{for(const row of rows??[])wake(row.conversationId,row.readyAt)}
- let submitting=0,closed=false,recovering,closing
+ const notify=rows=>{if(!closed)for(const row of rows??[])wake(row.conversationId,row.readyAt)}
+ let closed=false,recovering,closing
+ const assertOpen=()=>{if(closed)fail('ROUTER_PROGRESS_CLOSED')}
  const turn=()=>new Promise(resolve=>setImmediate(resolve))
  const finish=async(id,status,value)=>{
   const complete=status==='complete'&&text(value?.cursor,400)&&text(value?.evidence,1800)
@@ -314,20 +315,25 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
  return {
   readers:scope=>channels.externalProgressReaders(scope),
   async submit(args){
-   if(closed)fail('ROUTER_PROGRESS_CLOSED')
-   submitting++
-   try{
+   assertOpen()
+   // Register before the first await, not only after the durable claim.
+   const submission=Promise.resolve().then(async()=>{
+   assertOpen()
    const id='external-progress-submit:'+hash([args.conversationId,args.operationId])
    const existing=await query('receipt.get',{id})
+   assertOpen()
    const requestHash=hash(Object.keys(args).sort().filter(key=>key!=='now'&&key!=='generation').map(key=>[key,args[key]]))
    if(existing&&existing.result.requestHash!==requestHash)fail('ROUTER_PROGRESS_OPERATION_CONFLICT')
    const {result,replayed}=existing?{result:existing.result,replayed:true}:await command('router.external-progress.claim',{...args,requestHash},id)
-   if(!replayed){
+   if(!replayed&&!closed){
     const start=async()=>{
     notify(result.notifications)
     for(const flight of result.flights){
+      // A committed claim is durable. Leave unstarted work for recovery
+      // instead of launching or settling a fresh read during shutdown.
+      if(closed)return
       const reader=channels.externalProgressReader(flight.reader,flight.conversationId)
-      if(closed||!reader){await finish(flight.id,'unavailable');continue}
+      if(!reader){await finish(flight.id,'unavailable');continue}
       let queue=queues.get(reader)
       if(!queue){
         queue=jobs.createDeadlineQueue({kind:'router-external-progress',label:'External progress reader',outputLimitBytes:8192,
@@ -365,7 +371,9 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
     void background.catch(report).finally(()=>admitting.delete(background))
    }
    return {accepted:args.watchIds.length-result.skipped.length,replayed,skipped:result.skipped}
-   }finally{submitting--}
+   })
+   submissions.add(submission)
+   try{return await submission}finally{submissions.delete(submission)}
   },
   recover(){
    if(closed)return Promise.resolve()
@@ -373,15 +381,16 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
     if(closed)return
     for(const id of await query('router.external-progress.pending')){
       if(closed)return
-      if(!submitting&&!admitting.size&&!active.has(id))await finish(id,'unavailable')
+      if(!submissions.size&&!admitting.size&&!active.has(id))await finish(id,'unavailable')
     }
    }).finally(()=>{recovering=undefined})
   },
   close(){return closing??=(async()=>{
    closed=true
-   // The caller may have scheduled recovery without awaiting it; it still owns
-   // any active ledger write until shutdown can safely release the store.
-   await Promise.allSettled([recovering,...admitting])
+   // Wait in handoff order: any submission already inside its ledger claim
+   // must finish before the set of dispatches and queues is stable.
+   await Promise.allSettled([recovering,...submissions])
+   await Promise.allSettled([...admitting])
    await Promise.all([...queues.values()].map(queue=>queue.close()))
   })()},
 

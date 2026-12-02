@@ -533,3 +533,50 @@ test('closing background recovery releases the store only after the active recei
  await service.recover()
  assert.equal(drains,1,'closed services do not restart background recovery')
 })
+
+test('shutdown rejects checks still reading their receipts before they can claim work',async ()=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ const writes=[]
+ let closed=false
+ const service=createExternalProgressJobs({ctx:{get:()=>({})},wake:()=>{},
+   async query(kind){assert.equal(kind,'receipt.get');entered.resolve();await release.promise},
+   async command(kind){writes.push(kind);assert.fail('unclaimed work must not write')},
+ })
+ const args={operationId:'before-close',conversationId:'scope',watchIds:['watch']}
+ const check=assert.rejects(service.submit(args),{code:'ROUTER_PROGRESS_CLOSED'})
+ await entered.promise
+ const closing=service.close().then(()=>{closed=true})
+ try{
+   await assert.rejects(service.submit({...args,operationId:'after-close'}),{code:'ROUTER_PROGRESS_CLOSED'})
+   assert.equal(closed,false)
+ }finally{release.resolve()}
+ await Promise.all([check,closing])
+ assert.deepEqual(writes,[])
+})
+
+test('shutdown joins a claim already writing and leaves the committed flight for recovery',async ()=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ const order=[]
+ const service=createExternalProgressJobs({ctx:{get:()=>({externalProgressReader(){assert.fail('do not launch during shutdown')}})},
+   wake:()=>assert.fail('closing must not wake Router'),query:async()=>undefined,
+   async command(kind){
+     assert.equal(kind,'router.external-progress.claim')
+     order.push('claim-start')
+     entered.resolve()
+     await release.promise
+     order.push('claim-committed')
+     return {result:{flights:[{id:'committed-flight',reader:'reader',conversationId:'scope'}],notifications:[],skipped:[]}}
+   },
+ })
+ const accepted=service.submit({operationId:'already-writing',conversationId:'scope',watchIds:['watch']})
+ await entered.promise
+ const closing=service.close().then(()=>order.push('close-complete'))
+ try{
+   await new Promise(resolve=>setImmediate(resolve))
+   assert.deepEqual(order,['claim-start'])
+ }finally{release.resolve()}
+ assert.equal((await accepted).accepted,1)
+ await closing
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(order,['claim-start','claim-committed','close-complete'])
+})
