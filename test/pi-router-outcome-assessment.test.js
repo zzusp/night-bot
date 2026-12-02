@@ -75,6 +75,53 @@ for(const mode of ['review','blocked','direct'])test({
 })
 
 
+test('silent ordinary Work continues the original goal without sending a reply',{timeout:nativeTestTimeout(45000)},async t=>{
+ const taskId='silent-acceptance'
+ let original,rounds=0,firstResult,finalResult
+ const h=await residentRouterHost(t,async body=>{
+  const texts=requestText(body).join('\n'),tools=requestTools(body),last=latestTool(body)
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   rounds++
+   if(rounds===1)return {error:'400 litellm.ContentPolicyViolationError: synthetic first attempt'}
+   if(rounds===3)assert.match(texts,/验收格式 B/)
+   return call('task_result',{decision:{action:'complete',summary:rounds===2?'格式 A 已通过。':'两种格式均已通过。',evidence:[],limitations:[]}})
+  }
+  const events=requestEnvelope(body,'Router 请求：')?.events
+  if(!events||last==='resident_router_settle')return {text:'Done'}
+  if(!original){
+   original=events.find(row=>row.source)
+   return call('resident_task_plan',{operationId:'plan-silent',sourceId:original.sourceId,messageVersion:original.messageVersion,tasks:[{taskId,title:'验收两种格式',objective:'验收两种格式',requirements:['格式 A','格式 B'],handoff:'验收两种格式，不向渠道发消息。'}],dependencies:[]})
+  }
+  if(last==='resident_task_action')return settle(events)
+  const event=events.find(row=>row.kind==='task.completed')
+  if(!event)return settle(events)
+  if(rounds===2){
+   firstResult=event
+   assert.equal(event.suppressChannelOutcome,true)
+   assert.match(texts,/Work 的 complete 只表示这一轮执行结束/)
+   assert.match(texts,/照常对照原目标判断是否在授权范围内续办/)
+   assert.doesNotMatch(texts,/"taskOutcomeReplies":/)
+   const task=await h.query('task.get',{taskId})
+   return call('resident_task_action',{operationId:'continue-silently',taskId,kind:'reopen',sameGoal:true,sourceId:original.sourceId,messageVersion:original.messageVersion,handoff:'验收格式 B，仍不向渠道发消息。',expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
+  }
+  finalResult=event
+  return settle(events,event.suppressChannelOutcome?{}:{noReplyOutcomeEventIds:[event.id]})
+ },{config:{globalRouter:true,asyncOutcomeAssessment:true},strictModelDecisions:true})
+ await h.receive(channelMessage('silent-acceptance',{text:'验收两种格式，不用回渠道。'}));await h.service.whenIdle()
+ const before=await h.query('task.get',{taskId})
+ await h.service.appendTaskContext({taskId,requestId:'silent-context',context:'继续按原目标验收，保持静默。',progressImpact:'preserve',suppressChannelOutcome:true,expectedRequirementRevision:before.requirementRevision,expectedControlRevision:before.controlRevision})
+ await h.service.whenIdle()
+ const task=await h.query('task.get',{taskId})
+ assert.ok(firstResult&&finalResult)
+ assert.equal(rounds,3)
+ assert.equal(task.sessionId,before.sessionId)
+ assert.equal(task.requirementRevision,before.requirementRevision+1)
+ assert.equal(task.status,'completed')
+ assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),[false])
+ assert.equal(h.sent.length,0)
+})
+
 for(const mode of ['simple','complex-known','complex-unknown'])test('scope probe: '+mode,{timeout:nativeTestTimeout(45000)},async t=>{
  const started=[],plans=[]
  let source

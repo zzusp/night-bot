@@ -248,7 +248,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(Boolean)
     return (boundScheduleReview?boundScheduleReview+'\n':'')+currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{},...teamOutcomes.length?{teamOutcomes}:{},...reusableOutcomes.length?{reusableOutcomes}:{}})
       +(taskOutcomeReplies.length?'\n'+routerOutcomeReplyRule:'')+materialsHint+lookupHint
-      +(events.some(event=>event.kind==='task.completed'&&!event.schedule&&outcomes.some(({outcome})=>outcome.eventId===event.taskEventId))?'\n'+ordinaryCompletionRule:'')
+      +(events.some(event=>event.kind==='task.completed'&&event.state==='pending'&&!event.deliveryHold&&!event.schedule&&context.completionContexts.some(({completion})=>completion?.status==='current'&&completion.eventId===event.taskEventId))?'\n'+ordinaryCompletionRule:'')
       +(reusableOutcomes.length?'\n根据 reusableOutcomes 和上下文决定这一个事项要回哪些原提问、分别怎么回。同一人重复问同一事项只选一处；不同人分别答，不能只凭同名认定同一人。相关但目标不同的事项独立交付，即使发起人相同。选原渠道时照常用 resident_router_reply；不回原渠道就在 sharedOutcomes 明确 replyOriginal=false。给其他来源的每条回复在 sharedOutcomes 单独填对应 audienceId 和正文；确定不需要回复的放进 skipAudienceIds；省略代表还没决定，不会代替你设为不回复。不照搬另一渠道的消息或材料。':'')
       +(teamOutcomes.length?'\n团队验收：核对同组结果、失败和反馈，入队或恢复动作不等于已核实。needsReview=true 时，最终回报带当前 teamReview.snapshotId，不写进用户正文。':'')
       +(outcomes.length?'\n由 Router 决定续办、另派、等候或回复，不依赖后台审核。确需独立复核时，可用 resident_task_outcome_review 交给异步会话；接纳后不等结果。已有 outcomeAssessment 仅供参考，审核不可用时仍由你处理。明确不回原提问时，结清可传 noReplyOutcomeEventIds；不要重复已送达的内容。发送返回证据已过期时，先核对当前任务和送达回执，再决定是否重试；不要结清成已送达。':'')
@@ -808,7 +808,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     '区分已完成和已交付：task.completed 只代表本轮执行结束。确认对应任务目标及验收要求均已达到后，用 resident_task_delivered 标记，是否对外回复另行决定。只完成部分、仍阻塞或等补充时不标记；不得因为模型说完成或消息发出就标记。',
     ...sendCrossChannel?['确需外部协助时，执行会话只上报卡点。原任务已明确授权联系时，由 Router 用 resident_channel_search 核实人员或群，用 resident_channel_send 说明所需帮助。以送达回执为准；只回原会话不算通知到协助方。']:[],
     '无法继续且不能联系到合适的协助方时，默认向原发起人简短说明当前结果和实际卡点；确有下一步就说具体行动；原问题以外的未完成项不主动展开。已有进展不因技术失败而抹掉；不要用能证明另一件事的核验代替本次验收；尚未核实的后续条件不写成已确认的卡点。不照搬内部错误原文、错误码或执行报告。',
-    '事件标记 suppressChannelOutcome 时只做内部结清或依赖评估；不要调用渠道回复或交付附件。这轮仍保留真实结果，不影响后续独立消息。',
+    '事件标记 suppressChannelOutcome 时不发渠道消息或附件。照常对照原目标判断是否在授权范围内续办、评估依赖或结清；已明确要求静默的范围在续办时继续遵守，不影响后续独立消息。',
     '有原任务依赖时，先查 full 的当前 completion.result，按依赖实际条件和证据引用调用 resident_dependency_evaluate。验收后 Host 会把前置结果、证据及限制交给下游；如对方还在等依赖启动，不把它尚不能接纳的同行消息或渠道回执当成验收条件。要求核查并报告时，可认可有证据的无法核实结论；要求事实本身已核实时则不能认可此结论。确需双方边做边确认时安排并行协作和同行等待，不安排等待对方启动才能满足的前置条件。',
     '文字回报直接把本轮 taskOutcomeReplies 中对应 taskEventId 的参数加 text 交给 resident_router_reply；taskOutcomeQuestions 只供写正文，不是工具参数。没有有效绑定时不猜来源。核实后决定要回报，就先用工具提交，再结清；模型末尾写出结果不算发给用户。用户明确不要回复可静默，不发附件不等于不发文字。普通等待和其他巡检不重复通知。同一结果沿用原通知，按真实回执说明是否送达。',
   ].join('\n')})
