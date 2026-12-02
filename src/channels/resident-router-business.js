@@ -1,3 +1,4 @@
+import {sharedImportDeclined} from '../shared-resources/store.js'
 import {routerSelfCheckTools,selfCheckEvent,selfCheckReviewAvailability,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {milestoneParameters} from '../tasks/milestone-notification.js'
 import {routerPreexecutionFailure} from '../runtime/router-preexecution-proof.js'
@@ -513,6 +514,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const validate=async()=>{
       const original=await freshChannelRequest(args,exec)
       if(original.text!==args.sourceQuote)fail('ROUTER_SOURCE_QUOTE_INVALID')
+      if(sharedImportDeclined(original.text))fail('SHARED_IMPORT_REQUEST_REQUIRED')
       return original
     }
     return importShared({...args,source:await validate()},exec,validate)

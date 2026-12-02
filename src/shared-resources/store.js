@@ -43,6 +43,11 @@ export function sharedImportRequested(source,path){
 const quotedRequest=source=>/^\s*(?:[>「『“"《]|\x60\x60\x60)|(?:示例|例句|引用|翻译|改写|复述|假如|假设|如果|是否可以|能不能说)|\b(?:translate|rewrite|rephrase|quote|example|hypothetical|suppose|what if)\b/iu.test(source)
 const deniedRequest=source=>/(?:^|[，。；;\n])\s*(?:(?:请|先)\s*)?(?:不要|不用|不必|请勿|禁止|别|不能|不得)/u.test(source)||/(?:不要|不用|不必|请勿|禁止|先别|别|不能|不得)\s*(?:(?:把|将|帮我|给我|直接)\s*)?(?:发|转|传|入库|保存|发布|共享|存入|存到|执行|收录|记录|写入)|\b(?:do not|don't|never|not to)\s+(?:send|forward|attach|publish|save|store|execute)\b/iu.test(source)
 const unquotedRequest=source=>source.replace(/^[\t ]*>.*$/gmu,' ').replace(/(?:“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|`[^`]*`)/gu,' ')
+// An explicit scope restriction is not a decision about local file access.
+export function sharedImportDeclined(source){
+ const direct=unquotedRequest(source)
+ return instanceSharingDenied(direct)||/(?:仅限本群|仅限本会话|不跨群|不跨会话|(?:不要|先别|请勿|禁止|不用)(?:把[^。！？\n]{0,900}?)?(?:迁入|导入|入库|收录)|\b(?:do not|don't|never)\s+(?:import|publish)\b)/iu.test(direct)
+}
 export function sharedForwardRequested(source){
  if(typeof source!=='string'||source.length>4096)return false
  const scope=unquotedRequest(source).trim()
