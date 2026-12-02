@@ -1560,7 +1560,11 @@ for(const knownFirst of [true,false])test('known check and fresh investigation s
  const {watch}=(await invoke('put',{taskId:'a',key:'old',taskVersion:[1,1,0],reader:'fixture-reader',target:'old-candidate',
   waitingFor:'Find an acceptable candidate',nextAt:at(now),expectedRevision:0})).result
  const [flight]=(await invoke('claim',{watchIds:[watch.id],now:at(now),nextAt:at(now+7200000),retryAt:at(now+1000),notifyFailureAfter:2})).result.flights
- const readLatest=()=>invoke('finish',{flightId:flight.id,now:at(Date.now()),status:'complete',cursor:'version-2',evidence:'Old candidate has an update'})
+ const readLatest=async()=>{
+   const now=at(Date.now())
+   await invoke('finish',{flightId:flight.id,now,status:'complete',cursor:'version-2',evidence:'Old candidate has an update'})
+   await invoke('drain',{flightId:flight.id,now})
+ }
  if(knownFirst)await readLatest()
  await f.command('router.self-check.tick',{now})
  await f.command('router.self-check.tick',{now:now+3600000})
@@ -1594,4 +1598,38 @@ for(const knownFirst of [true,false])test('known check and fresh investigation s
  assert.equal(task.completion,null)
  assert.equal((await f.query('router.external-progress.timing',{...scope,taskId:'a'})).deliveryAt,at(now+7200000))
  assert.equal((await f.query('notification.list')).length,0)
+})
+
+test('an old read cannot wake Work twice when a second watcher joins after the next lease',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const park=async()=>{
+   const {binding,wakeIds}=(await f.command('task.claim',{taskId:'a'})).result
+   await f.command('task.wait',{binding,action:'blocked',summary:'Still blocked after checking'})
+   await f.command('wake.ack',{binding,wakeIds})
+   await f.command('task.drained',{binding})
+   return binding
+ }
+ const at=n=>new Date(Date.now()+n).toISOString()
+ const op=(name,args)=>f.command('router.external-progress.'+name,{...scope,...args})
+ const make=async key=>(await op('put',{taskId:'a',key,taskVersion:[1,1,0],reader:'fixture-reader',target:'the-same-object',
+  waitingFor:'New evidence',nextAt:at(-60000),expectedRevision:0})).result.watch
+ const w1=await make('first'),w2=await make('second')
+ const claim=watch=>op('claim',{watchIds:[watch.id],roundId:'same-round',now:at(0),nextAt:at(60000),retryAt:at(60000),notifyFailureAfter:2})
+ const eventFor=async watch=>(await f.query('router.inbox',scope)).find(event=>event.externalProgress?.observations.some(o=>o.watchId===watch.id))
+ const cont=(e,watch,operationId)=>f.command('router.self-check.continue',{...scope,eventId:e.id,watchId:watch.id,taskId:'a',kind:'resume',
+   expectedRequirementRevision:1,expectedControlRevision:1,operationId,continuation:'Recheck the candidate'})
+ const initial=await park()
+ const {flights:[read]}=(await claim(w1)).result
+ await op('finish',{flightId:read.id,status:'complete',now:at(0),cursor:'only-version',evidence:'One new fact'})
+ await op('drain',{flightId:read.id,now:at(0)})
+ await cont(await eventFor(w1),w1,'first-resume')
+ const after=await park()
+ assert.ok(after.leaseEpoch>initial.leaseEpoch)
+ await f.reopen()
+ assert.equal((await claim(w2)).result.flights.length,0)
+ const late=await eventFor(w2)
+ assert.equal(late.externalProgress.evidence,'One new fact')
+ assert.equal(late.externalProgress.observations[0].canContinue,false)
+ await assert.rejects(cont(late,w2,'second-resume'),/CONTINUATION_SCOPE/)
 })

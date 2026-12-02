@@ -9,6 +9,8 @@ import {pathToFileURL} from 'node:url'
 import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema} from '../src/channels/router-external-progress.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
+import {readInProgressProcess} from '../src/channels/external-progress-reader-process.js'
+import {openWebLedger} from '../packages/web-console/server/ledger.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const observed='2026-12-02T08:00:00.000Z',nextAt='2026-12-02T09:00:00.000Z',retryAt='2026-12-02T08:30:00.000Z'
@@ -27,7 +29,10 @@ function ledger(t) {
      taskVersion:[1,1,0],expectedRevision:0,...fields}).watch
  }
  const claim=(watchIds,args={})=>command('claim',{watchIds,nextAt,retryAt,notifyFailureAfter:2,...args})
- const finish=(flightId,args={})=>command('finish',{flightId,status:'complete',cursor:'external-version-2',evidence:'A new review was posted.',...args})
+ const finish=(flightId,args={})=>{
+   command('finish',{flightId,status:'complete',cursor:'external-version-2',evidence:'A new review was posted.',...args})
+   while(command('drain',{flightId,...args}).more){}
+ }
  return {tasks,events,query,command,add,claim,finish,project:engine.project}
 }
 
@@ -138,6 +143,7 @@ const workInput=body=>requestText(body).flatMap(text=>{try{const row=JSON.parse(
 
 test('Router registers a generic reader, checks it in the background, and continues only the relevant original task', {timeout:nativeTestTimeout(50000)}, async t=>{
  let source,scope,watchA,watchB,progressEvent,accepted,firstResults=0,watchPage=0,cursor,foreground
+ const seen=new Set()
  const tmp=await mkdtemp(join(tmpdir(),'night-progress-reader-'))
  t.after(()=>rm(tmp,{recursive:true,force:true}))
  const started=join(tmp,'started'),released=join(tmp,'released'),module=join(tmp,'reader.mjs')
@@ -195,12 +201,18 @@ test('Router registers a generic reader, checks it in the background, and contin
     return settle()
   }
   if(row.kind==='router.external-progress.completed'){
+    const progress=input.events.filter(event=>event.kind==='router.external-progress.completed')
+    for(const event of progress){
+      for(const item of event.externalProgress.observations)seen.add(item.watchId)
+      assert.equal(event.externalProgress.evidence,'Candidate A is ready; candidate B still needs sign-off.')
+      assert.ok(event.externalProgress.observations.length<=100)
+    }
     if(last==='resident_task_action'){accepted=result();return settle()}
     progressEvent=row
-    assert.equal(row.externalProgress.evidence,'Candidate A is ready; candidate B still needs sign-off.')
-    assert.equal(row.externalProgress.observations.length,205)
+    const actionable=progress.find(event=>event.externalProgress.observations.some(item=>item.watchId===watchA&&item.canContinue))
+    if(!actionable||accepted)return settle()
     return call('resident_task_action',{operationId:'continue-a',taskId:tasks[0],kind:'reopen',sameGoal:true,
-      externalProgressEventId:row.id,watchId:watchA,expectedRequirementRevision:1,expectedControlRevision:1,
+      externalProgressEventId:actionable.id,watchId:watchA,expectedRequirementRevision:1,expectedControlRevision:1,
       continuation:'Verify ready candidate A; candidate B is not part of this task.'})
   }
   return settle()
@@ -257,6 +269,7 @@ test('Router registers a generic reader, checks it in the background, and contin
  }finally{await writeFile(released,'go')}
  await eventually(()=>continuations.length===1,'Router resumes the original Work after the external read')
  await h.service.whenIdle()
+ await eventually(()=>seen.size===205,'all 205 observations arrive in bounded receipts')
  assert.equal(accepted.result.task.taskId,tasks[0])
  assert.equal(readFileSync(started,'utf8'),'read\n')
  assert.deepEqual(continuations,[[tasks[0],'Verify ready candidate A; candidate B is not part of this task.']])
@@ -334,4 +347,99 @@ test('at its deadline Router sends a fresh Work to find replacement evidence wit
  assert.equal(continuation,'Verify and deliver the replacement candidate.')
  assert.equal((await h.query('task.get',{taskId:parent})).completion.result.summary,'Accepted the replacement and completed the original delivery')
  assert.equal(h.sent.filter(message=>message.text===reply).length,1,'only the original task is delivered')
+})
+
+test('bulk receipts apply in bounded chunks, yield to the foreground and recover without re-reading',async t=>{
+ const h=ledger(t),roundId='busy-round'
+ const ids=Array.from({length:4000},(_,i)=>h.add('bulk-'+i).id)
+ let flight
+ for(let start=0;start<ids.length;start+=200){
+   const {flights}=h.claim(ids.slice(start,start+200),{roundId})
+   if(!start)[flight]=flights
+   else assert.equal(flights.length,0)
+ }
+ h.command('finish',{flightId:flight.id,status:'complete',cursor:'read-once',evidence:'Bulk result'})
+ assert.equal(h.events.length,0)
+ assert.equal(h.command('drain',{flightId:flight.id}).more,true)
+ assert.equal(h.events[0].externalProgress.observations.length,100)
+ let applied=0,foregroundRan=false
+ const service=createExternalProgressJobs({
+   ctx:{get:()=>({externalProgressReader(){assert.fail('recovery must not open the reader again')}})},
+   command:async(kind,args)=>{
+     const action=kind.split('.').at(-1)
+     if(action==='drain'){
+       applied++
+       if(applied===1)setImmediate(()=>{foregroundRan=true})
+       if(applied>1)assert.equal(foregroundRan,true)
+     }
+     return {result:h.command(action,{...args,now:observed})}
+   },
+   query:async kind=>h.query(kind.split('.').at(-1)),wake:()=>{},
+ })
+ await service.recover()
+ assert.equal(applied,39)
+ assert.equal(h.query('pending').length,0)
+ assert.equal(h.events.flatMap(event=>h.project(event).observations).length,4000)
+ assert.ok(h.events.every(event=>Buffer.byteLength(JSON.stringify(event))<32*1024))
+ assert.ok(h.events.every(event=>event.externalProgress.evidence==='Bulk result'))
+ await service.close()
+})
+
+test('built-in Web channel advertises and reads only known messages using a read-only subprocess',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-web-progress-'))
+ const ledger=await openWebLedger(root)
+ t.after(async()=>{ledger.close();await rm(root,{recursive:true,force:true})})
+ const h=await residentRouterHost(t,()=>({text:'Done'}),{config:{globalRouter:true}})
+ const service=h.host.ctx.channels
+ const transport=ledger.transport('web-progress','alice')
+ service.registerTransport('web-progress',transport)
+ const input={...channelMessage('own',{type:'chat',channelId:'web-progress',conversationId:'own'})}
+ ledger.reserve({requestId:'own',conversationId:'own',groupId:'own',text:'WEB observed fact',senderId:'alice',channelId:'web-progress'})
+ ledger.settle('own','accepted')
+ ledger.reserve({requestId:'outside',conversationId:'other',groupId:'other',text:'private outside fact',senderId:'bob',channelId:'web-progress'})
+ ledger.settle('outside','accepted')
+ const {sessionId}=await service.registerConversation(input)
+ assert.ok(service.externalProgressReaders(sessionId).some(r=>r.id==='channel-message'))
+ const reader=service.externalProgressReader('channel-message',sessionId)
+ const read=target=>service.readChannelProgress(sessionId,reader,channel=>readInProgressProcess(reader,{target,channel},AbortSignal.timeout(8000)))
+ assert.equal((await read('own')).evidence,'WEB observed fact')
+ assert.deepEqual(await read('outside'),{complete:false})
+ assert.equal(service.externalProgressReader('channel-message','unregistered'),undefined)
+ const foreign=await service.registerConversation({...input,senderId:'bob',messageId:'foreign'})
+ assert.equal(service.externalProgressReader('channel-message',foreign.sessionId),undefined)
+})
+
+test('DingTalk background reader uses the existing exact, read-only CLI operation', {skip:process.platform==='win32'},async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-dws-progress-'))
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ const executable=join(root,'fake-dws')
+ await writeFile(executable,`#!${process.execPath}
+ const args=process.argv.slice(2);
+ if(!args.includes('chat')||!args.includes('+messages-mget')||args.includes('--yes'))process.exit(1);
+ const messageId=args[args.indexOf('--msg-ids')+1];
+ const messages=[{messageId,conversationId:'group-fixture',text:'DingTalk observed fact'}];
+ console.log(JSON.stringify({complete:true,hasMore:false,failedCount:0,failures:[],foundCount:1,notFoundMessageIds:[],messages}));
+ `,{mode:0o700})
+ const channel={channelId:'dws-fixture',type:'chat-room',conversationId:'group-fixture'}
+ const reader={module:new URL('../src/channels/plugins/dingtalk-progress-reader.js',import.meta.url).href,
+   options:{...channel,executable,profile:'fixture',cwd:root,paths:{temp:root},accountMode:'system'}}
+ assert.equal((await readInProgressProcess(reader,{target:'exact-123',channel},AbortSignal.timeout(8000))).evidence,'DingTalk observed fact')
+ assert.deepEqual(await readInProgressProcess(reader,{target:'exact-123',channel:{...channel,conversationId:'outside'}},AbortSignal.timeout(8000)),{complete:false})
+})
+
+test('late cached evidence is not refreshed by a new lease from the other path',t=>{
+ const h=ledger(t),first=h.add('task'),second=h.add('task',{key:'second'}),independent=h.add('other')
+ const task=h.tasks.get('task')
+ task.leaseClaimedAt='2026-12-02T07:50:00.000Z'
+ h.tasks.get('other').leaseClaimedAt=task.leaseClaimedAt
+ const roundId='evidence-before-the-new-lease'
+ const [read]=h.claim([first.id],{roundId}).flights
+ h.finish(read.id)
+ // The external read has not been consumed. The independent Work path moved the parent.
+ task.leaseEpoch++
+ task.leaseClaimedAt='2026-12-02T08:05:00.000Z'
+ assert.equal(h.claim([second.id,independent.id],{roundId,now:'2026-12-02T08:10:00.000Z'}).flights.length,0)
+ const event=h.project(h.events[1])
+ assert.equal(event.evidence,'A new review was posted.')
+ assert.deepEqual(Object.fromEntries(event.observations.map(row=>[row.taskId,row.canContinue])),{task:false,other:true})
 })

@@ -1015,7 +1015,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       const humanReview = a.humanReview === true ? pendingTaskHumanReview(task, wakes(task.taskId)) : null
       if (a.humanReview === true && !humanReview) fail('DYNAMIC_HUMAN_REVIEW_NOT_PENDING')
       if (taskHumanWait(task) && !humanReview && a.dialogue !== true) fail('DYNAMIC_HUMAN_RESPONSE_REQUIRED')
-      task.leaseEpoch++; task.drained = false; task.recovering = false
+      task.leaseEpoch++; task.leaseClaimedAt=stamp; task.drained = false; task.recovering = false
       task.humanReviewLease = humanReview ? task.leaseEpoch : null
       task.claimRequirementRevision = task.requirementRevision; task.claimControlRevision = task.controlRevision
       task.claimContextRevision = task.contextRevision ?? 0

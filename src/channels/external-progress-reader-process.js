@@ -10,13 +10,18 @@ export function readInProgressProcess(reader,input,signal){
    const child=fork(new URL('./external-progress-reader-entry.js',import.meta.url),[],{
      stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
    })
-   let result
+   let result,killTimer
    const terminate=()=>child.kill('SIGKILL')
-   const onAbort=()=>terminate()
+   const onAbort=()=>{
+     if(child.connected)child.send({cancel:true},()=>{})
+     killTimer=setTimeout(terminate,250)
+     killTimer.unref()
+   }
    signal.addEventListener('abort',onAbort,{once:true})
    child.once('message',value=>{result=value;terminate()})
    child.on('error',()=>{terminate()})
    child.once('close',()=>{
+     clearTimeout(killTimer)
      signal.removeEventListener('abort',onAbort)
      if(signal.aborted)reject(signal.reason)
      else if(!result)reject(unavailable())

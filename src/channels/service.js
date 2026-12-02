@@ -48,7 +48,7 @@ export default class Channels extends Service {
   }
   // Only trusted, locally installed modules can be loaded by the reader process.
   registerExternalProgressReader(id,reader){
-    if(!/^[a-z][a-z0-9-]{0,63}$/.test(id)||this.progressReaders.has(id)
+    if(!/^[a-z][a-z0-9-]{0,63}$/.test(id)||id==='channel-message'||this.progressReaders.has(id)
       ||typeof reader?.module!=='string'||!URL.canParse(reader.module)||new URL(reader.module).protocol!=='file:'
       ||reader.concurrency!==undefined&&(!Number.isSafeInteger(reader.concurrency)||reader.concurrency<1))
       throw failure('CHANNEL_PROGRESS_READER_INVALID')
@@ -57,9 +57,25 @@ export default class Channels extends Service {
     this.progressReaders.set(id,entry)
     return ()=>{if(this.progressReaders.get(id)===entry)this.progressReaders.delete(id)}
   }
-  externalProgressReader(id){return this.progressReaders.get(id)}
-  externalProgressReaders(){
-    return [...this.progressReaders].map(([id,reader])=>({id,target:typeof reader.target==='string'?reader.target.slice(0,200):'适配器的精确对象标识'}))
+  externalProgressReader(id,scope){
+    if(id!=='channel-message')return this.progressReaders.get(id)
+    const channel=this.groupContext(scope)
+    if(!channel)return
+    try{this.assertGroupTarget(scope);this.assertLifecycle(channel.channelId,{read:true})}catch{return}
+    return this.transports.get(channel.channelId)?.progressMessageReader?.(channel)
+  }
+  externalProgressReaders(scope){
+    return [...this.externalProgressReader('channel-message',scope)?[{id:'channel-message',target:'当前会话中的精确消息 ID'}]:[],
+      ...[...this.progressReaders].map(([id,reader])=>({id,target:typeof reader.target==='string'?reader.target.slice(0,200):'适配器的精确对象标识'}))]
+  }
+  async readChannelProgress(scope,reader,read){
+    const channel=this.groupContext(scope)
+    if(!channel||this.externalProgressReader('channel-message',scope)!==reader)throw failure('CHANNEL_RESOURCE_READER_UNAVAILABLE')
+    const {channelId,conversationId,type}=channel
+    return this.trackChannelCall(channelId,()=>{
+      if(this.externalProgressReader('channel-message',scope)!==reader)throw failure('CHANNEL_RESOURCE_READER_UNAVAILABLE')
+      return read({channelId,conversationId,type})
+    })
   }
   async searchRouterRecipients(scopeId,args,signal){
      const context=this.groupContext(scopeId),id=context?.channelId,transport=this.transports.get(id)

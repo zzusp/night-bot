@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {availableParallelism} from 'node:os'
 import {containsSecret} from '../memory/format.js'
 import {readInProgressProcess} from './external-progress-reader-process.js'
@@ -17,6 +17,7 @@ const zonedStamp=value=>{
  return stamp(value)
 }
 const version=task=>[task.requirementRevision,task.controlRevision,task.contextRevision??0]
+const drainSize=100
 const readerConcurrency=Math.min(8,Math.max(1,availableParallelism()))
 const group=watch=>hash([watch.conversationId,watch.actorId,watch.reader,watch.target])
 const openTask=task=>!!task&&task.control==='active'&&!task.archivedAt
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS dynamic_external_progress(
 );
 CREATE INDEX IF NOT EXISTS dynamic_external_progress_due ON dynamic_external_progress(scope,due,id) WHERE flight IS NULL;
 CREATE INDEX IF NOT EXISTS dynamic_external_progress_task ON dynamic_external_progress(scope,json_extract(body,'$.taskId'),due,id);
-CREATE INDEX IF NOT EXISTS dynamic_external_progress_flight ON dynamic_external_progress(flight) WHERE flight IS NOT NULL;
+CREATE INDEX IF NOT EXISTS dynamic_external_progress_flight_page ON dynamic_external_progress(flight,id) WHERE flight IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dynamic_external_progress_key ON dynamic_external_progress(read_key,flight) WHERE flight IS NOT NULL;
 CREATE TABLE IF NOT EXISTS dynamic_external_progress_read(
  id TEXT PRIMARY KEY, read_key TEXT NOT NULL, result TEXT, completed_at TEXT
@@ -44,6 +45,9 @@ CREATE TABLE IF NOT EXISTS dynamic_external_progress_round(
  id TEXT PRIMARY KEY, read_id TEXT NOT NULL REFERENCES dynamic_external_progress_read(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS dynamic_external_round_read ON dynamic_external_progress_round(read_id);
+CREATE TABLE IF NOT EXISTS dynamic_external_progress_consumed(
+ read_id TEXT NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY(read_id,task_id)
+);
 CREATE TABLE IF NOT EXISTS dynamic_task_progress_followup(
  task_id TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body))
 );
@@ -72,6 +76,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
  }
  const setFollowUp=(taskId,record)=>db.prepare('INSERT INTO dynamic_task_progress_followup(task_id,body) VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET body=excluded.body')
    .run(taskId,JSON.stringify(record))
+ const consumed=(readId,taskId)=>!!readId&&!!db.prepare('SELECT 1 FROM dynamic_external_progress_consumed WHERE read_id=? AND task_id=?').get(readId,taskId)
  const readJob=id=>db.prepare('SELECT id,result,completed_at FROM dynamic_external_progress_read WHERE id=?').get(id)
  const roundRead=db.prepare('SELECT read_id AS id FROM dynamic_external_progress_round WHERE id=?')
  const bindRound=db.prepare('INSERT INTO dynamic_external_progress_round(id,read_id) VALUES (?,?)')
@@ -83,8 +88,8 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
    const failureDue=!ok&&failures===flight.notifyFailureAfter
    if(ok)next.cursor=result.cursor
    save(next)
-   if(updated||failureDue)return {watchId:w.id,taskId:w.taskId,revision:w.revision,incarnation:w.incarnation,
-     leaseEpoch:flight.leaseEpoch??task.leaseEpoch??0,taskVersion:flight.taskVersion??w.taskVersion,status:next.lastCheck.status}
+   if(updated||failureDue)return {watchId:w.id,taskId:w.taskId,revision:w.revision,incarnation:w.incarnation,readId:flight.id,
+     leaseEpoch:flight.leaseEpoch??task.leaseEpoch??0,...flight.readPredatesLease?{readPredatesLease:true}:{},taskVersion:flight.taskVersion??w.taskVersion,status:next.lastCheck.status}
  }
  function notify(scope,id,round,deliveries,result,now){
    if(!deliveries.length)return
@@ -95,6 +100,11 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
  }
  return {
   followUp,
+  consumeReading(evidence){
+   if(!evidence.readId)return
+   if(!db.prepare('INSERT OR IGNORE INTO dynamic_external_progress_consumed(read_id,task_id) VALUES (?,?)')
+     .run(evidence.readId,evidence.taskId).changes)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
+  },
   setDelivery(task,scope,deliveryAt){
    setFollowUp(task.taskId,{conversationId:scope,taskVersion:version(task),taskGoal:progressGoalKey(task),
      deliveryAt:zonedStamp(deliveryAt),deliveryGoal:progressGoalKey(task),deliveryRequirement:task.requirementRevision})
@@ -124,7 +134,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
   command(kind,a,commandId){
    if(!kind.startsWith(namespace))return
    const action=kind.slice(namespace.length)
-   if(action!=='finish')conversationOf(a)
+   if(!['finish','drain'].includes(action))conversationOf(a)
    if(action==='follow-up'){
     const task=taskFor(a.taskId,a.conversationId)
     if(!openTask(task)||!sameVersion(a.taskVersion,version(task)))fail('ROUTER_PROGRESS_TASK_STALE')
@@ -166,26 +176,37 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     const flights=new Map(),cached=new Map(),skipped=[],notifications=[]
     const round=a.roundId??commandId
     // Completed reads are reused only within their round. Drop old payloads on admission.
-    db.prepare('DELETE FROM dynamic_external_progress_round WHERE read_id IN (SELECT id FROM dynamic_external_progress_read WHERE completed_at<?)')
-      .run(new Date(Date.parse(now)-86400000).toISOString())
-    db.prepare('DELETE FROM dynamic_external_progress_read WHERE completed_at<?').run(new Date(Date.parse(now)-86400000).toISOString())
+    const expired=db.prepare(`SELECT id FROM dynamic_external_progress_read WHERE completed_at<?
+      AND NOT EXISTS(SELECT 1 FROM dynamic_external_progress w WHERE w.flight=dynamic_external_progress_read.id)
+      ORDER BY completed_at LIMIT ?`).all(new Date(Date.parse(now)-86400000).toISOString(),drainSize)
+    for(const {id} of expired){
+      db.prepare('DELETE FROM dynamic_external_progress_round WHERE read_id=?').run(id)
+      db.prepare('DELETE FROM dynamic_external_progress_read WHERE id=?').run(id)
+    }
     for(const id of a.watchIds){
       const w=scoped(id,a.conversationId)
       if(w.flight||w.nextAt>now||!valid(w)){skipped.push(id);continue}
       const readKey=group(w),roundKey=hash([round,readKey]),joined=roundRead.get(roundKey)
       const running=!joined&&db.prepare('SELECT id FROM dynamic_external_progress_read WHERE read_key=? AND completed_at IS NULL').get(readKey)
-      const flight={id:joined?.id??running?.id??'external-read:'+hash([commandId,readKey]),round,nextAt,retryAt,notifyFailureAfter:a.notifyFailureAfter,taskVersion:w.taskVersion,leaseEpoch:viewTask(w.taskId,w.conversationId)?.leaseEpoch??0}
+      const task=viewTask(w.taskId,w.conversationId),prior=(joined??running)?.id
+      const job=prior?readJob(prior):undefined,saved=job?.result?JSON.parse(job.result):undefined
+      const leaseEpoch=task?.leaseEpoch??0
+      // A later subscriber can see cached evidence without binding it to a Work
+      // lease started after the original read was admitted.
+      const readPredatesLease=!!prior&&leaseEpoch>0&&!(task.leaseClaimedAt&&saved?.requestedAt&&task.leaseClaimedAt<saved.requestedAt)
+      const flight={id:prior??'external-read:'+hash([commandId,readKey]),round,nextAt,retryAt,notifyFailureAfter:a.notifyFailureAfter,
+        taskVersion:w.taskVersion,leaseEpoch,...readPredatesLease?{readPredatesLease:true}:{}}
       if(!joined){
         if(!running){
-          db.prepare('INSERT INTO dynamic_external_progress_read(id,read_key) VALUES (?,?)').run(flight.id,readKey)
+          db.prepare('INSERT INTO dynamic_external_progress_read(id,read_key,result) VALUES (?,?,?)').run(flight.id,readKey,JSON.stringify({requestedAt:now}))
           flights.set(flight.id,{id:flight.id,conversationId:w.conversationId,actorId:w.actorId,reader:w.reader,target:w.target})
         }
         bindRound.run(roundKey,flight.id)
       }
       if(w.lastReadId===flight.id){skipped.push(id);continue}
-      const existing=joined&&readJob(joined.id)?.result
+      const existing=job?.completed_at&&saved
       if(existing){
-        const batch=cached.get(flight.id)??{result:JSON.parse(existing),deliveries:[]}
+        const batch=cached.get(flight.id)??{result:existing,deliveries:[]}
         const delivery=applyReading({...w,flight},batch.result,now)
         if(delivery)batch.deliveries.push(delivery)
         cached.set(flight.id,batch)
@@ -198,20 +219,33 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     return changed({flights:[...flights.values()],skipped,notifications,...a.requestHash?{requestHash:a.requestHash}:{}})
    }
    if(action==='finish'){
+    const job=readJob(a.flightId)
+    if(job?.completed_at)return changed({stored:true})
     const now=stamp(a.now),ok=a.status==='complete'&&text(a.cursor,400)&&text(a.evidence,1800)
-    if(readJob(a.flightId)?.completed_at)return changed({notifications:[]})
-    const result=ok?{status:'complete',cursor:a.cursor,evidence:a.evidence}:{status:a.status==='incomplete'?'incomplete':'unavailable'}
-    db.prepare('UPDATE dynamic_external_progress_read SET result=?,completed_at=? WHERE id=?').run(JSON.stringify(result),now,a.flightId)
-    const groups=new Map()
-    const pending=db.prepare('SELECT body FROM dynamic_external_progress WHERE flight=? ORDER BY id').all(a.flightId)
-    for(const {body} of pending){
+    const requestedAt=job?.result?JSON.parse(job.result).requestedAt:undefined
+    const result={...ok?{status:'complete',cursor:a.cursor,evidence:a.evidence}:{status:a.status==='incomplete'?'incomplete':'unavailable'},
+      ...requestedAt?{requestedAt}:{}}
+    // Persist the provider result first. Chunk transactions can resume from it
+    // after interruption, without reading the remote object again.
+    db.prepare('UPDATE dynamic_external_progress_read SET result=?,completed_at=? WHERE id=?')
+      .run(JSON.stringify(result),now,a.flightId)
+    return changed({stored:true})
+   }
+   if(action==='drain'){
+    const job=readJob(a.flightId)
+    // The only pending watches without a job row come from the previous ledger.
+    const result=job?.result?JSON.parse(job.result):{status:'unavailable'}
+    if(job&&!job.completed_at)fail('ROUTER_PROGRESS_READ_PENDING')
+    const now=job?.completed_at??stamp(a.now),groups=new Map()
+    const pending=db.prepare('SELECT body FROM dynamic_external_progress WHERE flight=? ORDER BY id LIMIT ?').all(a.flightId,drainSize+1)
+    for(const {body} of pending.slice(0,drainSize)){
       const w=JSON.parse(body),round=w.flight.round??a.flightId,row=applyReading(w,result,now)
       if(!row)continue
       const batch=groups.get(round)??{scope:w.conversationId,deliveries:[]}
       batch.deliveries.push(row);groups.set(round,batch)
     }
-    return changed({notifications:[...groups].flatMap(([round,{scope,deliveries}])=>
-      notify(scope,a.flightId+':'+round,round,deliveries,result,now)??[])})
+    return changed({more:pending.length>drainSize,notifications:[...groups].flatMap(([round,{scope,deliveries}])=>
+      notify(scope,'external-chunk:'+hash([a.flightId,round,deliveries[0].watchId]),round,deliveries,result,new Date().toISOString())??[])})
    }
    fail('ROUTER_PROGRESS_INVALID')
   },
@@ -226,7 +260,9 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     return db.prepare('SELECT id FROM dynamic_external_progress_read WHERE completed_at IS NULL UNION SELECT flight AS id FROM dynamic_external_progress WHERE flight IS NOT NULL').all().map(row=>row.id)
    }
    if(q.kind===namespace+'flight-current'){
-    return db.prepare('SELECT body FROM dynamic_external_progress WHERE flight=?').all(q.flightId).some(({body})=>valid(JSON.parse(body)))
+    for(const {body} of db.prepare('SELECT body FROM dynamic_external_progress WHERE flight=?').iterate(q.flightId))
+      if(valid(JSON.parse(body)))return true
+    return false
    }
    if(q.kind===namespace+'get')return exposed(scoped(q.watchId,q.conversationId))
    if(q.kind===namespace+'due'||q.kind===namespace+'task'){
@@ -244,10 +280,10 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
   },
   project(event){
    if(!event.externalProgress)return
-   const observations=event.externalProgress.observations.flatMap(({incarnation,...row})=>{
+   const observations=event.externalProgress.observations.flatMap(({incarnation,readPredatesLease,...row})=>{
     const w=read(row.watchId)
     if(!w||w.conversationId!==event.conversationId||w.incarnation!==incarnation||!stillRelevant(viewTask(w.taskId,w.conversationId),w))return []
-    return [{...row,canContinue:sameVersion(row.taskVersion,w.taskVersion)&&valid(w)&&(viewTask(w.taskId,w.conversationId)?.leaseEpoch??0)===row.leaseEpoch}]
+    return [{...row,canContinue:!readPredatesLease&&!consumed(row.readId,row.taskId)&&sameVersion(row.taskVersion,w.taskVersion)&&valid(w)&&(viewTask(w.taskId,w.conversationId)?.leaseEpoch??0)===row.leaseEpoch}]
    })
    return {observations,...observations.length&&event.externalProgress.evidence?{evidence:event.externalProgress.evidence}:{}}
   },
@@ -260,12 +296,20 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
  const report=error=>jobs.warn?.(error?.code??'ROUTER_PROGRESS_ADMISSION_FAILED')
  const notify=rows=>{for(const row of rows??[])wake(row.conversationId,row.readyAt)}
  let submitting=0,closed=false
+ const turn=()=>new Promise(resolve=>setImmediate(resolve))
  const finish=async(id,status,value)=>{
   const complete=status==='complete'&&text(value?.cursor,400)&&text(value?.evidence,1800)
-  const result=(await command('router.external-progress.finish',{flightId:id,now:new Date().toISOString(),
+  const now=new Date().toISOString()
+  await command('router.external-progress.finish',{flightId:id,now,
     status:complete?'complete':status==='complete'?'incomplete':status,...complete?{cursor:value.cursor,evidence:value.evidence}:{}},
-  'external-progress-finish:'+id)).result
-  notify(result.notifications)
+  'external-progress-finish:'+id+':'+randomUUID())
+  let more
+  do{
+    await turn()
+    const {result}=await command('router.external-progress.drain',{flightId:id,now},'external-progress-drain:'+id+':'+randomUUID())
+    notify(result.notifications)
+    more=result.more
+  }while(more&&!closed)
  }
  return {
   readers:scope=>channels.externalProgressReaders(scope),
@@ -302,9 +346,14 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
           await physicalReads.get(key).catch(()=>{})
           signal.throwIfAborted()
         }
-        const read=readInProgressProcess(reader,flight,signal)
+        const invoke=channel=>readInProgressProcess(reader,{...flight,...channel?{channel}:{}},signal)
+        const read=flight.reader==='channel-message'?channels.readChannelProgress(flight.conversationId,reader,invoke):invoke()
         physicalReads.set(key,read)
-        try{return await read}finally{physicalReads.delete(key)}
+        try{
+          const value=await read
+          if(channels.externalProgressReader(flight.reader,flight.conversationId)!==reader)fail('ROUTER_PROGRESS_READER_UNAVAILABLE')
+          return value
+        }finally{physicalReads.delete(key)}
       },settle:async({status,value})=>{
         try{await finish(flight.id,status==='completed'?(value?.complete===true?'complete':'incomplete'):'unavailable',value)}
         finally{active.delete(flight.id)}

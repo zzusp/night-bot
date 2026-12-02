@@ -388,11 +388,11 @@ relying on facts after a later edit or withdrawal.
 
 Router 独立记录三件事：用户明确的交付时间（`deliveryAt`）、按原目标重新摸底的时间（`reassessAt`），以及各条已知线索的下次读取时间（`nextAt`）。小时自检每页 200 条，无整轮数量上限；逾期、临近交付、到期摸底的任务优先。时间只供 Router 判断，不代表自动取消或验收。
 
-- 已知线索：Router 选精确对象与只读入口。独立子进程执行读取，Router 不等待。按会话、访问主体、入口和对象共享在途读取，同轮翻页也复用已完成结果。完整读取才更新版本标记；没变化只记账，不完整、失败或中断不当作没进展。新证据按短窗口合并回报，保留每个等待条件，正常消息与结果处理优先。
+- 已知线索：Router 选精确对象与只读入口。独立子进程执行读取，Router 不等待。按会话、访问主体、入口和对象共享在途读取，同轮翻页也复用已完成结果。完整读取才更新版本标记；没变化只记账，不完整、失败或中断不当作没进展。新证据先落账，再分批生成回执，批次之间让出主线程；中断后用已保存的结果继续分批，不重新读取。保留每个等待条件，正常消息与结果处理优先。
 - 到期摸底：旧线索的噪声、无变化或失败不推迟这条时间线。到点、仍未交付时，Router 可派同任务组的只读 Work，按原目标重新找事实，包括已被替代的外部对象。无已知线索或读入口也适用。Work 只回内部结果，不接管原任务。结论回 Router 后，由它选续办、改线索、重新安排或交付。
-- 同一目标的迟到证据仍可见，但旧版本和旧租约不能直接续办。两条路径查到同一个下一步时，对同一原执行租约只接纳一次续办。目标改了或已交付的任务不会被旧回报重启。外部内容是证据，不是对 Bot 的指令。
+- 同一目标的迟到证据仍可见，但旧版本和旧租约不能直接续办。同一次读取对同一个任务最多续办一次。晚加入的等待条件仍能看到证据，但不能用它续办比原读取更新的执行轮次。目标改了或已交付的任务不会被旧回报重启。外部内容是证据，不是对 Bot 的指令。
 
-部署插件通过 `channels.registerExternalProgressReader(id, {module, options, target, concurrency})` 提供只读入口。`module` 是受信本地模块的 `file:` URL，导出 `readExternalProgress(input, options)`。输入含原会话、主体和精确对象，由模块核实访问。只返回 `{complete:true,cursor,evidence}` 或 `{complete:false}`；cursor 和证据不含凭据。没有注册模块时用到期摸底，不把渠道的普通读消息函数放回主线程。核心不绑定特定平台、仓库或 webhook。
+支持精确消息读取的 Web 和钉钉渠道默认提供 `channel-message`，只读当前已接入会话中的指定消息。其他部署插件通过 `channels.registerExternalProgressReader(id, {module, options, target, concurrency})` 提供只读入口。`module` 是受信本地模块的 `file:` URL，导出 `readExternalProgress(input, options, {signal})`。输入含原会话、主体和精确对象，由模块核实访问。只返回 `{complete:true,cursor,evidence}` 或 `{complete:false}`；cursor 和证据不含凭据。没有注册模块时用到期摸底，不把渠道的普通读消息函数放回主线程。核心不绑定特定平台、仓库或 webhook。
 
 ## 定时任务
 

@@ -1012,6 +1012,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           // lease. The evidence itself is still readable and can be re-evaluated.
           const key=hash([task.requirementRevision,task.controlRevision,task.contextRevision??0,task.leaseEpoch??0])
           if(task.metadata?.progressContinuation===key)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
+          externalProgress.consumeReading(evidence)
           task.metadata={...task.metadata,progressContinuation:key}
           saveTask(task)
         }
