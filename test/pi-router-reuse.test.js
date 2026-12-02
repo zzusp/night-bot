@@ -49,6 +49,12 @@ for(const mode of ['projection','same-first','same-later','transfer','cancel','r
       requestsB.push(requestText(body).join('\n'))
       assert.ok(!reuse.taskId&&!reuse.taskEvent&&!reuse.taskEventId)
       if(last==='resident_task_reuse_reply')return settle(input)
+      if(mode==='cancel'){
+        const state=requestText(body).flatMap(text=>text.split('\n')).filter(line=>line.startsWith('[{')).map(line=>{try{return JSON.parse(line)}catch{return []}}).flat().find(row=>row.eventId===reuse.id)
+        assert.equal(state?.change,'cancelled')
+        assert.equal(state?.text,undefined)
+        return call('resident_task_reuse_reply',{eventId:reuse.id,text:'排查已停止，本渠道没有可共享的结论。'})
+      }
       return call('resident_task_reuse_reply',{eventId:reuse.id})
     }
     const source=input.events.find(event=>event.kind==='source.message')?.source
