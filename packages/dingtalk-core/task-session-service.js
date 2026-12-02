@@ -1792,7 +1792,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       signal:exec.signal,assessmentRef,replacementScopeId:bound.replacementScopeId,
       audience:{recipientActorIds,recipientNames,replyToMessageId,atAll},artifactFiles})
   }
-  const externalProgress=config.globalRouter===true?createExternalProgressJobs({ctx,query,command,wake:kickGroup}):undefined
+  const externalProgress=config.globalRouter===true?createExternalProgressJobs({ctx,query,command,wake:readonlyLookups.wakeSelfCheck}):undefined
   const outcomeAssessment=config.globalRouter===true&&config.asyncOutcomeAssessment!==false?createRouterOutcomeAssessment({
     ctx,query,command,models:()=>roleModels('router'),schedule:scope=>kickGroup(scope,{foreground:true}),reportFailure:recordRouterFailure
   }):undefined

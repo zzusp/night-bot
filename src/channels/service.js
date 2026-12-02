@@ -23,15 +23,7 @@ export function channelGroupResponsibilities(groups=[],responsibility){
 /** Trusted adapter ingress, not an unauthenticated network endpoint. */
 export default class Channels extends Service {
   static inject=['agents','sessionPersistence','agentPresets','agentDefaultModel','memory','runtimePaths']
-  constructor(ctx){super(ctx,'channels');this.host=ctx;this.tails=new Map();this.handles=new Map();this.closed=false;this.contexts=new Map();this.targetHolds=new Map();this.activeTargets=new Map();this.targetInputs=new Set();this.transports=new Map();this.progressReaders=new Map();this.channelProgressReader=Object.freeze({
-    read:async({conversationId,target,signal})=>{
-      this.assertGroupTarget(conversationId)
-      const result=await this.readResource('readMessage',conversationId,target,undefined,{signal})
-      if(typeof result?.text!=='string'||result.truncated||result.incomplete)return {complete:false}
-      const evidence=result.text.slice(0,1600).trim()
-      return evidence?{complete:true,cursor:hash(JSON.stringify([result.messageId,result.messageVersion,result.text])),evidence}:{complete:false}
-    },
-  });this.plugins=new Map();this.observers=new Map();this.ready=this.loadContexts();ctx.effect(()=>async()=>{this.closed=true;const pending=await Promise.allSettled([...this.tails.values()]);const disposed=await Promise.allSettled([...this.handles.values()].map(handle=>handle.dispose()));const errors=[...pending,...disposed].filter(result=>result.status==='rejected').map(result=>result.reason);if(errors.length)throw new AggregateError(errors,'Channel drain failed')},'channel drain')}
+  constructor(ctx){super(ctx,'channels');this.host=ctx;this.tails=new Map();this.handles=new Map();this.closed=false;this.contexts=new Map();this.targetHolds=new Map();this.activeTargets=new Map();this.targetInputs=new Set();this.transports=new Map();this.progressReaders=new Map();this.plugins=new Map();this.observers=new Map();this.ready=this.loadContexts();ctx.effect(()=>async()=>{this.closed=true;const pending=await Promise.allSettled([...this.tails.values()]);const disposed=await Promise.allSettled([...this.handles.values()].map(handle=>handle.dispose()));const errors=[...pending,...disposed].filter(result=>result.status==='rejected').map(result=>result.reason);if(errors.length)throw new AggregateError(errors,'Channel drain failed')},'channel drain')}
   async [Service.init](){await this.ready}
   async loadContexts(){for(const [key,value]of Object.entries(JSON.parse(await readRegular(join(this.host.runtimePaths.state,'channels','contexts.json'))??'{}')))this.contexts.set(key,value)}
   groupContext(id){const context=this.contexts.get(id);if(!context)return;const plugin=this.plugins.get(context.channelId),conversationName=plugin?.conversationDisplayName?.(context);return {...context,...conversationName?{conversationName}:{}}}
@@ -54,25 +46,20 @@ export default class Channels extends Service {
   outboundTargetKey({channelId,type,conversationId,accountKey=this.transports.get(channelId)?.outboundAccountKey?.()}){
     if(typeof accountKey==='string'&&accountKey)return hash(JSON.stringify([accountKey,type,conversationId]))
   }
-  // Trusted read-only capability registration. Providers enforce their own
-  // object access using the supplied authenticated conversation and actor.
+  // Only trusted, locally installed modules can be loaded by the reader process.
   registerExternalProgressReader(id,reader){
-    if(!/^[a-z][a-z0-9-]{0,63}$/.test(id)||id==='channel-message'||this.progressReaders.has(id)||typeof reader?.read!=='function'
+    if(!/^[a-z][a-z0-9-]{0,63}$/.test(id)||this.progressReaders.has(id)
+      ||typeof reader?.module!=='string'||!URL.canParse(reader.module)||new URL(reader.module).protocol!=='file:'
       ||reader.concurrency!==undefined&&(!Number.isSafeInteger(reader.concurrency)||reader.concurrency<1))
       throw failure('CHANNEL_PROGRESS_READER_INVALID')
-    this.progressReaders.set(id,reader)
-    return ()=>{if(this.progressReaders.get(id)===reader)this.progressReaders.delete(id)}
+    const {module,concurrency,target}=reader
+    const entry=Object.freeze({module,concurrency,target,options:reader.options===undefined?undefined:JSON.parse(JSON.stringify(reader.options))})
+    this.progressReaders.set(id,entry)
+    return ()=>{if(this.progressReaders.get(id)===entry)this.progressReaders.delete(id)}
   }
-  externalProgressReader(id,scope){
-    if(id==='channel-message'){
-      const channel=this.groupContext(scope)
-      return typeof this.transports.get(channel?.channelId)?.readMessage==='function'?this.channelProgressReader:undefined
-    }
-    return this.progressReaders.get(id)
-  }
-  externalProgressReaders(scope){
-    return [...this.externalProgressReader('channel-message',scope)?[{id:'channel-message',target:'当前已接入会话里的准确消息 ID'}]:[],
-      ...[...this.progressReaders].map(([id,reader])=>({id,target:typeof reader.target==='string'?reader.target.slice(0,200):'适配器的精确对象标识'}))]
+  externalProgressReader(id){return this.progressReaders.get(id)}
+  externalProgressReaders(){
+    return [...this.progressReaders].map(([id,reader])=>({id,target:typeof reader.target==='string'?reader.target.slice(0,200):'适配器的精确对象标识'}))
   }
   async searchRouterRecipients(scopeId,args,signal){
      const context=this.groupContext(scopeId),id=context?.channelId,transport=this.transports.get(id)

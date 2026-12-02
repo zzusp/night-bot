@@ -1527,3 +1527,71 @@ test('self-check overlap returns receipt members and preserves Router control of
  const last=await complete(resumed,{nextCursor:null})
  await assert.rejects(submit(last,['c'],'past-end','evidence-page'),/ROUTER_SELF_CHECK_SCOPE/)
 })
+
+test('delivery deadlines and independent reassessment times prioritize an hourly scan across pages',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ const ids=Array.from({length:215},(_,i)=>'item-'+String(i).padStart(3,'0'))
+ const now=Date.now(),tick=now+3600000,at=ms=>new Date(ms).toISOString()
+ await f.plan({tasks:ids.map(taskId=>({taskId,request:'Verify '+taskId,ownerActorId:'alice',groupId:f.conversationId,
+   ...taskId===ids[213]?{deliveryAt:at(tick+1000)}:{}})),dependencies:[]})
+ const follow=(taskId,fields)=>f.command('router.external-progress.follow-up',{...scope,taskId,taskVersion:[1,1,0],...fields})
+ await follow(ids[214],{deliveryAt:at(tick-100),nextAt:at(tick+100000)})
+ await follow(ids[212],{nextAt:at(tick-400)})
+ await follow(ids[211],{deliveryAt:at(tick-1000)})
+ await follow(ids[211],{deliveryAt:null})
+ await f.command('router.self-check.tick',{now})
+ await f.command('router.self-check.tick',{now:tick})
+ const [check]=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
+ const first=await f.query('router.self-check.tasks',{...scope,eventId:check.id})
+ const next=await f.query('router.self-check.tasks',{...scope,eventId:check.id,offset:first.nextOffset})
+ assert.deepEqual(first.tasks.slice(0,3).map(task=>task.taskId),ids.slice(-3).reverse())
+ assert.equal(first.tasks[0].deliveryAt,at(tick-100))
+ assert.equal(first.tasks[0].reassessAt,at(tick+100000))
+ assert.equal(new Set([...first.tasks,...next.tasks].map(task=>task.taskId)).size,215)
+})
+
+for(const knownFirst of [true,false])test('known check and fresh investigation supply evidence but only one continuation; '+(knownFirst?'known first':'investigation first'),async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a',{result:{action:'blocked',summary:'The original candidate is waiting for verification'}})
+ const now=Date.now(),at=ms=>new Date(ms).toISOString()
+ const invoke=(action,fields)=>f.command('router.external-progress.'+action,{...scope,...fields})
+ await invoke('follow-up',{taskId:'a',taskVersion:[1,1,0],nextAt:at(now),deliveryAt:at(now+7200000)})
+ const {watch}=(await invoke('put',{taskId:'a',key:'old',taskVersion:[1,1,0],reader:'fixture-reader',target:'old-candidate',
+  waitingFor:'Find an acceptable candidate',nextAt:at(now),expectedRevision:0})).result
+ const [flight]=(await invoke('claim',{watchIds:[watch.id],now:at(now),nextAt:at(now+7200000),retryAt:at(now+1000),notifyFailureAfter:2})).result.flights
+ const readLatest=()=>invoke('finish',{flightId:flight.id,now:at(Date.now()),status:'complete',cursor:'version-2',evidence:'Old candidate has an update'})
+ if(knownFirst)await readLatest()
+ await f.command('router.self-check.tick',{now})
+ await f.command('router.self-check.tick',{now:now+3600000})
+ const [check]=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
+ const first=await f.query('router.self-check.tasks',{...scope,eventId:check.id})
+ assert.equal(first.tasks.find(task=>task.taskId==='a').reassessAt,at(now),'an old object changing does not reset reassessment')
+ const assessment={...scope,sourceId:f.sourceId,messageVersion:1,operationId:'fresh-investigation',
+   selfCheck:{eventId:check.id,taskId:'a',expectedRequirementRevision:1,expectedControlRevision:1,progressReassessment:true},
+   tasks:[{taskId:'search-latest',title:'Find current candidate',objective:'Find the actual candidate now',requirements:[],
+     request:'Find the newest candidate beyond the old reference; read only',workRole:'investigation',reportsFinal:false}],dependencies:[]}
+ await f.plan(assessment)
+ await assert.rejects(f.plan({...assessment,operationId:'duplicate-investigation',tasks:[{...assessment.tasks[0],taskId:'duplicate-helper'}]}),
+  /REASSESSMENT_STALE/)
+ await f.complete('search-latest',{result:{action:'complete',summary:'A replacement candidate was verified',evidence:['proof:replacement'],limitations:[]}})
+ if(!knownFirst)await readLatest()
+ await f.reopen()
+ const events=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.external-progress.completed')
+ assert.equal(events.length,2)
+ const old=events.find(row=>row.externalProgress.observations.length),fresh=events.find(row=>row.externalProgress.reassessment)
+ assert.equal(fresh.externalProgress.evidence.summary,'A replacement candidate was verified')
+ const action=(evt,operationId)=>f.command('router.self-check.continue',{...scope,taskId:'a',eventId:evt.id,
+   kind:'reopen',sameGoal:true,expectedRequirementRevision:1,expectedControlRevision:1,
+   operationId,...evt===old?{watchId:watch.id}:{},continuation:'Verify the current candidate'})
+ const firstEvent=knownFirst?old:fresh,secondEvent=knownFirst?fresh:old
+ assert.equal((await action(firstEvent,'continue-first')).result.task.status,'active')
+ await f.reopen()
+ await assert.rejects(action(secondEvent,'continue-second'),/CONTINUATION_SCOPE|NOT_QUIESCENT|ALREADY_RESUMED|REVISION_STALE/)
+ const [stillPending]=await f.query('router.batch-events',{...scope,eventIds:[secondEvent.id]})
+ assert.ok(stillPending.externalProgress.evidence,'same-goal evidence survives even when the other path already continued Work')
+ const task=await f.query('task.get',{taskId:'a'})
+ assert.equal(task.completion,null)
+ assert.equal((await f.query('router.external-progress.timing',{...scope,taskId:'a'})).deliveryAt,at(now+7200000))
+ assert.equal((await f.query('notification.list')).length,0)
+})

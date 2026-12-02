@@ -1,8 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {existsSync,readFileSync} from 'node:fs'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema} from '../src/channels/router-external-progress.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
+import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const observed='2026-12-02T08:00:00.000Z',nextAt='2026-12-02T09:00:00.000Z',retryAt='2026-12-02T08:30:00.000Z'
@@ -42,7 +48,7 @@ test('due pages do not strand 201 ties and share only a same-access read across 
  assert.throws(()=>h.claim([otherScope.id]),{code:'ROUTER_PROGRESS_SCOPE'})
  assert.equal(h.claim([otherScope.id],{conversationId:'b'}).flights.length,1)
  h.finish(queued.flights[0].id)
- assert.equal(h.events.length,1);assert.equal(h.project(h.events[0]).observations.length,201)
+ assert.equal(h.events.reduce((count,event)=>count+h.project(event).observations.length,0),201)
 })
 
 test('incomplete reads preserve checkpoints; a changed goal invalidates queued and already returned evidence',t=>{
@@ -101,13 +107,42 @@ test('watch refresh only retains a checkpoint for the same task version and cond
  assert.deepEqual(h.query('task',{taskId:'first',conversationId:'other'}).watches,[])
 })
 
+test('completed same-round reads survive paging and same-scope replacement of a watch',t=>{
+ const h=ledger(t),one=h.add('one'),two=h.add('two')
+ const roundId='hourly-window'
+ const [read]=h.claim([one.id],{roundId}).flights
+ const moved=h.command('put',{...one,expectedRevision:one.revision,nextAt:observed}).watch
+ assert.equal(moved.checking,true)
+ h.finish(read.id)
+ assert.equal(h.claim([two.id],{roundId}).flights.length,0)
+ assert.deepEqual(h.events.flatMap(event=>h.project(event).observations.map(row=>row.taskId)),['one','two'])
+ assert.equal(h.query('get',{watchId:two.id}).cursor,'external-version-2')
+ assert.equal(h.claim([two.id],{roundId,now:nextAt,nextAt:'2026-12-02T10:00:00Z',retryAt:'2026-12-02T09:10:00Z'}).flights.length,0)
+ assert.equal(h.claim([two.id],{roundId:'next-interval',now:nextAt,nextAt:'2026-12-02T10:00:00Z',retryAt:'2026-12-02T09:10:00Z'}).flights.length,1)
+})
+test('an older lease cannot use its late evidence to continue but Router can still see it',t=>{
+ const h=ledger(t),watch=h.add('one')
+ const [flight]=h.claim([watch.id]).flights
+ h.tasks.get('one').leaseEpoch++
+ h.finish(flight.id)
+ assert.equal(h.project(h.events[0]).observations[0].canContinue,false)
+ assert.equal(h.project(h.events[0]).evidence,'A new review was posted.')
+ h.tasks.get('one').completion={goalDeliveredAt:observed}
+ h.tasks.get('one').status='completed'
+ assert.deepEqual(h.project(h.events[0]).observations,[])
+})
+
 const call=(tool,args={})=>({tool,args})
 const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.tool_calls)?.tool_calls?.at(-1)?.function.name:undefined
 const workInput=body=>requestText(body).flatMap(text=>{try{const row=JSON.parse(text);return row?.task?.taskId?[row]:[]}catch{return []}}).at(-1)
 
 test('Router registers a generic reader, checks it in the background, and continues only the relevant original task', {timeout:nativeTestTimeout(50000)}, async t=>{
- let source,scope,watchA,watchB,reads=0,progressEvent,accepted,firstResults=0
+ let source,scope,watchA,watchB,progressEvent,accepted,firstResults=0,watchPage=0,cursor,foreground
+ const tmp=await mkdtemp(join(tmpdir(),'night-progress-reader-'))
+ t.after(()=>rm(tmp,{recursive:true,force:true}))
+ const started=join(tmp,'started'),released=join(tmp,'released'),module=join(tmp,'reader.mjs')
  const tasks=['external-a','external-b'],sessions=new Map(),continuations=[]
+ const backlog=Array.from({length:203},(_,i)=>'wait-fixture-'+i)
  const h=await residentRouterHost(t,body=>{
   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
   if(!input&&!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
@@ -126,6 +161,11 @@ test('Router registers a generic reader, checks it in the background, and contin
     return call('resident_task_plan',{operationId:'prepare',sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
       tasks:tasks.map(taskId=>({taskId,title:taskId,objective:'Verify '+taskId,requirements:[],handoff:'Check only the authorized fixture.'}))})
   }
+  if(row.kind==='source.message'&&row.source.messageId==='another-user-message'){
+    if(last==='resident_router_reply')return settle()
+    foreground='Foreground reply before the reader exits.'
+    return call('resident_router_reply',{operationId:'foreground',sourceId:row.sourceId,messageVersion:row.messageVersion,text:foreground})
+  }
   if(row.kind==='task.completed'&&row.taskEvent.result.action==='blocked'){firstResults++;return settle()}
   if(row.kind==='router.self-check'&&row.selfCheck.taskIds.includes(tasks[0])){
     if(!last)return call('resident_external_progress_readers')
@@ -141,18 +181,24 @@ test('Router registers a generic reader, checks it in the background, and contin
     }
     if(last==='resident_external_progress_put'){watchB=result().watch.id;return call('resident_external_progress_query')}
     if(last==='resident_external_progress_query'){
-      assert.deepEqual(new Set(result().watches.map(item=>item.id)),new Set([watchA,watchB]))
+      const page=result()
+      cursor=page.nextCursor
       const time=new Date(Date.now()+3600000).toISOString()
-      return call('resident_external_progress_check',{operationId:'check-both',watchIds:[watchA,watchB],nextAt:time,retryAt:time,notifyFailureAfter:2})
+      assert.equal(page.watches.length,watchPage===0?200:5)
+      return call('resident_external_progress_check',{operationId:'check-page-'+watchPage,
+        watchIds:page.watches.map(item=>item.id),nextAt:time,retryAt:time,notifyFailureAfter:2})
     }
-    if(last==='resident_external_progress_check')assert.equal(result().accepted,2)
+    if(last==='resident_external_progress_check'){
+      assert.equal(result().accepted,watchPage===0?200:5)
+      if(cursor){watchPage++;return call('resident_external_progress_query',{cursor})}
+    }
     return settle()
   }
   if(row.kind==='router.external-progress.completed'){
     if(last==='resident_task_action'){accepted=result();return settle()}
     progressEvent=row
     assert.equal(row.externalProgress.evidence,'Candidate A is ready; candidate B still needs sign-off.')
-    assert.equal(row.externalProgress.observations.length,2)
+    assert.equal(row.externalProgress.observations.length,205)
     return call('resident_task_action',{operationId:'continue-a',taskId:tasks[0],kind:'reopen',sameGoal:true,
       externalProgressEventId:row.id,watchId:watchA,expectedRequirementRevision:1,expectedControlRevision:1,
       continuation:'Verify ready candidate A; candidate B is not part of this task.'})
@@ -160,33 +206,132 @@ test('Router registers a generic reader, checks it in the background, and contin
   return settle()
  },{config:{globalRouter:true}})
  scope=h.host.ctx.channels.identity(channelMessage('external-evidence')).sessionId
- let release
- const readerWait=new Promise(resolve=>{release=resolve})
- t.after(()=>release())
- h.host.ctx.channels.registerExternalProgressReader('fixture-reader',{target:'A fixture object ID',concurrency:1,async read(input){
-   assert.equal(input.conversationId,scope);assert.equal(input.target,'scope-confirmed-object');reads++
-   await readerWait
+ await writeFile(module,`import {appendFileSync,existsSync} from 'node:fs'
+ export function readExternalProgress(input,options){
+   if(input.conversationId!==options.scope||input.target!=='scope-confirmed-object')throw Error('Unexpected scope')
+   appendFileSync(options.started,'read\\n')
+   const deadline=Date.now()+15000
+   while(!existsSync(options.released)&&Date.now()<deadline){}
+   if(!existsSync(options.released))return {complete:false}
    return {complete:true,cursor:'fixture-v2',evidence:'Candidate A is ready; candidate B still needs sign-off.'}
- }})
+ }`)
+ h.host.ctx.channels.registerExternalProgressReader('fixture-reader',{target:'A fixture object ID',concurrency:1,
+   module:pathToFileURL(module).href,options:{scope,started,released}})
  await h.receive(channelMessage('external-evidence'))
  await h.service.whenIdle()
  assert.ok(firstResults>=1)
+ const row=await h.query('router.get',{conversationId:scope})
+ const gate='wait-on-independent-dependency'
+ const command=(kind,args)=>h.store.command({id:'gate:'+kind,kind,args})
+ await command('router.plan',{conversationId:scope,generation:row.generation,sourceId:source.sourceId,
+   messageVersion:source.version,operationId:'fixture-gate',tasks:[{taskId:gate,objective:'Wait for an unrelated dependency'}],dependencies:[]})
+ if((await h.query('task.get',{taskId:gate})).workspaceInitialization?.state==='pending')
+   await initializeMemoryTaskWorkspace(h.store,h.host.ctx.runtimePaths.workspaces,gate)
+ const parked=(await command('task.claim',{taskId:gate})).result
+ const wait={action:'wait',summary:'Waiting for unrelated fixture data',until:new Date(Date.now()+86400000).toISOString()}
+ await command('task.wait',{binding:parked.binding,...wait,decision:wait})
+ await command('wake.ack',{binding:parked.binding,wakeIds:parked.wakeIds})
+ await command('task.drained',{binding:parked.binding})
+ for(let i=0;i<backlog.length;i+=29){
+   const batch=backlog.slice(i,i+29)
+   await h.store.command({id:'seed:'+i,kind:'router.plan',args:{
+     conversationId:scope,generation:row.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:'seed:'+i,
+     tasks:batch.map(taskId=>({taskId,title:taskId,objective:'Wait for independent confirmation'})),
+     dependencies:batch.map(taskId=>({taskId,prerequisiteTaskId:gate,condition:'Wait for a separate verification'})),
+   }})
+   for(const taskId of batch)await h.store.command({id:'seed-watch:'+taskId,kind:'router.external-progress.put',args:{
+     conversationId:scope,generation:row.generation,taskId,key:'same-object',reader:'fixture-reader',target:'scope-confirmed-object',
+     waitingFor:'Await the other candidate',nextAt:observed,taskVersion:[1,1,0],expectedRevision:0,
+   }})
+ }
  await h.service.routerSelfCheck(Date.now())
  const clock=await h.query('router.self-check.clock')
  await h.service.routerSelfCheck(clock.nextAt)
- await eventually(()=>reads===1,'an independent background read starts')
+ await eventually(()=>existsSync(started),'a synchronous adapter starts in a separate process')
  await h.service.whenIdle()
  try{
   await h.receive(channelMessage('another-user-message',{text:'Foreground fixture'}))
   await h.service.whenIdle()
   assert.equal(progressEvent,undefined)
- }finally{release()}
+  assert.ok(h.sent.some(row=>row.text===foreground),'an actual channel reply is delivered before the reader can finish')
+ }finally{await writeFile(released,'go')}
  await eventually(()=>continuations.length===1,'Router resumes the original Work after the external read')
  await h.service.whenIdle()
  assert.equal(accepted.result.task.taskId,tasks[0])
- assert.equal(reads,1)
+ assert.equal(readFileSync(started,'utf8'),'read\n')
  assert.deepEqual(continuations,[[tasks[0],'Verify ready candidate A; candidate B is not part of this task.']])
  assert.deepEqual([...sessions.values()].map(set=>set.size),[1,1])
  assert.equal((await h.query('task.get',{taskId:tasks[1]})).runSequence,1)
- assert.equal(h.sent.length,0)
+ assert.equal(h.sent.length,1)
+})
+
+test('at its deadline Router sends a fresh Work to find replacement evidence with no external reader', {timeout:nativeTestTimeout(50000)},async t=>{
+ const parent='deliver-today',helper='find-replacement'
+ let originalFinished=false,continuation,planned=false,reply,originalSource
+ const h=await residentRouterHost(t,body=>{
+  const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+  if(!input&&!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
+   const work=workInput(body)
+   if(!work||last==='task_result')return {text:'Done'}
+   if(work.task.taskId===helper)return call('task_result',{decision:{action:'complete',summary:'Current work moved to a replacement candidate',evidence:['replacement proof'],limitations:[]}})
+   if(work.routerContinuation){
+    continuation=work.routerContinuation[0].text
+    return call('task_result',{decision:{action:'complete',summary:'Accepted the replacement and completed the original delivery',evidence:['replacement proof'],limitations:[]}})
+   }
+   return call('task_result',{decision:{action:'blocked',summary:'The old candidate has stopped',evidence:[],limitations:[]}})
+  }
+  if(!input||last==='resident_router_settle')return {text:'Done'}
+  const row=input.events[0]
+  const settle=()=>call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(row=>row.id)})
+  if(row.kind==='source.message'&&!last){originalSource=row;return call('resident_task_plan',{operationId:'assign',sourceId:row.sourceId,messageVersion:row.messageVersion,
+   dependencies:[],tasks:[{taskId:parent,title:'Deliver today',objective:'Deliver the verified candidate',requirements:['Verify the actual candidate'],
+    handoff:'Verify the latest candidate and deliver it.',deliveryAt:nextAt}]})}
+  if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='blocked'){
+   originalFinished=true
+   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,taskVersion:[1,1,0],nextAt:observed})
+   return settle()
+  }
+  if(row.kind==='router.self-check'){
+   if(!last)return call('resident_self_check_tasks',{eventId:row.id})
+   if(last==='resident_self_check_tasks'&&!planned){
+    const {tasks}=JSON.parse(body.messages.at(-1).content)
+    const item=tasks.find(task=>task.taskId===parent)
+    assert.equal(item.deliveryAt,nextAt)
+    assert.equal(item.reassessAt,observed)
+    planned=true
+    return call('resident_task_plan',{operationId:'reassess',selfCheck:{eventId:row.id,taskId:parent,
+     expectedRequirementRevision:1,expectedControlRevision:1,progressReassessment:true},dependencies:[],
+     tasks:[{taskId:helper,title:'Find current candidate',objective:'Find current evidence, including a possible replacement',requirements:[],
+      handoff:'Read current authorized sources to find the replacement. Report the facts to Router without taking over delivery.',workRole:'investigation',reportsFinal:false}]})
+   }
+   return settle()
+  }
+  if(row.kind==='router.external-progress.completed'){
+   const fresh=row.externalProgress.reassessment
+   assert.equal(fresh.taskId,parent)
+   assert.equal(row.externalProgress.evidence.summary,'Current work moved to a replacement candidate')
+   if(last==='resident_task_action')return settle()
+   return call('resident_task_action',{operationId:'continue-after-discovery',taskId:parent,kind:'reopen',sameGoal:true,externalProgressEventId:row.id,
+    expectedRequirementRevision:1,expectedControlRevision:1,continuation:'Verify and deliver the replacement candidate.'})
+  }
+  if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='complete'){
+   if(!last){
+    reply='已验证并交付替代结果。'
+    return call('resident_router_reply',{operationId:'one-delivery',sourceId:originalSource.sourceId,messageVersion:originalSource.messageVersion,
+     text:reply,outcomeEventId:row.taskEventId,replyPurpose:'task-update'})
+   }
+  }
+  return settle()
+ },{config:{globalRouter:true}})
+ await h.receive(channelMessage('delivery-deadline',{text:'Please deliver the verified candidate by the stated deadline.'}))
+ await h.service.whenIdle()
+ assert.equal(originalFinished,true)
+ await h.service.routerSelfCheck(Date.now())
+ const clock=await h.query('router.self-check.clock')
+ await h.service.routerSelfCheck(clock.nextAt)
+ await eventually(()=>continuation,'the replacement evidence returns to Router and continues the original Work')
+ await h.service.whenIdle()
+ assert.equal(continuation,'Verify and deliver the replacement candidate.')
+ assert.equal((await h.query('task.get',{taskId:parent})).completion.result.summary,'Accepted the replacement and completed the original delivery')
+ assert.equal(h.sent.filter(message=>message.text===reply).length,1,'only the original task is delivered')
 })
