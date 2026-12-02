@@ -1,4 +1,4 @@
-import {LOOKUP_TIMEOUT_MS} from './router-lookup-constants.js'
+import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES} from './router-lookup-constants.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,ROUTER_SELF_CHECK_INTERVAL,ROUTER_SELF_CHECK_BATCH_MS,ROUTER_SELF_CHECK_PAGE_SIZE,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,canReviewSelfCheckGroup,unavailableSelfCheckPage,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {collaborationKey,peerRoles,peerAvailable} from '../tasks/peer-work.js'
@@ -1007,7 +1007,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const acceptedIds=new Set(lookup.taskIds)
         for(const snap of a.snapshots){const task=read('tasks',snap.taskId,true);if(!acceptedIds.has(snap.taskId)||!task||(lookup.selfCheckEventId?selfScope(task):taskScope(task))!==a.conversationId)fail('ROUTER_LOOKUP_SCOPE');if(task.requirementRevision!==snap.requirementRevision||task.controlRevision!==snap.controlRevision||(task.contextRevision??0)!==snap.contextRevision||(task.runSequence??0)!==snap.runSequence||task.status!==snap.status||(task.leaseEpoch??0)!==snap.leaseEpoch)lookup.state='stale'}
         if(lookup.mode==='evidence-page'&&a.nextCursor!==null&&(typeof a.nextCursor!=='string'||!a.nextCursor||a.nextCursor.length>300||a.nextCursor===lookup.cursor))fail('ROUTER_LOOKUP_RESULT_INVALID')
+        if(a.linkEvidence!==undefined&&(lookup.selfCheckEventId||lookup.arrangement||!Array.isArray(a.linkEvidence)
+          ||Buffer.byteLength(JSON.stringify(a.linkEvidence))>LOOKUP_LINK_EVIDENCE_BYTES
+          ||a.linkEvidence.some(item=>!item||!acceptedIds.has(item.taskId)||typeof item.entryId!=='string'||!item.entryId
+            ||typeof item.toolName!=='string'||!item.toolName||typeof item.url!=='string'||!item.url.startsWith('https://'))))fail('ROUTER_LOOKUP_RESULT_INVALID')
         if(lookup.state==='completed')lookup.result={summary:a.summary,limitations:a.limitations,snapshots:a.snapshots,
+          ...a.linkEvidence?.length?{linkEvidence:a.linkEvidence.map(({taskId,entryId,toolName,url})=>({taskId,entryId,toolName,url}))}:{},
           ...lookup.mode==='evidence-page'?{nextCursor:a.nextCursor}:{}}
       }
       write('router_actions',row)

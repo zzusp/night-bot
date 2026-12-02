@@ -15,6 +15,7 @@ async function fixture(t){
  const args={conversationId:'room',generation:1,sourceId:'source',messageVersion:1,operationId:'lookup',taskIds:['task']}
  return {command,query,args,store,root,dbPath:join(root,'tasks.sqlite')}
 }
+const linkEvidence=[{taskId:'task',entryId:'fixture-entry',toolName:'bash',url:'https://example.org/report'}]
 test('durable lookup admission is scoped and idempotent per source version without changing task state',async t=>{
  const f=await fixture(t),tasks=await f.query('task.list')
  for(const patch of [{taskIds:['foreign']},{conversationId:'other'},{sourceId:'missing'},{taskIds:[]},{taskIds:['task','task']}])await assert.rejects(f.command('router.lookup.submit',{...f.args,...patch}))
@@ -27,21 +28,24 @@ for(const change of ['version','retract'])test('late '+change+' result is durabl
  const f=await fixture(t),lookup=(await f.command('router.lookup.submit',f.args)).result.lookup
  await f.command('source.record-direct',{source:{sourceId:'source-v2',groupId:'room',messageId:'message',actorId:'alice',version:2,text:change==='retract'?'[withdrawn]':'Updated current query',...change==='retract'?{retracted:true}:{}},conversation:{conversationId:'room'}})
  const before=await f.query('router.inbox-count',{conversationId:'room'})
- const completion={conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Late old snapshot',limitations:[],snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]}
- const value=await f.command('router.lookup.complete',completion);assert.equal(value.result.lookup.state,'discarded');assert.equal(value.result.event,undefined)
+ const completion={conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Late old snapshot',limitations:[],linkEvidence,snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]}
+ const value=await f.command('router.lookup.complete',completion);assert.equal(value.result.lookup.state,'discarded');assert.equal(value.result.event,undefined);assert.equal(value.result.lookup.result,undefined)
  await f.command('router.lookup.complete',completion);assert.equal(await f.query('router.inbox-count',{conversationId:'room'}),before);assert.equal((await f.query('router.lookup.pending')).length,0)
 })
 test('only exact submitted tasks/versions form result evidence; completion has one internal event and no human-source privileges',async t=>{
  const f=await fixture(t),lookup=(await f.command('router.lookup.submit',f.args)).result.lookup
- const value=await f.command('router.lookup.complete',{conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Snapshot read',limitations:[],snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]})
+ const completion={conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Snapshot read',limitations:[],snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]}
+ await assert.rejects(f.command('router.lookup.complete',{...completion,linkEvidence:[{...linkEvidence[0],taskId:'foreign'}]}),{code:'ROUTER_LOOKUP_RESULT_INVALID'})
+ const value=await f.command('router.lookup.complete',{...completion,linkEvidence})
+ assert.deepEqual(value.result.event.lookupResult.linkEvidence,linkEvidence)
  assert.equal(value.result.lookup.state,'completed');assert.equal(value.result.event.kind,'router.lookup.completed');assert.equal(value.result.event.sourceId,undefined)
  const after=await f.query('router.inbox-count',{conversationId:'room'});await f.command('router.lookup.complete',{conversationId:'room',lookupId:lookup.id,status:'interrupted'});assert.equal(await f.query('router.inbox-count',{conversationId:'room'}),after)
 })
 test('task revision changes produce stale metadata, not an obsolete successful summary',async t=>{
  const f=await fixture(t),lookup=(await f.command('router.lookup.submit',f.args)).result.lookup
  await f.command('task.control',{taskId:'task',control:'paused',expectedControlRevision:1})
- const value=await f.command('router.lookup.complete',{conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Obsolete running status',limitations:[],snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]})
- assert.equal(value.result.lookup.state,'stale');assert.equal(value.result.event.lookupResult.summary,undefined)
+ const value=await f.command('router.lookup.complete',{conversationId:'room',lookupId:lookup.id,status:'completed',summary:'Obsolete running status',limitations:[],linkEvidence,snapshots:[{taskId:'task',requirementRevision:1,controlRevision:1,contextRevision:0,runSequence:1,status:'active',leaseEpoch:0}]})
+ assert.equal(value.result.lookup.state,'stale');assert.equal(value.result.event.lookupResult.summary,undefined);assert.equal(value.result.event.lookupResult.linkEvidence,undefined)
 })
 test('durable admission queues independent conversations without granting cross-conversation reads',async t=>{
  const f=await fixture(t)
