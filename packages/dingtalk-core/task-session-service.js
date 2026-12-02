@@ -39,6 +39,7 @@ import { mkdir, open, readFile, lstat, link, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { openDynamicTaskStore, ingressTimestamp, needsHistoricalTaskClosure, pendingTaskHumanReview, taskHumanWait } from './dynamic-task-store.js'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
+import {setTimeout as delay} from 'node:timers/promises'
 import { readExecutionResourceCatalog, createExecutionResourceCatalog } from './execution-resource-catalog.js'
 import { taskSessionModelSelection, taskModelConfig, taskModelSelection } from './task-model-config.js'
 import {roleModelSelection} from '../../src/role-models.js'
@@ -1604,12 +1605,30 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     return [...origins.values()]
   }
   const scheduleOriginJobs=new Map(),scheduleOriginShutdown=new AbortController()
-  function queueScheduleOrigin(event){
-    if(closed||scheduleOriginJobs.has(event.id))return
+  async function retryScheduleOrigin(action,signal){
+    for(let backoff=250;;backoff=Math.min(backoff*2,5000)){
+      signal.throwIfAborted()
+      try{return await action()}
+      catch(error){
+        signal.throwIfAborted()
+        if(error.code==='ROUTER_SCHEDULE_EVENT_REQUIRED')throw error
+        if(backoff===250)ctx.logger.warn('schedule origin: retrying ledger operation')
+        await delay(backoff,undefined,{signal,ref:false})
+      }
+    }
+  }
+  function queueScheduleOrigin(eventId){
+    if(closed||scheduleOriginJobs.has(eventId))return
     const signal=scheduleOriginShutdown.signal
     const work=(async()=>{
+      // A lost admission response is not proof that the write failed. Only
+      // start a read if the ledger actually recorded this occurrence as pending.
+      const [event]=await retryScheduleOrigin(()=>query('router.batch-events',{
+        conversationId:GLOBAL_ROUTER_SCOPE,eventIds:[eventId]
+      }),signal)
+      if(event?.scheduleOriginLookup!=='pending')return
       const {scheduleId,instruction}=event.schedule
-      const table=(await routerScheduleService().getDomain()).table('tasks')
+      const table=(await retryScheduleOrigin(()=>routerScheduleService().getDomain(),signal)).table('tasks')
       const valid=row=>row?.sessionId===GLOBAL_ROUTER_SESSION&&!row.routerCancelled
         &&row.routerRequestDigest&&row.record?.prompt===instruction
       const timer=table.get(scheduleId)
@@ -1625,11 +1644,14 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(signal.aborted||closed)return
       const current=table.get(scheduleId)
       if(!valid(current)||current.routerRequestDigest!==timer?.routerRequestDigest)status='stale'
-      const {result}=await command('router.schedule.origin.finish',{eventId:event.id,status,
-        proofs:status==='ready'?proofs:[]},'schedule-origin-finish:'+hash(event.id))
-      if(result.eventId)void kickGroup(GLOBAL_ROUTER_SCOPE).catch(()=>{})
-    })().catch(error=>recordRouterFailure(GLOBAL_ROUTER_SCOPE,error)).finally(()=>scheduleOriginJobs.delete(event.id))
-    scheduleOriginJobs.set(event.id,work)
+      const receipt={eventId,status,proofs:status==='ready'?proofs:[]}
+      // Retry the same write, not the history read or the Router's decision.
+      const {result}=await retryScheduleOrigin(()=>command('router.schedule.origin.finish',receipt,
+        'schedule-origin-finish:'+hash(eventId)),signal)
+      if(result.eventId&&!closed)void kickGroup(GLOBAL_ROUTER_SCOPE).catch(()=>{})
+    })().catch(error=>{if(!signal.aborted)recordRouterFailure(GLOBAL_ROUTER_SCOPE,error)})
+      .finally(()=>scheduleOriginJobs.delete(eventId))
+    scheduleOriginJobs.set(eventId,work)
   }
   async function scheduleBinding(scheduleId,operationId,{authority,event,taskId,legacyOrigins}){
     const args={scheduleId,operationId,...authority,...event?{eventId:event.id}:{},...taskId?{taskId}:{},...legacyOrigins?{legacyOrigins}:{}}
@@ -1696,9 +1718,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(!event.scheduleOriginResult){
         if(args.taskId!==undefined)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
         signal.throwIfAborted()
-        await command('router.schedule.origin.start',{eventId:event.id,conversationId:args.conversationId,generation:args.generation},
-          'schedule-origin-start:'+hash(event.id))
-        if(!event.scheduleOriginLookup)queueScheduleOrigin(event)
+        try{
+          await command('router.schedule.origin.start',{eventId:event.id,conversationId:args.conversationId,generation:args.generation},
+            'schedule-origin-start:'+hash(event.id))
+        }finally{queueScheduleOrigin(event.id)}
         return {status:'accepted'}
       }
       if(event.scheduleOriginResult!=='ready')return {status:event.scheduleOriginResult==='stale'?'stale':event.scheduleOriginResult==='read-failed'?'read-failed':'origin-unavailable',tasks:[]}
@@ -2475,7 +2498,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         }catch(error){failures.set(outbound.outboundId,{id:outbound.outboundId,code:error.code??error.message})}
       }
       await readonlyLookups.recover()
-      for(const event of await query('router.schedule.origin.pending'))queueScheduleOrigin(event)
+      for(const event of await query('router.schedule.origin.pending'))queueScheduleOrigin(event.id)
       await residentRouter.recover({wait:waitForRouter,restoreIdleRouters})
       if(restoreIdleRouters)await routerSelfCheck()
       await syncRouterFailures()

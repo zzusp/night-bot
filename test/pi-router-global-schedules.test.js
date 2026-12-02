@@ -567,7 +567,7 @@ test('scheduled progress uses actual past receipts, not a consumed reminder, for
  assert.deepEqual(h.sent.map(row=>row.text),[blocker,progress,uncertain])
 })
 
-for(const variant of ['original','edited','batched','legacy-batched','changed-goal','slow-history','recover-history'])test('an unbound legacy reminder continues the original Work: '+variant,{timeout:nativeTestTimeout(45000)},async t=>{
+for(const variant of ['original','edited','batched','legacy-batched','changed-goal','slow-history','recover-history','lost-start-ack','lost-finish-write','lost-finish-ack','start-not-committed'])test('an unbound legacy reminder continues the original Work: '+variant,{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='release-alpha',keyword='release-alpha',origin=channelMessage('start-release'),reminder=channelMessage('request-old-reminder')
  const proof='Prepare the verified candidate in the original task.'
  const sameRoomOtherActor=channelMessage('release-other-actor',{senderId:'bob'})
@@ -581,7 +581,8 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
  const foreground=channelMessage('foreground-during-origin-check',{conversationId:'other-foreground'})
  const reading=Promise.withResolvers(),finishRead=Promise.withResolvers()
  t.after(()=>finishRead.resolve())
- let foregroundHandled=false,originEventId
+ const fault=variant.startsWith('lost-')||variant==='start-not-committed', finishCalls=[]
+ let foregroundHandled=false,originEventId, faultSeen=false, backgroundReads=0, originResults=new Set()
  let timer,creationEventIds,scope,continued=false,candidates,forwarded
  const h=await residentRouterHost(t,async body=>{
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
@@ -620,11 +621,16 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
      assert.equal(input.conversationId,GLOBAL_ROUTER_SCOPE)
      if(!last)return call('resident_schedule_follow_existing',{eventId:event.id,keywords:[keyword]})
      if(!event.scheduleOriginResult){
-       assert.equal(result().status,'accepted')
        originEventId=event.id
+       if(variant==='lost-start-ack'||variant==='start-not-committed'){
+         assert.match(body.messages.at(-1).content,/FIXTURE_SCHEDULE_START_FAILED/)
+         return settle(input) // Do not depend on the model retrying a technical failure.
+       }
+       assert.equal(result().status,'accepted')
        return settle(input)
      }
      assert.equal(event.scheduleOriginResult,'ready')
+     originResults.add(event.id)
      if(last==='resident_task_plan'){assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_TASK_TIMING_REQUIRED/);return settle(input)}
      if(!candidates){
        candidates=result()
@@ -651,7 +657,22 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
      }
    }
    return settle(input)
- },{config:{globalRouter:true}})
+ },{config:{globalRouter:true},...fault?{wrapStore:store=>({...store,command:async input=>{
+   if(input.kind==='router.schedule.origin.start'&&!faultSeen&&(variant==='lost-start-ack'||variant==='start-not-committed')){
+     faultSeen=true
+     if(variant==='lost-start-ack')await store.command(input)
+     throw Object.assign(Error('FIXTURE_SCHEDULE_START_FAILED'),{code:'FIXTURE_SCHEDULE_START_FAILED'})
+   }
+   if(input.kind==='router.schedule.origin.finish'){
+     finishCalls.push(structuredClone(input))
+     if(!faultSeen&&variant.startsWith('lost-finish-')){
+       faultSeen=true
+       if(variant==='lost-finish-ack')await store.command(input)
+       throw Object.assign(Error('FIXTURE_SCHEDULE_FINISH_FAILED'),{code:'FIXTURE_SCHEDULE_FINISH_FAILED'})
+     }
+   }
+   return store.command(input)
+ }})}:{}})
  for(const message of [origin,sameRoomOtherActor,otherRoom]){
    await h.receive(message)
    await h.service.whenIdle()
@@ -684,6 +705,10 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
    const expected=(await schedule.list({sessionId:GLOBAL_ROUTER_SESSION})).find(row=>row.id===timer)
    const edit=await schedule.update({id:timer,sessionId:GLOBAL_ROUTER_SESSION,expected,prompt:variant==='edited'?'Continue the existing release-alpha work.':'Prepare the separate release-beta work.'})
    assert.equal(edit.updated,true)
+ }
+ if(fault){
+   const persistence=h.host.ctx.sessionPersistence,read=persistence.readRouterScheduleOriginEvents.bind(persistence)
+   persistence.readRouterScheduleOriginEvents=async(...args)=>{backgroundReads++;return read(...args)}
  }
  if(variant==='recover-history'){
    const persistence=h.host.ctx.sessionPersistence
@@ -721,6 +746,15 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
    assert.equal((await h.query('router.schedule.origin.pending')).length,1)
    await h.restart({waitForRouter:false})
  }
+ if(variant==='start-not-committed'){
+   await eventually(()=>originEventId,'tool failure was visible to Router')
+   await h.service.whenIdle()
+   assert.equal(backgroundReads,0)
+   assert.equal(finishCalls.length,0)
+   assert.equal((await h.query('router.schedule.origin.pending')).length,0)
+   assert.equal(continued,false)
+   return
+ }
  if(variant==='changed-goal'){
    await eventually(async()=> (await h.query('task.get',{taskId:'release-beta'})),'Router chooses the new release')
    await h.service.whenIdle()
@@ -731,6 +765,13 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
  await eventually(()=>continued,'legacy reminder continues the original task')
  await h.service.whenIdle()
  assert.equal(forwarded.status,'queued')
+ if(fault){
+   assert.equal(faultSeen,true)
+   assert.equal(backgroundReads,1)
+   assert.equal(originResults.size,1,'same occurrence produces only one result')
+   assert.equal(finishCalls.length,variant.startsWith('lost-finish-')?2:1)
+   if(finishCalls.length===2)assert.deepEqual(finishCalls[1],finishCalls[0],'retry reuses the exact receipt')
+ }
  assert.equal((await h.query('router.schedule.origin.pending')).length,0)
  assert.deepEqual(await h.query('router.schedule-binding',{scheduleId:timer}),null)
  assert.equal((await h.query('task.get',{taskId})).sessionId,before.sessionId)
