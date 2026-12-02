@@ -737,7 +737,12 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
      if(event.kind==='router.self-check.completed'&&event.lookupResult.state==='failed'&&!split){
       oversized=event
       assert.equal(event.lookupResult.selfCheckDiagnostics.code,'ROUTER_SELF_CHECK_INPUT_TOO_LARGE')
-      assert.match(text,/eventId 用当前失败回报的 ID/)
+      const projection=text.split('\n').findLast(line=>line.startsWith('{"reviewAvailability":'))
+      assert.ok(projection)
+      const {reviewAvailability}=JSON.parse(projection)
+      assert.deepEqual(reviewAvailability.find(row=>row.eventId===event.id),{
+       eventId:event.id,taskIds:event.selfCheck.taskIds,split:true,summary:false,evidencePage:null,
+      })
       split=true
       return interrupted?call('resident_self_check_review',{eventId:event.id,taskIds:replacementGroups[0]}):{toolBatch:replacementGroups.map(taskIds=>call('resident_self_check_review',{eventId:event.id,taskIds}))}
      }
@@ -1509,6 +1514,43 @@ test('hourly self-check sends a missed final result to its original channel once
  await h.service.routerSelfCheck(clock.nextAt+3600000)
  await h.service.whenIdle()
  assert.equal(h.sent.length,1)
+})
+
+test('a silent original outcome preserves independent cross-channel reply candidates',async()=>{
+ const tools={register(){},get(){},view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const audience={id:'separate-request',actorId:'bob',conversationId:'other-room'}
+ const event={id:'result-inbox',taskEventId:'result',taskId:'a',kind:'task.completed',trackOutcome:true,state:'pending',
+   taskEvent:{id:'result',kind:'task.completed'},outcomeAssessment:{decision:{action:'silent'}}}
+ let context
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(spec){if(spec.name==='conversation-state')context=spec.officialText}}})[key]},binding,{
+   outcomeAssessment:{},
+   query:async(kind,args)=>{
+     if(kind==='router.batch-events')return [event]
+     if(kind==='router.reuse-audiences'){
+       assert.equal(args.taskId,event.taskId)
+       return [audience]
+     }
+     if(kind==='task.get')return {ownerActorId:'alice'}
+     if(kind==='router.rotations')return []
+     return null
+   },
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
+ const actor={id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}
+ const read=async()=>{
+   const text=await context({actor})
+   return {text,view:JSON.parse(text.split('\n').find(line=>line.startsWith('{')))}
+ }
+ const {text,view}=await read()
+ assert.equal(view.assessedOutcome.action,'silent')
+ assert.equal(view.taskOutcomeReplies,undefined)
+ assert.deepEqual(view.reusableOutcomes,[{eventId:event.id,original:{conversationId:'room',actorId:'alice'},audiences:[audience]}])
+ assert.match(text,/原提问填 replyOriginal=false/)
+ for(const action of ['continue','delegate','wait','unavailable']){
+   event.outcomeAssessment.decision={action}
+   assert.equal((await read()).view.reusableOutcomes,undefined)
+ }
 })
 
 test('mixed self-check receipts expose only their own review transitions',async()=>{

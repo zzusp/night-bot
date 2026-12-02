@@ -238,7 +238,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const assessedOutcome=assessed?{eventId:assessed.id,taskEventId:assessed.taskEventId,action:decision.action,
       ...decision.taskId?{taskId:decision.taskId}:{},...original?{sourceId:original.sourceId,messageVersion:original.version}:{},
       ...actionRecorded?{actionRecorded:true}:{}}:null
-    const reusableOutcomes=(binding.global&&canReply?await mapIndependentReads(events.filter(pendingOutcome),concurrency,async event=>{
+    // A silent decision applies to the original request, not independent subscribers.
+    const reusableOutcomes=(binding.global&&(canReply||decision?.action==='silent')?await mapIndependentReads(events.filter(pendingOutcome),concurrency,async event=>{
       const audiences=await query('router.reuse-audiences',{conversationId,taskId:event.taskId})
       if(!audiences.length)return null
       const task=await query('task.get',{taskId:event.taskId})
@@ -254,7 +255,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         delegate:'本轮为 delegate：根据已核实的缺项决定工作范围和分工，用 resident_task_plan，绑定原交办的 sourceId/messageVersion。只派尚无人承担的工作，按真实先后关系登记依赖。派单有持久回执后再结清；不回复、不把摸底记成交付。',
         reply:'本轮为 reply：结合 decision.text、当前证据和投递范围写正文。',
         blocked:'本轮为 blocked：结合 decision.text 只报告已确认结果和具体卡点，不把发送拒绝或绑定失效写成渠道不可读。',
-        silent:'本轮为 silent：不回复、不发附件、不续办或派单；仅核对必要的依赖证据并结清。',
+        silent:'本轮为 silent：不回复原提问、不向其发附件，不续办或派单。有 reusableOutcomes 时，分别判断其他来源是否需要答复，结清时用 sharedOutcomes 记录，原提问填 replyOriginal=false。仅核对必要的依赖证据后结清。',
         wait:'本轮为 wait：已有工作在推进，不重复续办、派单或回复；结清的是这条结果事件，不是整个任务。',
         unavailable:'本轮审核不可用：不把失败当业务结论，不强行结清仍有效的结果。',
       })[decision.action]+(['continue','delegate'].includes(decision.action)?' 若交接指出 Router 可补证据，先从已有授权入口核对；原群是当前会话时，用 resident_source_query 查已收录的对应时段，再把证据交执行会话。':'')
