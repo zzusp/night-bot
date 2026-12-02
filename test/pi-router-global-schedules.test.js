@@ -146,7 +146,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
   const room=(id,messageId,extra={})=>channelMessage(messageId,{conversationId:'room-'+id,senderId:id,...extra})
   const ids=['original-a','original-b'],timers=new Map(),scopes=new Map(),occurrences=new Map()
   let lostAck=false,loseNextAck=false,legacyDenied=false,revokedOccurrence
-  let unknownTimer
+  let unknownTimer,legacyCreationEvent,proofGate
   const toolResult=body=>{
     const content=body.messages.at(-1).content
     assert.match(content,/^\{/,content)
@@ -175,7 +175,11 @@ test('bound schedules continue the original Work in two channel scopes, includin
       occurrences.set(event.id,targetTaskId)
       if(!last)return call('resident_task_query',{taskId:ids.find(id=>id!==targetTaskId)})
       if(last==='resident_task_query'){
-        assert.match(body.messages.at(-1).content,/ROUTER_SCHEDULE_ACTION_FORBIDDEN/)
+        assert.match(body.messages.at(-1).content,/ROUTER_TASK_FORBIDDEN/)
+        return call('platform_schedule_list',{})
+      }
+      if(last==='platform_schedule_list'){
+        assert.ok(Array.isArray(toolResult(body).schedules), 'a reminder does not replace ordinary Router tools')
         return call('resident_schedule_task_query',{eventId:event.id})
       }
       if(last==='resident_schedule_task_query'){
@@ -208,12 +212,19 @@ test('bound schedules continue the original Work in two channel scopes, includin
     }else if(messageId.startsWith('timer-')){
       assert.ok(body.tools.some(tool=>tool.function.name==='platform_schedule_submit'),JSON.stringify({messageId,tools:body.tools.map(tool=>tool.function.name)}))
       const args={operationId,title:'Check '+taskId,prompt:'Recheck the existing work without notifying anyone.',every_seconds:600}
+      if(taskId===ids[1])legacyCreationEvent=event.id
       return call('platform_schedule_submit',taskId===ids[0]?{...args,...source,targetTaskId:taskId}:args)
     }else if(/^(bind|refuse|unknown)-/.test(messageId)){
       return call('platform_schedule_update',{...source,operationId,scheduleId:messageId.startsWith('unknown-')?unknownTimer:timers.get(taskId),change:{targetTaskId:taskId}})
     }
     return settle(input,{noTaskDispositions:[{eventId:event.id,sourceQuote:text,outcome:'handled-inline',reason:'Processed the timer request.'}]})
-  },{config:{globalRouter:true},wrapStore:store=>({...store,async command(command){
+  },{config:{globalRouter:true},wrapStore:store=>({...store,async query(query){
+    if(proofGate&&query.kind==='router.batch-events'&&query.eventIds?.includes(legacyCreationEvent)){
+      proofGate.started=true
+      await proofGate.promise
+    }
+    return store.query(query)
+  },async command(command){
     const receipt=await store.command(command)
     if(command.kind==='router.schedule.enqueue'&&receipt.result.status==='not-authorized')revokedOccurrence=command.args
     if(command.kind==='router.schedule.enqueue'&&loseNextAck&&!lostAck){lostAck=true;throw new Error('lost native acknowledgement')}
@@ -240,7 +251,15 @@ test('bound schedules continue the original Work in two channel scopes, includin
   await send(room('other','refuse-scope-'+ids[1],{senderId:'b'}))
   unknownTimer=(await h.host.ctx.schedule.createRouter({title:'Unproven timer',prompt:'Fixture without a committed creation call',every_seconds:600},'fixture-unproven')).id
   await send(room('b','unknown-'+ids[1]))
-  await send(room('b','bind-'+ids[1]))
+  proofGate=Promise.withResolvers()
+  const bound=send(room('b','bind-'+ids[1]))
+  try{
+    await eventually(()=>proofGate.started,'legacy creation proof is being read')
+    let timerEntered=false
+    const next= h.host.ctx.schedule.serialize(()=>{timerEntered=true})
+    await eventually(()=>timerEntered,'timer processing can enter the schedule lane while proof is pending',AbortSignal.timeout(2500))
+    await next
+  }finally{proofGate.resolve();await bound;proofGate=undefined}
   assert.deepEqual((await table()).get(timers.get(ids[1])),before,'binding leaves the timer and its receipts intact')
   assert.equal((await h.query('router.schedule-binding',{scheduleId:timers.get(ids[1])}))?.conversationId,scopes.get(ids[1]))
   const original=await Promise.all(ids.map(task))

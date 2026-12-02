@@ -1597,9 +1597,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     })().finally(()=>{selfCheckFlight=undefined})
   }
   const routerScheduleService=()=>ctx.get('schedule')
-  async function legacyScheduleOrigin(scheduleId){
-    const old=(await routerScheduleService().getDomain()).table('tasks').get(scheduleId)
-    if(!old?.routerRequestDigest||old.routerCancelled||old.sessionId!==GLOBAL_ROUTER_SESSION)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
+  async function legacyScheduleOrigin(scheduleId,requestDigest){
+    if(!requestDigest)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
     const native=await ctx.get('sessionPersistence').readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
     const entries=new Map(native.entries.map(entry=>[entry.id,entry]))
     const admitted=new Map(native.audit.filter(row=>row.domain==='admission'&&row.kind==='admitted').map(({payload})=>[payload.entryId,payload.id]))
@@ -1614,7 +1613,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       const ref=input?.details?.source,ids=ref?.eventIds
       if(!args||!input||admitted.get(input.id)!==input.details.packetId||ref?.kind!=='conversation-router'||ids?.length!==1
-        ||routerScheduleRequestDigest(args)!==old.routerRequestDigest||routerScheduleId(residentOperationId(GLOBAL_ROUTER_SESSION,JSON.stringify([ids,args.operationId])))!==scheduleId)continue
+        ||routerScheduleRequestDigest(args)!==requestDigest||routerScheduleId(residentOperationId(GLOBAL_ROUTER_SESSION,JSON.stringify([ids,args.operationId])))!==scheduleId)continue
       const [event]=await query('router.batch-events',{conversationId:ref.conversationId,eventIds:ids})
       if(event?.kind==='source.message'&&event.sourceId&&event.messageVersion)origins.set(event.sourceId,{sourceId:event.sourceId,messageVersion:event.messageVersion})
     }
@@ -1648,12 +1647,20 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const scheduler=routerScheduleService()
       if(change.targetTaskId!==undefined){
         if(Object.keys(change).length!==1||!change.targetTaskId||!authority)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+        const timers=(await scheduler.getDomain()).table('tasks')
+        const getActive=()=>{
+          const row=timers.get(scheduleId)
+          if(row?.sessionId!==GLOBAL_ROUTER_SESSION||row.status!=='active'||row.routerCancelled)fail('ROUTER_SCHEDULE_NOT_FOUND')
+          return row
+        }
+        const {routerRequestDigest}=getActive()
+        const binding=await query('router.schedule-binding',{scheduleId})
+        // Reading the shared Pi journal must not hold up unrelated due timers.
+        const legacyOrigin=binding?undefined:await legacyScheduleOrigin(scheduleId,routerRequestDigest)
         return scheduler.serialize(async()=>{
-          const record=(await scheduler.list({sessionId:GLOBAL_ROUTER_SESSION})).find(item=>item.id===scheduleId)
-          if(!record)fail('ROUTER_SCHEDULE_NOT_FOUND')
-          const binding=await query('router.schedule-binding',{scheduleId})
-          const legacyOrigin=binding?undefined:await legacyScheduleOrigin(scheduleId)
           signal.throwIfAborted()
+          const {record,routerRequestDigest:currentDigest}=getActive()
+          if(currentDigest!==routerRequestDigest)fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
           await scheduleBinding(scheduleId,requestId,{authority,taskId:change.targetTaskId,legacyOrigin})
           return {status:'updated',scheduleId,at:record.scheduledAt,...record.everySeconds?{every_seconds:record.everySeconds}:{},targetTaskId:change.targetTaskId}
         })

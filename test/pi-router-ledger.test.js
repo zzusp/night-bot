@@ -97,6 +97,20 @@ test('a bound schedule resumes an idle original task once and keeps its source a
   assert.equal(next.task.leaseEpoch,prior.leaseEpoch+1)
 })
 
+test('a bound reminder carries the latest task after Router revises its goal',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan()
+  const taskId='a',scheduleId='revised-reminder',scope={conversationId:f.conversationId,generation:f.generation}
+  await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind'})
+  const task=await f.query('task.get',{taskId})
+  const title='Check the current export'
+  await f.command('task.revise',{taskId,title,objective:'Use the revised current requirements',expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
+  const occurrence=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:new Date(Date.now()+1000).toISOString(),instruction:'Look at the work again'})
+  assert.equal(occurrence.result.conversationId,f.conversationId)
+  const result=await f.query('router.schedule-tasks',{...scope,eventId:occurrence.result.eventId})
+  assert.deepEqual(result.tasks.map(({taskId,title,requirementRevision})=>[taskId,title,requirementRevision]),[[taskId,title,task.requirementRevision+1]])
+})
+
 test('a late dependency receives the original silent completion exactly once',async t=>{
   const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation,sourceId:f.sourceId,messageVersion:1,taskId:'b'}
   const work=(taskId,reportsFinal)=>({taskId,request:`Check ${taskId}`,workRole:'general',reportsFinal})

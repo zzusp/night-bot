@@ -127,7 +127,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   }
   const scheduleGrantId=id=>`router-schedule-grant:${id}`
   const scheduleGrant=id=>read('router_actions',scheduleGrantId(id),true)
-  const scheduleGoal=task=>digest([task.title,task.objective,task.requirements])
   function scheduleAuthority(source,conversationId,actorId,version){
     return isOutcomeChannelSource(source,conversationId)
       &&source.actorId===actorId&&source.version===version&&!source.retracted&&!source.authorizationRevoked
@@ -138,7 +137,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const task=read('tasks',grant.taskId,true),source=read('sources',grant.sourceId,true)
     const originId=outcomeOriginId(task),origin=originId&&read('sources',originId,true)
     return task&&taskScope(task)===grant.conversationId&&task.ownerActorId===grant.actorId&&!task.archivedAt
-      &&scheduleGoal(task)===grant.goalDigest
       &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
@@ -1093,7 +1091,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const taskId=required(a.taskId),task=read('tasks',taskId,true)
         if(!task)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
         const grant={id:scheduleGrantId(id),conversationId:a.conversationId,actorId:source.actorId,sourceId:source.sourceId,
-          messageVersion:source.version,taskId,goalDigest:scheduleGoal(task),revision:(prior?.revision??0)+1,boundAt:new Date().toISOString()}
+          messageVersion:source.version,taskId,revision:(prior?.revision??0)+1,boundAt:new Date().toISOString()}
         if(!scheduleGrantTask(grant))fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
         write('router_actions',grant)
         return changed({status:'bound'})

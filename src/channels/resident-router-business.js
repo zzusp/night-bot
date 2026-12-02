@@ -171,7 +171,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   agentCtx.get('systemPrompt').context({name:'conversation-state',order:140,required:true,interpolate:false,officialText:async({actor})=>{
     const events=await currentEvents(actor),concurrency=readConcurrency()
     const timed=events.filter(event=>event.schedule)
-    if(timed.some(event=>event.schedule.targetTaskId))return '这是已绑定原任务的定时触发，不是新用户消息。用 resident_schedule_task_query 核对绑定任务当前状态，按 schedule.instruction 决定是否用 resident_task_action 同目标 resume 或 reopen。不要另派巡检，不改目标，不造用户交接。达到停止条件时用 platform_schedule_delete 停止本排期。'
+    if(timed.some(event=>event.schedule.targetTaskId))return '这是一条给你的定时提醒，不是新用户消息。按 schedule.instruction 看当时交代了什么；schedule.targetTaskId 是原任务的引用。用 resident_schedule_task_query 看现状，由你判断这次要不要做、怎么推进。沿原目标继续时用 resident_task_action 恢复或重开原执行会话，不造新用户交接；达到停止条件时可以停止本排期。'
     if(timed.length)return '这是定时任务触发或这轮定时任务派出的执行结果，不是新用户消息。按 schedule.instruction 处理；需要长线工作就派 Work。'
       +(timed.some(event=>event.kind==='router.schedule')?'查询此排期的历史任务和结果用 resident_schedule_task_query，eventId 填本轮触发事件的 id，不把历史任务 ID 当成本轮工作范围。':'')
       +'用 resident_schedule_channels 查可用会话，仅当这次有应通知的内容时用 resident_schedule_reply 指定会话；没有默认渠道、不发例行收悉。工作未完成时不要提前报告。达到提示词里的结束条件时可用 platform_schedule_delete 停止后续触发。'
@@ -562,25 +562,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }else if(tool.name==='resident_operator_reply')fail('ROUTER_OPERATOR_EVENT_FORBIDDEN')
     const events=await packetEvents(packets)
     const admittedEvents=events.filter(event=>event.state==='pending'&&!event.sharedHold)
-    const timed=events.find(event=>event.kind==='router.schedule')
-    if(timed&&(timed.schedule.targetTaskId||await query('router.schedule-binding',{scheduleId:timed.schedule.scheduleId}))){
-      if(tool.name==='resident_router_settle'){
-        if(args.eventIds.length!==1||args.eventIds[0]!==timed.id||Object.keys(args).some(key=>!['eventIds','operationId'].includes(key)))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
-        return command('router.settle',{conversationId,generation,eventIds:[timed.id],operationId:'settle:'+timed.id})
-      }
-      if(timed.state!=='pending'||!timed.schedule.targetTaskId)fail('ROUTER_SCHEDULE_GRANT_STALE')
-      if(tool.name==='resident_schedule_task_query'&&args.eventId===timed.id)return execute(args,exec)
-      if(tool.name==='resident_task_query'&&args.taskId===timed.schedule.targetTaskId&&args.detail!=='index'){
-        await query('router.schedule-tasks',{conversationId,eventId:timed.id})
-        return execute(args,exec)
-      }
-      if(tool.name==='resident_task_action'&&args.taskId===timed.schedule.targetTaskId
-        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision'].includes(key)))
+    const timed=admittedEvents.find(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId)
+    if(timed&&args.taskId===timed.schedule.targetTaskId){
+      if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
+        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision'].includes(key))){
         return routerTaskReceipt(await routerSchedules.continue({...args,conversationId,generation,eventId:timed.id},exec.signal))
-      if(tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
-        return routerSchedules.delete({scheduleId:args.scheduleId,requestId:'stop:'+timed.id,authority:{conversationId,generation},event:timed},exec.signal)
-      fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
+      }
+      if(['resident_task_query','resident_task_action'].includes(tool.name))await query('router.schedule-tasks',{conversationId,eventId:timed.id})
     }
+    if(timed&&tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
+      return routerSchedules.delete({scheduleId:args.scheduleId,requestId:'stop:'+timed.id,authority:{conversationId,generation},event:timed},exec.signal)
     if(outcomeAssessment&&['resident_router_reply','resident_channel_send'].includes(tool.name)){
       const assessed=admittedEvents.find(event=>tool.name==='resident_channel_send'?args.eventId===event.id:(args.completionEventId??args.outcomeEventId)===event.taskEventId)
       const replacement=assessed?.assessmentReplacement
