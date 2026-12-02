@@ -474,7 +474,7 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
   const names=requestTools(body),last=lastCall(body)
   if(names.includes('task_result')){
    assert.ok(!names.includes('resident_channel_search')&&!names.includes('resident_channel_send'))
-   assert.doesNotMatch(requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n'),/对方能访问的任务链接/)
+   assert.doesNotMatch(requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n'),/对方能访问的背景、现状或任务链接/)
    return last==='task_result'?{text:'Reported internally'}:call('task_result',{decision:{action:'blocked',summary:'缺测试日志。',evidence:['项目分工表指向协助方。'],limitations:['缺回归日志。']}})
   }
   const event=requestEnvelope(body,'Router 请求：')?.events[0]
@@ -487,8 +487,8 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
   if(event.taskEvent?.result?.action!=='blocked')return settle(event)
   const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
   assert.match(systemText,/确需外部协助时[^\n]+resident_channel_search[^\n]+resident_channel_send/)
-  assert.match(systemText,/任务背景、当前进展或卡点、请对方做什么、何时需要结果[^\n]+截止时间就写清，没有就不编造/)
-  assert.match(systemText,/对方能访问的任务链接[^\n]+在对方能看到的渠道记录、当前上下文中已有的信息不重复/)
+  assert.match(systemText,/任务背景和当前进展或卡点[^\n]+不限制句数[^\n]+请对方做什么、何时需要结果[^\n]+截止时间就写清，没有就不编造/)
+  assert.match(systemText,/对方能访问的背景、现状或任务链接[^\n]+随正文附上[^\n]+在对方能看到的渠道记录、当前上下文中已有的信息不重复/)
   taskEvent=event
   if(last==='resident_channel_send'){
    sends.push(lastResult(body))
