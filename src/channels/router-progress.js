@@ -27,17 +27,24 @@ function recordedLinks(entries,taskId){
    if(typeof body==='string'&&!containsSecret(body))outputs.push({entryId:id,toolName:message.toolName,body})
   }
  }
- const links=new Map();let bytes=2
+ const links=new Map();let bytes=2,truncated=false
  for(const {entryId,toolName,body} of outputs.reverse()){
-  for(const [url] of body.matchAll(/(?<![\w+./:@-])https:\/\/[^\s<>"'`　-〿＀-￯]+/gu)){
-   if(links.has(url)||url.length>LOOKUP_LINK_EVIDENCE_BYTES||!/^https:\/\/[A-Za-z0-9.\-\/_~#]+$/u.test(url)||containsSecret(url))continue
+  // A matched pair of parentheses is framing, not part of the URL. Keep any
+  // query / credential characters inside it for the subsequent full check.
+  for(const match of body.matchAll(/\((https:\/\/[^\s<>"'`()　-〿＀-￯]+)\)|(?<![\w+./:@-])https:\/\/[^\s<>"'`　-〿＀-￯]+/gu)){
+   let url=match[1]??match[0]
+   // Treat an unwrapped final full stop in prose as sentence punctuation,
+   // not as a URL rewrite for machine output or explicitly framed URLs.
+   if(!match[1]&&url.endsWith('.')&&/^\p{L}.*\s$/u.test(body.slice(body.lastIndexOf('\n',match.index-1)+1,match.index)))url=url.slice(0,-1)
+   if(links.has(url)||!/^https:\/\/[A-Za-z0-9.\-\/_~#]+$/u.test(url)||containsSecret(url))continue
    const parsed=URL.parse(url)
    if(!parsed||parsed.href!==url||!parsed.hostname.includes('.')||isIP(parsed.hostname)||/\.(?:localhost|local|internal)\.?$/iu.test(parsed.hostname))continue
    const item={taskId,entryId,toolName,url},size=Buffer.byteLength(JSON.stringify(item))+1
    if(bytes+size<=LOOKUP_LINK_EVIDENCE_BYTES){links.set(url,item);bytes+=size}
+   else truncated=true
   }
  }
- return [...links.values()]
+ return {linkEvidence:[...links.values()],...truncated?{linkEvidenceTruncated:true}:{}}
 }
 function activity({sourceEntry,messages},textPreview,truncated){
  const message=messages.at(-1),calls=Array.isArray(message?.content)?message.content.filter(part=>part.type==='toolCall').map(part=>({callId:part.id,name:part.name})):[]
@@ -89,5 +96,5 @@ export async function routerTaskProgress(task,{persistence,cursor,limit=10,evide
   return activity(entry,body.slice(0,previewLength),body.length>previewLength)
  })
  return {...base,coverage:'committed-current-run',activities,hasMore:before>limit,nextCursor:before>limit?selected.at(-1).sourceEntry.id:null,
-  ...linkEvidence?{linkEvidence:recordedLinks(entries,task.taskId)}:{}}
+  ...linkEvidence?recordedLinks(entries,task.taskId):{}}
 }

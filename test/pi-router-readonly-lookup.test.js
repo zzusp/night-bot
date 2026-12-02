@@ -66,8 +66,8 @@ test('Router can cite original tool links even when both recent previews and loo
   const tools=requestTools(body)
   if(tools.includes('task_result')){
    const step=runs.push(body.messages.at(-1)?.role)-1
-   if(step===0)return call(shell,{description:'输出合成查询回执',command:command([urls[0],unsafe])})
-   if(step===1)return call(shell,{description:'输出合成后台回执',command:command([urls[1]]),run_in_background:true})
+   if(step===0)return call(shell,{description:'输出合成查询回执',command:command(["[Issue #17]("+urls[0]+")",unsafe])})
+   if(step===1)return call(shell,{description:'输出合成后台回执',command:command(["See "+urls[1]+"."]),run_in_background:true})
    if(step===2)return call('job_output',{job_id:h.results.findLast(row=>row.name===shell).result.value.jobId,wait:true})
    if(step===3)return call(shell,{description:'生成失败退出回执',command:command([failed],true)})
    if(step===4)return call('task_result',{decision:{action:'complete',summary,evidence:['模型陈述 https://example.org/model-only'],limitations:[]}})
