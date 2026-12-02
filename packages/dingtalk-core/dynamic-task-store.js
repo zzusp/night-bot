@@ -2576,9 +2576,9 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
             'version',json_extract(body,'$.version'),'timestamp',${time},'text',json_extract(body,'$.text')) AS body
           FROM dynamic_sources WHERE json_extract(body,'$.channel') IN ('im','chat-room')
             AND ${time} BETWEEN ? AND ? AND (${time}>? OR rowid>?)
-          ORDER BY ${time},rowid LIMIT 101`).all(cursorAt,through,cursorAt,cursorId)
-        const items=rows.slice(0,100).map(row=>JSON.parse(row.body)),last=rows[99]
-        return {items,nextAfter:rows.length>100?{at:last.at,id:last.id}:null}
+          ORDER BY ${time},rowid LIMIT 9`).all(cursorAt,through,cursorAt,cursorId)
+        const items=rows.slice(0,8).map(row=>JSON.parse(row.body)),last=rows[7]
+        return {items,nextAfter:rows.length>8?{at:last.at,id:last.id}:null}
       }
       if (q.kind === 'ingress.policy') value = { instanceId, ingressEpoch: boundIngressEpoch }
       else if (q.kind === 'coordination.retireObservation.check') fail('INDEPENDENT_COORDINATION_RETIRED')

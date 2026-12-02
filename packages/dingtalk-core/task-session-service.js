@@ -217,7 +217,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const archives=new TaskArchives({paths:ctx.get('runtimePaths'),store,routes:ctx.get('taskSessionRoutes'),onSuccess:taskId=>failures.delete('task-archive:'+taskId),onFailure:(taskId,error)=>{failures.set('task-archive:'+taskId,{id:taskId,code:error.code??'TASK_ARCHIVE_CAPTURE_FAILED'});ctx.logger?.warn?.('task archive '+taskId+': '+(error.code??'TASK_ARCHIVE_CAPTURE_FAILED'))}})
   const responsibilityFor=()=>''
   const reflection=ctx.get?.('reflection')
-  let dailyMaintenanceFlight,dailyTasksReviewFlight
+  let dailyMaintenanceFlight,dailyTasksReviewFlight,dailyKnowledgeFlight
+  const dailyKnowledgeShutdown=new AbortController()
   let nextSelfCheckAt=0,selfCheckFlight
   const stopReflection=config.globalRouter===true?undefined:reflection?.attachStore(store,{ownerActorId:config.ownerActorId,responsibilityFor,onReview:archives?(taskId,report)=>archives.recordReview(taskId,report):undefined,model:{provider:config.provider,model:config.model,...config.reasoningEffort?{reasoningEffort:config.reasoningEffort}:{}}})
 
@@ -1524,18 +1525,23 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       return pending
     })().finally(()=>{dailyTasksReviewFlight=undefined})
   }
-  async function curateChannelKnowledge({day,timezone,cutoff,after,signal:parentSignal}){
-    if(!shared||!day)return
-    const signal=AbortSignal.any([parentSignal,AbortSignal.timeout(15*60_000)].filter(Boolean))
+  function curateChannelKnowledge(options){
+    return dailyKnowledgeFlight??=runChannelKnowledge(options).finally(()=>{dailyKnowledgeFlight=undefined})
+  }
+  async function runChannelKnowledge({day,timezone,cutoff,after,sourceScopes,sourceAfter=null,checkpoint,signal:parentSignal}){
+    if(closed||config.globalRouter!==true||!shared||!day||!sourceScopes?.length)return
+    const signal=AbortSignal.any([parentSignal,dailyKnowledgeShutdown.signal,AbortSignal.timeout(15*60_000)].filter(Boolean))
     const from=Math.max(dayCutoff(cutoff,shiftDay(day,-1),timezone)+1,after??0)
     if(from>cutoff)return
     const channels=ctx.get('channels')
     const principal={actorId:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE}
+    const allowed=new Set(sourceScopes.map(({channelId,conversationId})=>JSON.stringify([channelId,conversationId])))
     const check=async source=>{
       signal.throwIfAborted()
       if(closed||!inDay(source.timestamp,day,timezone,cutoff)||Date.parse(source.timestamp)<from)return false
       const context=channels.groupContext(source.groupId),fact=context?.messageFacts?.[source.messageId]
-      if(context?.type!=='chat-room'||fact?.retracted||fact?.automated||fact?.actorId!==source.actorId||fact?.version!==source.version)return false
+      if(context?.type!=='chat-room'||!allowed.has(JSON.stringify([context.channelId,context.conversationId]))
+        ||fact?.retracted||fact?.automated||fact?.actorId!==source.actorId||fact?.version!==source.version)return false
       try{
         channels.assertGroupTarget(source.groupId)
         const current=await sharedCurrentSource(source.sourceId,source.groupId,source.actorId,source.version)
@@ -1545,34 +1551,26 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         throw error
       }
     }
-    async function* sources(){
-      let cursor=null
-      do{
-        signal.throwIfAborted()
-        const page=await query('router.daily-knowledge-sources',{from,through:cutoff,after:cursor})
-        yield* page.items
-        cursor=page.nextAfter
-      }while(cursor!==null)
-    }
     const secrets=await workLogSecrets(config,ctx.get('credentials'),ctx.get('launchEnvironment'))
-    return curateDailyKnowledge({day,sources:sources(),signal,secrets,check,
-      resolve:()=>ctx.nativePiProvider.official.resolve({...roleModels('router'),signal},{credentials:ctx.get('credentials')}),
-      read:async request=>(await shared.execute(principal,request,{signal,source:{kind:'router-daily-knowledge-read',day}})).result,
-      write:(request,options)=>shared.execute(principal,request,{...options,signal,patchExisting:request.action==='update'}),
-    })
+    let cursor=sourceAfter,model
+    do{
+      signal.throwIfAborted()
+      const page=await query('router.daily-knowledge-sources',{from,through:cutoff,after:cursor})
+      await curateDailyKnowledge({day,sources:page.items,signal,secrets,check,
+        resolve:()=>model??=ctx.nativePiProvider.official.resolve({...roleModels('router'),signal},{credentials:ctx.get('credentials')}),
+        read:async request=>(await shared.execute(principal,request,{signal,source:{kind:'router-daily-knowledge-read',day}})).result,
+        write:(request,options)=>shared.execute(principal,request,{...options,signal,patchExisting:request.action==='update'}),
+      })
+      cursor=page.nextAfter
+      if(cursor)await checkpoint?.(cursor)
+    }while(cursor!==null)
   }
-  function curateDailyReview({day,timezone,cutoff,after,signal}){
-    const learn=dailyReviewEnabled()
-    if(!learn&&(closed||config.globalRouter!==true||!shared))return
+  function curateDailyReview({day,timezone,cutoff,signal}){
+    if(!dailyReviewEnabled())return
     return dailyMaintenanceFlight??=(async()=>{
       day??=localStamp(cutoff,timezone)?.day
-      const runs=await Promise.allSettled([learn?(async()=>{
-        const routerFacts=day?await collectRouterDay({persistence:ctx.get('sessionPersistence'),day,timezone,cutoff}):[]
-        await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal,{day,routerFacts})
-      })():undefined,curateChannelKnowledge({day,timezone,cutoff,after,signal})])
-      if(runs[1].status==='rejected'&&!signal?.aborted)ctx.logger.warn('daily knowledge: '+(runs[1].reason.code??'DAILY_KNOWLEDGE_FAILED'))
-      if(runs[0].status==='rejected')throw runs[0].reason
-      signal?.throwIfAborted()
+      const routerFacts=day?await collectRouterDay({persistence:ctx.get('sessionPersistence'),day,timezone,cutoff}):[]
+      await reflection.maintenance?.scheduleDailyReview(cutoff,cutoff+86400000,signal,{day,routerFacts})
     })().finally(()=>{dailyMaintenanceFlight=undefined})
   }
   function continueStandaloneSelfCheck(args){
@@ -2906,7 +2904,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       await cancelLiveTask(task.taskId,inflightTasks.get(task.taskId),inflightExecutions);return taskDTO(await requireTask(task.taskId))
     },
     hasPendingTopicFacts: groupId => query('topic.fact.unsettled', { groupId }),
-    routerSelfCheck,curateDailyReview,listDailyCompletions,reviewDailyTasks,
+    routerSelfCheck,curateDailyReview,curateChannelKnowledge,listDailyCompletions,reviewDailyTasks,
     async whenIdle() {
       const notificationAttempts = new Set()
       await schedulePending()
@@ -2926,7 +2924,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       await attempt(()=>stopReflection?.())
       await attempt(()=>detachRouterSchedule?.())
       await attempt(()=>detachIngress?.())
-      await attempt(()=>Promise.allSettled([dailyMaintenanceFlight,dailyTasksReviewFlight,selfCheckFlight].filter(Boolean)))
+      dailyKnowledgeShutdown.abort()
+      await attempt(()=>Promise.allSettled([dailyMaintenanceFlight,dailyTasksReviewFlight,dailyKnowledgeFlight,selfCheckFlight].filter(Boolean)))
       await attempt(()=>reflection?.whenIdle())
       materialShutdown.abort()
       await attempt(()=>Promise.allSettled(materialJobs.values()))

@@ -4,7 +4,12 @@ export const WORK_LOG_ENV_NAMES=Object.freeze({enabled:'NIGHT_BOT_WORK_LOG_ENABL
 export const defaultWorkLogConfig=Object.freeze({enabled:true,time:'00:00',timezone:'local'})
 export function validateWorkLogConfig(value){
  if(value===undefined)return
- if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!Object.hasOwn(defaultWorkLogConfig,key)))throw failure('NIGHT_BOT_WORK_LOG_CONFIG_INVALID')
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!Object.hasOwn(defaultWorkLogConfig,key)&&key!=='knowledgeSources'))throw failure('NIGHT_BOT_WORK_LOG_CONFIG_INVALID')
+ if(value.knowledgeSources!==undefined){
+  const validId=(id,max)=>typeof id==='string'&&id.length>0&&id.length<=max&&id.trim()===id&&!/[\p{Cc}]/u.test(id)
+  if(!Array.isArray(value.knowledgeSources)||value.knowledgeSources.some(row=>!row||typeof row!=='object'||Array.isArray(row)
+   ||Object.keys(row).length!==2||!validId(row.channelId,128)||!validId(row.conversationId,256)))throw failure('NIGHT_BOT_KNOWLEDGE_SOURCES_INVALID')
+ }
  if(value.enabled!==undefined&&typeof value.enabled!=='boolean')throw failure('NIGHT_BOT_WORK_LOG_ENABLED_INVALID')
  if(value.time!==undefined&&(typeof value.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(value.time)))throw failure('NIGHT_BOT_WORK_LOG_TIME_INVALID')
  if(value.timezone!==undefined){
