@@ -1,3 +1,4 @@
+import {residentOperationId} from '../src/channels/resident-router-business.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -49,13 +50,13 @@ test('real readonly lookup returns asynchronously to same Router after second me
  const count=h.requests.length;await h.restart();await h.service.whenIdle();assert.equal(h.requests.length,count);assert.equal(lookupCalls,1)
 })
 
-test('Router can cite original tool links even when both recent previews and lookup summary omit them',{timeout:nativeTestTimeout(90000)},async t=>{
+for(const globalRouter of [false,true])test('Router cites the current receipt but does not replay links from historic input after restart (global='+globalRouter+')',{timeout:nativeTestTimeout(90000)},async t=>{
  const urls=['https://github.com/example/fixture/issues/17','https://github.com/example/fixture/pull/31']
  const unsafe='https://example.org/download?sig=private-fixture',failed='https://example.org/failed',summary='Issue #17 and PR #31 were recorded.'
  const taskId='linked-evidence-task',shell=process.platform==='win32'?'pwsh':'bash',steps=new Map(),runs=[]
  const command=(lines,fail=false)=>shell==='pwsh'?[...lines.map(line=>`Write-Output '${line}'`),...fail?['exit 1']:[]].join('; ')
   :'printf \'%s\\n\' '+lines.map(line=>`'${line}'`).join(' ')+(fail?'; exit 1':'')
- let callback,reply
+ let callback,reply,postRestart=false
  const h=await residentRouterHost(t,body=>{
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
    const {tasks}=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
@@ -78,7 +79,16 @@ test('Router can cite original tool links even when both recent previews and loo
   const step=steps.get(key)??0;steps.set(key,step+1)
   const settle=(extra={})=>call('resident_router_settle',{operationId:'settle:'+key,eventIds:packet.events.map(e=>e.id),...extra})
   if(key==='start-link-evidence'&&step===0)return call('resident_task_plan',{operationId:'link-plan',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[{taskId,title:'Fixture links',objective:'Read synthetic issue and pull request details',requirements:[],handoff:'Run the fixture checks.'}],dependencies:[]})
-  if(key==='ask-link-evidence'){
+  if(key==='check-no-old-lookup'){
+   const previous=requestText(body).filter(text=>text.startsWith('Router 请求：')).flatMap(text=>JSON.parse(text.slice('Router 请求：'.length)).events)
+   const historical=previous.find(event=>event?.lookupResult?.lookupId===callback.lookupId)?.lookupResult
+   assert.equal(historical?.state,'historical')
+   assert.equal(historical?.summary,undefined)
+   assert.ok(urls.every(url=>!JSON.stringify(historical).includes(url)))
+   postRestart=true
+   return settle({noTaskDispositions:[{eventId:source.id,outcome:'context-only',reason:'Other ordinary message',sourceQuote:source.source.text}]})
+  }
+  if(key==='ask-link-evidence'&&source.messageVersion===1){
    if(step===0)return call('resident_task_lookup_async',{operationId:'link-lookup',sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]})
    return settle({noTaskDispositions:[{eventId:source.id,outcome:'async-query',lookupId:JSON.parse(body.messages.at(-1).content).lookupId,sourceQuote:source.source.text,reason:'Query the retained fixture.'}]})
   }
@@ -95,7 +105,7 @@ test('Router can cite original tool links even when both recent previews and loo
    return call('resident_router_reply',{operationId:'link-reply',sourceId:result.sourceId,messageVersion:result.messageVersion,text:reply})
   }
   return settle()
- },{strictModelDecisions:true})
+ },{config:{globalRouter},strictModelDecisions:true})
  await h.receive(channelMessage('start-link-evidence'));await h.service.whenIdle()
  const before=await h.query('task.get',{taskId});assert.equal(before.status,'completed')
  const workCalls=runs.length
@@ -104,6 +114,13 @@ test('Router can cite original tool links even when both recent previews and loo
  const receipts=(await h.query('notification.list')).filter(n=>n.payload?.sourceId===callback.sourceId)
  assert.equal(receipts.length,1);assert.equal(receipts[0].state,'delivered');assert.equal(receipts[0].payload.replyRequest.text,reply)
  assert.equal(runs.length,workCalls);assert.deepEqual(await h.query('task.get',{taskId}),before)
+ await h.receive(channelMessage('ask-link-evidence',{text:'[withdrawn]',messageVersion:2,platformFlags:{retracted:true}}));await h.service.whenIdle()
+ await h.restart();await h.service.whenIdle()
+ await h.receive(channelMessage('check-no-old-lookup',{text:'与旧查询无关的当前消息。'}));await eventually(()=>postRestart,'historical lookup input is redacted after cold restart',t.signal);await h.service.whenIdle()
+ const conversationId=h.host.ctx.channels.identity(channelMessage('ask-link-evidence')).sessionId
+ const audit=(await h.query('router.action',{conversationId,operationId:residentOperationId(conversationId,'link-lookup')})).result.lookup
+ assert.deepEqual(audit.result.linkEvidence,callback.linkEvidence)
+ assert.equal(runs.length,workCalls)
 })
 
 test('known completed task retains its verified ledger result when summary inference fails',{timeout:nativeTestTimeout(90000)},async t=>{

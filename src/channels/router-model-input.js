@@ -53,6 +53,43 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
   return view
 }
 
+const routerPacketPrefix='Router 请求：'
+
+/** Lookup callbacks are evidence for one admitted turn, not new standing
+ * knowledge. The exact input remains durable for audit and resume identity;
+ * prune the previous callback only in the model transport copy. */
+export function redactHistoricalRouterLookups(messages,isCurrent){
+  const redact=text=>{
+    if(typeof text!=='string'||!text.startsWith(routerPacketPrefix))return text
+    let body
+    try{body=JSON.parse(text.slice(routerPacketPrefix.length))}catch{return text}
+    if(!Array.isArray(body?.events)||!body.events.some(event=>event?.kind==='router.lookup.completed'&&event.lookupResult))return text
+    return routerPacketPrefix+JSON.stringify({...body,events:body.events.map(event=>
+      event?.kind==='router.lookup.completed'&&event.lookupResult?{...event,lookupResult:{
+        ...pick(event.lookupResult,['lookupId','sourceId','messageVersion','completedAt']),
+        state:'historical',
+      }}:event)})
+  }
+  return messages.map(message=>{
+    if(message.role!=='custom'||message.customType!=='night.business-input'||message.details?.source?.kind!=='conversation-router'
+      ||isCurrent(message.details.packetId,message.details.source))return message
+    if(typeof message.content==='string'){
+      const content=redact(message.content)
+      return content===message.content?message:{...message,content}
+    }
+    if(!Array.isArray(message.content))return message
+    let changed=false
+    const content=message.content.map(block=>{
+      if(block?.type!=='text')return block
+      const text=redact(block.text)
+      if(text===block.text)return block
+      changed=true
+      return {...block,text}
+    })
+    return changed?{...message,content}:message
+  })
+}
+
 export function routerModelBody(row,batch,options={}){
   return {conversationId:row.id,generation:row.generation,events:batch.map(event=>routerModelEvent(event,options))}
 }
