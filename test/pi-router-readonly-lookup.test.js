@@ -50,14 +50,16 @@ test('real readonly lookup returns asynchronously to same Router after second me
  const count=h.requests.length;await h.restart();await h.service.whenIdle();assert.equal(h.requests.length,count);assert.equal(lookupCalls,1)
 })
 
-for(const globalRouter of [false,true])test('Router cites the current receipt but does not replay links from historic input after restart (global='+globalRouter+')',{timeout:nativeTestTimeout(90000)},async t=>{
+for(const globalRouter of [false,true])for(const retractWhileActive of [false,true])test('Router cites only a fresh active receipt (global='+globalRouter+', retractWhileActive='+retractWhileActive+')',{timeout:nativeTestTimeout(90000)},async t=>{
  const urls=['https://github.com/example/fixture/issues/17','https://github.com/example/fixture/pull/31']
  const unsafe='https://example.org/download?sig=private-fixture',failed='https://example.org/failed',summary='Issue #17 and PR #31 were recorded.'
  const taskId='linked-evidence-task',shell=process.platform==='win32'?'pwsh':'bash',steps=new Map(),runs=[]
  const command=(lines,fail=false)=>shell==='pwsh'?[...lines.map(line=>`Write-Output '${line}'`),...fail?['exit 1']:[]].join('; ')
   :'printf \'%s\\n\' '+lines.map(line=>`'${line}'`).join(' ')+(fail?'; exit 1':'')
- let callback,reply,postRestart=false
- const h=await residentRouterHost(t,body=>{
+ let callback,reply,postRestart=false,redactedWhileActive=false
+ const activeLookup=Promise.withResolvers(),releaseActive=Promise.withResolvers()
+ t.after(()=>releaseActive.resolve())
+ const h=await residentRouterHost(t,async body=>{
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
    const {tasks}=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
    assert.equal(tasks[0].progress.coverage,'committed-current-run')
@@ -93,6 +95,13 @@ for(const globalRouter of [false,true])test('Router cites the current receipt bu
    return settle({noTaskDispositions:[{eventId:source.id,outcome:'async-query',lookupId:JSON.parse(body.messages.at(-1).content).lookupId,sourceQuote:source.source.text,reason:'Query the retained fixture.'}]})
   }
   const result=packet.events.find(e=>e.kind==='router.lookup.completed')?.lookupResult
+  if(result&&step>0&&retractWhileActive&&!redactedWhileActive){
+   assert.equal(result.state,'discarded')
+   assert.equal(result.linkEvidence,undefined)
+   assert.equal(result.summary,undefined)
+   redactedWhileActive=true
+   return settle()
+  }
   if(result&&step===0){
    callback=result
    assert.equal(result.summary,summary)
@@ -100,6 +109,11 @@ for(const globalRouter of [false,true])test('Router cites the current receipt bu
    assert.deepEqual(result.linkEvidence.map(item=>item.toolName).sort(),[shell,'job_output'].sort())
    assert.ok(result.linkEvidence.every(item=>item.taskId===taskId&&item.entryId))
    assert.doesNotMatch(JSON.stringify(result),/private-fixture|example\.org\/(?:failed|model-only)/u)
+   if(retractWhileActive){
+    activeLookup.resolve()
+    await releaseActive.promise
+    return call('resident_task_query',{taskId,detail:'full'})
+   }
    const link=id=>result.linkEvidence.find(item=>item.url.endsWith('/'+id)).url
    reply=`已同步到 [Issue #17](${link(17)}) 和 [PR #31](${link(31)})。`
    return call('resident_router_reply',{operationId:'link-reply',sourceId:result.sourceId,messageVersion:result.messageVersion,text:reply})
@@ -110,11 +124,25 @@ for(const globalRouter of [false,true])test('Router cites the current receipt bu
  const before=await h.query('task.get',{taskId});assert.equal(before.status,'completed')
  const workCalls=runs.length
  await h.receive(channelMessage('ask-link-evidence',{text:'这项工作的结果同步到哪了？'}))
- await eventually(()=>callback&&h.sent.some(row=>row.text===reply),'Router sends original links',t.signal);await h.service.whenIdle()
+ if(retractWhileActive){
+  await eventually(()=>callback,'active lookup before second model request',t.signal)
+  await activeLookup.promise
+  try{
+   const source=await h.query('source.get',{sourceId:callback.sourceId})
+   await h.store.command({id:'test-withdraw-active-link-query',kind:'source.record-direct',args:{
+    source:{sourceId:source.sourceId+':withdrawn',groupId:source.groupId,messageId:source.messageId,actorId:source.actorId,version:2,text:'[withdrawn]',retracted:true},
+    conversation:{conversationId:source.groupId},
+   }})
+  }finally{releaseActive.resolve()}
+  await eventually(()=>redactedWhileActive,'same-turn model request redacts withdrawn lookup result',t.signal);await h.service.whenIdle()
+ }else{
+  await eventually(()=>callback&&h.sent.some(row=>row.text===reply),'Router sends original links',t.signal);await h.service.whenIdle()
+ }
  const receipts=(await h.query('notification.list')).filter(n=>n.payload?.sourceId===callback.sourceId)
- assert.equal(receipts.length,1);assert.equal(receipts[0].state,'delivered');assert.equal(receipts[0].payload.replyRequest.text,reply)
+ if(retractWhileActive)assert.equal(receipts.length,0)
+ else{assert.equal(receipts.length,1);assert.equal(receipts[0].state,'delivered');assert.equal(receipts[0].payload.replyRequest.text,reply)}
  assert.equal(runs.length,workCalls);assert.deepEqual(await h.query('task.get',{taskId}),before)
- await h.receive(channelMessage('ask-link-evidence',{text:'[withdrawn]',messageVersion:2,platformFlags:{retracted:true}}));await h.service.whenIdle()
+ if(!retractWhileActive){await h.receive(channelMessage('ask-link-evidence',{text:'[withdrawn]',messageVersion:2,platformFlags:{retracted:true}}));await h.service.whenIdle()}
  await h.restart();await h.service.whenIdle()
  await h.receive(channelMessage('check-no-old-lookup',{text:'与旧查询无关的当前消息。'}));await eventually(()=>postRestart,'historical lookup input is redacted after cold restart',t.signal);await h.service.whenIdle()
  const conversationId=h.host.ctx.channels.identity(channelMessage('ask-link-evidence')).sessionId

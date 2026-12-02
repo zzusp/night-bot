@@ -54,40 +54,73 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
 }
 
 const routerPacketPrefix='Router 请求：'
+const routerPacketMessage=message=>message.role==='custom'&&message.customType==='night.business-input'
+  &&message.details?.source?.kind==='conversation-router'
+const parseRouterBody=text=>{
+  if(typeof text!=='string'||!text.startsWith(routerPacketPrefix))return
+  try{
+    const body=JSON.parse(text.slice(routerPacketPrefix.length))
+    if(Array.isArray(body?.events))return body
+  }catch{}
+}
+const isLookupEvent=event=>event?.kind==='router.lookup.completed'&&event.lookupResult
+const lookupMetadata=(result,state)=>({...pick(result,['lookupId','sourceId','messageVersion','completedAt']),state})
 
-/** Lookup callbacks are evidence for one admitted turn, not new standing
- * knowledge. The exact input remains durable for audit and resume identity;
- * prune the previous callback only in the model transport copy. */
-export function redactHistoricalRouterLookups(messages,isCurrent){
-  const redact=text=>{
-    if(typeof text!=='string'||!text.startsWith(routerPacketPrefix))return text
-    let body
-    try{body=JSON.parse(text.slice(routerPacketPrefix.length))}catch{return text}
-    if(!Array.isArray(body?.events)||!body.events.some(event=>event?.kind==='router.lookup.completed'&&event.lookupResult))return text
-    return routerPacketPrefix+JSON.stringify({...body,events:body.events.map(event=>
-      event?.kind==='router.lookup.completed'&&event.lookupResult?{...event,lookupResult:{
-        ...pick(event.lookupResult,['lookupId','sourceId','messageVersion','completedAt']),
-        state:'historical',
-      }}:event)})
-  }
-  return messages.map(message=>{
-    if(message.role!=='custom'||message.customType!=='night.business-input'||message.details?.source?.kind!=='conversation-router'
-      ||isCurrent(message.details.packetId,message.details.source))return message
-    if(typeof message.content==='string'){
-      const content=redact(message.content)
-      return content===message.content?message:{...message,content}
-    }
-    if(!Array.isArray(message.content))return message
+function mapRouterPacketLookups(message,mapLookup){
+  const mapText=text=>{
+    const body=parseRouterBody(text)
+    if(!body)return text
     let changed=false
-    const content=message.content.map(block=>{
-      if(block?.type!=='text')return block
-      const text=redact(block.text)
-      if(text===block.text)return block
+    const events=body.events.map(event=>{
+      if(!isLookupEvent(event))return event
+      const lookupResult=mapLookup(event)
+      if(lookupResult===event.lookupResult)return event
       changed=true
-      return {...block,text}
+      return {...event,lookupResult}
     })
-    return changed?{...message,content}:message
+    return changed?routerPacketPrefix+JSON.stringify({...body,events}):text
+  }
+  if(typeof message.content==='string'){
+    const content=mapText(message.content)
+    return content===message.content?message:{...message,content}
+  }
+  if(!Array.isArray(message.content))return message
+  let changed=false
+  const content=message.content.map(block=>{
+    if(block?.type!=='text')return block
+    const text=mapText(block.text)
+    if(text===block.text)return block
+    changed=true
+    return {...block,text}
   })
+  return changed?{...message,content}:message
+}
+
+/** Durable journal and packet identity are left intact. Each inference receives
+ * only the fresh active lookup results and historical callback metadata. */
+export function redactHistoricalRouterLookups(messages,isCurrent){
+  return messages.map(message=>routerPacketMessage(message)&&!isCurrent(message.details.packetId,message.details.source)
+    ?mapRouterPacketLookups(message,event=>lookupMetadata(event.lookupResult,'historical')):message)
+}
+export async function refreshActiveRouterLookups(messages,isCurrent,readEvents,signal){
+  return Promise.all(messages.map(async message=>{
+    if(!routerPacketMessage(message)||!isCurrent(message.details.packetId,message.details.source))return message
+    const blocks=Array.isArray(message.content)?message.content.filter(block=>block?.type==='text').map(block=>block.text):[message.content]
+    const eventIds=[...new Set(blocks.flatMap(text=>parseRouterBody(text)?.events??[]).filter(event=>
+      isLookupEvent(event)&&event.lookupResult.state==='completed'&&typeof event.id==='string').map(event=>event.id))]
+    if(!eventIds.length)return message
+    signal?.throwIfAborted()
+    const rows=await readEvents(message.details.source.conversationId,eventIds)
+    signal?.throwIfAborted()
+    const byId=new Map(rows.map(row=>[row.id,row]))
+    return mapRouterPacketLookups(message,event=>{
+      if(event.lookupResult.state!=='completed')return event.lookupResult
+      const row=byId.get(event.id)
+      if(!row||row.kind!=='router.lookup.completed'||row.lookupResult?.lookupId!==event.lookupResult.lookupId||row.state!=='pending')
+        return lookupMetadata(event.lookupResult,'discarded')
+      return row.lookupResult.state==='completed'?event.lookupResult:lookupMetadata(event.lookupResult,row.lookupResult.state)
+    })
+  }))
 }
 
 export function routerModelBody(row,batch,options={}){
