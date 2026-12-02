@@ -450,6 +450,22 @@ for(const oversized of [false,true])test(oversized?'oversized cross-channel file
 })
 
 
+test('Router same-group coordination uses collaboration guidance without changing ordinary reply guidance',{timeout:nativeTestTimeout(25000)},async t=>{
+ const text='发布前需要复核测试日志，目前缺回归日志。请在今天 17:00 前把日志发到这里。'
+ const h=await residentRouterHost(t,body=>{
+  const event=requestEnvelope(body,'Router 请求：')?.events[0],last=lastCall(body)
+  if(!event||last==='resident_router_settle')return {text:'Done'}
+  const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
+  assert.match(systemText,/群聊普通答复只写结论和下一步/)
+  assert.match(systemText,/在原群回复请人协助[^\n]+不受普通答复只写结论和下一步的限制/)
+  if(last==='resident_router_reply')return settle(event,'handled-inline')
+  return call('resident_router_reply',{operationId:'coordinate-in-origin',sourceId:event.sourceId,messageVersion:event.messageVersion,text})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const input=channelMessage('coordinate-in-origin',{text:'发布前需要复核测试日志，缺回归日志。请在本群帮忙问，今天 17:00 前谁能把日志发过来。'})
+ await h.receive(input);await h.service.whenIdle()
+ assert.deepEqual(h.sent.map(row=>[row.conversationId,row.text]),[[input.conversationId,text]])
+})
+
 for(const type of ['chat','chat-room'])test('blocked Work reports internally and Router notifies a directory '+type,{timeout:nativeTestTimeout(40000)},async t=>{
  const assistantName='协助方',targetId='directory-target',targetConversation='unsubscribed-target',text='发布前需要复核测试日志，目前缺回归日志。请在明天 17:00 前补发回归日志。'
  const sends=[],searches=[],resolutions=[]
