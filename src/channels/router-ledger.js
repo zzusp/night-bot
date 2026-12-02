@@ -614,7 +614,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return {snapshotId:review.snapshotId,decision:review.decision,...review.decision==='verified'?{evidence:review.evidence}:{reason:review.reason}}
   }
   function settleResolvedInspections(task){
-    const inspection=task.inspection,operationId=inspection?.resolvedOperationId,conversationId=taskScope(task)
+    const inspection=task.inspection,operationId=inspection?.resolvedOperationId,conversationId=selfScope(task)
     if(!conversationId||inspection?.reason!=='execution-failed'||inspection.pending!==false||!inspection.resolvedAt||!operationId)return
     const action=read('router_actions',`router-action:${hash([conversationId,operationId])}`,true)?.result
     const receipt=action?.task
