@@ -58,6 +58,10 @@ const scheduleOccurrence=(body="body")=>`julianday(json_extract(${body},'$.reque
 const scheduleTaskOrigin=(body="body")=>`coalesce(json_extract(${body},'$.metadata.authorizationSourceId'),json_extract(${body},'$.sourceRefs[0]'))`
 export const routerOutcomeInspectionIndex = `CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
  ON dynamic_sources(${scheduleSourceId()},${scheduleOccurrence()} DESC,id) WHERE ${scheduleSourceId()} IS NOT NULL;
+CREATE INDEX IF NOT EXISTS dynamic_router_schedule_inbox
+ ON dynamic_router_inbox(json_extract(body,'$.schedule.scheduleId')) WHERE json_extract(body,'$.kind')='router.schedule';
+CREATE INDEX IF NOT EXISTS dynamic_router_schedule_reply_event
+ ON dynamic_notifications(json_extract(body,'$.payload.scheduleEventId')) WHERE json_extract(body,'$.kind')='schedule-reply';
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_task_origin
  ON dynamic_tasks(${scheduleTaskOrigin()},id);
 CREATE INDEX IF NOT EXISTS dynamic_router_outcome_pending_decision
@@ -140,6 +144,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
+  }
+  function optionalContinuation(value,eventId){
+    if(value===undefined)return undefined
+    if(typeof value!=='string'||!value.trim()||value.length>2000)fail('ROUTER_CONTINUATION_INVALID')
+    return {eventId,text:value.trim()}
   }
   function boundScheduleTask(event,conversationId,allowConsumed=false){
     if(event?.kind!=='router.schedule'||(event.state!=='pending'&&!(allowConsumed&&event.state==='consumed'))||event.sharedHold||event.deliveryHold
@@ -698,6 +707,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     const cross=!row.assessmentReplacement&&all('dynamic_notifications',"WHERE json_extract(body,'$.kind')='cross-channel-reply' AND json_extract(body,'$.payload.crossChannelRequest.effectId')=? LIMIT 1",[event.id])[0]
     if(cross)return {kind:'notification-frozen',notificationId:cross.id}
+    if(row.conversationId===GLOBAL_ROUTER_SCOPE&&scheduledSource(task)){
+      const scheduleNotice=db.prepare(`SELECT id FROM dynamic_notifications
+        WHERE json_extract(body,'$.kind')='schedule-reply' AND json_extract(body,'$.payload.scheduleEventId')=?
+        ORDER BY json_extract(body,'$.state')='delivered' DESC,id LIMIT 1`).get(row.id)
+      if(scheduleNotice)return {kind:'notification-frozen',notificationId:scheduleNotice.id}
+    }
     const origin=sources.find(source=>source.sourceId===outcomeOriginId(task))
     if(!isOutcomeChannelSource(origin,row.conversationId)||origin.actorId!==task.ownerActorId||origin.authorizationRevoked||origin.retracted||origin.triageHold||origin.archiveRestoreHold||!latest(origin))return {kind:'channel-source-unavailable'}
     return {kind:'not-reported'}
@@ -928,7 +943,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const inspected=incident||inspectionHoldsExecution(task)
         const resumeKey=hash([task.requirementRevision,task.contextRevision??0])
         if(!inspected&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
-        const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId}
+        if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
+        const continuation=optionalContinuation(a.continuation,event.id)
+        const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
+          ...continuation?{routerContinuation:continuation}:{}}
         if(reopening)return reduce('task.reopen',{...args,sameGoal:true},commandId,{routerScheduling:true})
         if(incident)return reduce('task.control',{...args,control:'active'},commandId,{routerScheduling:true})
         // Keep the accepted dependency evidence bound to the same control revision.
@@ -938,7 +956,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           Object.assign(task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:a.operationId})
         }
         const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.self-check.resume',
-          ...(inspected?{payload:{inspectionKey:task.inspection.key}}:{})},commandId)
+          ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
+            ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}:{}}}:{})},commandId)
         task.selfCheckResumeKey=resumeKey
         saveTask(task)
         return changed({task,wakeId})
@@ -1123,6 +1142,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(!task.drained||task.control!=='active'||task.recovering||!dependenciesReady(task)||blockers(task.taskId).operations.length
           ||task.effectReconciliations?.some(row=>row.state==='prepared'))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId}
+        const continuation=optionalContinuation(a.continuation,event.id)
+        if(continuation)args.routerContinuation=continuation
         let result
         if(a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed')result=reduce('task.reopen',{...args,sameGoal:true,routerScheduleEventId:event.id},commandId,{routerScheduling:true})
         else{
@@ -1133,7 +1154,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             saveTask(task)
           }
           const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.schedule.resume',key:'wake:'+operationId,
-            payload:{routerScheduleEventId:event.id,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}},commandId)
+            payload:{routerScheduleEventId:event.id,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,...continuation?{routerContinuation:continuation}:{}}},commandId)
           result=changed({task,wakeId})
         }
         event.continuations={count:(event.continuations?.count??0)+1,lastAccepted:{kind:a.kind,at:new Date().toISOString(),
@@ -1925,6 +1946,40 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||event.sharedHold||event.deliveryHold)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
       }
       return grant?{conversationId:grant.conversationId,actorId:grant.actorId,revoked:grant.revoked===true}:null
+    }
+    if(q.kind==='router.schedule-reply-history'){
+      const row=read('router_inbox',required(q.eventId),true)
+      const task=row?.taskId&&read('tasks',row.taskId,true)
+      const schedule=row?.kind==='router.schedule'?row.schedule
+        :row?.taskEventId&&outcomeBinding(task,readEvent(row.taskEventId),GLOBAL_ROUTER_SCOPE)&&scheduledSource(task)
+      if(q.conversationId!==GLOBAL_ROUTER_SCOPE||row?.conversationId!==q.conversationId||row.state!=='pending'
+        ||row.sharedHold||row.deliveryHold||row.suppressChannelOutcome||!schedule?.scheduleId||schedule.targetTaskId)
+        fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      if(q.cursor!==undefined&&(!Number.isSafeInteger(q.cursor)||q.cursor<1))fail('ROUTER_SCHEDULE_CURSOR_INVALID')
+      // Scope by durable scheduling provenance, never by destination or by a
+      // task ID copied from the schedule's natural-language instruction.
+      const hits=db.prepare(`WITH scheduledEvents(id) AS (
+        SELECT id FROM dynamic_router_inbox
+        WHERE json_extract(body,'$.kind')='router.schedule' AND json_extract(body,'$.schedule.scheduleId')=?
+          AND json_extract(body,'$.conversationId')=?
+        UNION
+        SELECT e.id FROM dynamic_sources s
+        JOIN (SELECT body,id FROM dynamic_tasks UNION ALL SELECT body,id FROM dynamic_archived_tasks) t ON ${scheduleTaskOrigin('t.body')}=s.id
+        JOIN dynamic_router_inbox e ON json_extract(e.body,'$.taskId')=t.id
+        WHERE ${scheduleSourceId('s.body')}=? AND json_extract(s.body,'$.groupId')=?
+          AND json_extract(e.body,'$.conversationId')=? AND json_extract(e.body,'$.kind') IN ('task.completed','task.blocked')
+      )
+      SELECT n.rowid AS sequence,n.body FROM scheduledEvents e
+      JOIN dynamic_notifications n ON json_extract(n.body,'$.payload.scheduleEventId')=e.id
+      WHERE json_extract(n.body,'$.kind')='schedule-reply' ${q.cursor===undefined?'':'AND n.rowid<?'}
+      ORDER BY n.rowid DESC LIMIT 21`).all(schedule.scheduleId,q.conversationId,schedule.scheduleId,q.conversationId,q.conversationId,...q.cursor===undefined?[]:[q.cursor])
+      const replies=hits.slice(0,20).map(({body})=>{
+        const {id,state,payload,createdAt,deliveredAt}=JSON.parse(body)
+        const textPreview=evidenceText(payload.text,800)
+        return {notificationId:id,eventId:payload.scheduleEventId,scopeId:payload.conversationId,state,createdAt,deliveredAt,
+          textPreview,truncated:payload.text.length>textPreview.length}
+      })
+      return {replies,nextCursor:hits.length>20?hits[19].sequence:null}
     }
     if(q.kind==='router.schedule-tasks'){
       const event=read('router_inbox',required(q.eventId),true)
