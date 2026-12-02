@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createHost} from '../../src/host.js'
 import {randomUUID} from 'node:crypto'
-export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',background=false,portable=true,dingtalkProfileRunner,hostConfig={},inheritedEnvironment={},strictModelDecisions=false}={}){
+export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',background=false,portable=true,dingtalkProfileRunner,hostConfig={},inheritedEnvironment={},strictModelDecisions=false,requireExplicitTaskTiming=false}={}){
   const root=await mkdtemp(join(tmpdir(),'night-memory-wire-')),requests=[],errors=[];let host
   const server=createServer(async(req,res)=>{
     req.setEncoding('utf8')
@@ -22,6 +22,18 @@ export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',backgro
       const provided=decision.args.noTaskDispositions??[]
       const direct=events.filter(event=>event.directRouter&&event.source&&decision.args.eventIds?.includes(event.id)&&!provided.some(item=>item.eventId===event.id))
       if(direct.length)decision={...decision,args:{...decision.args,noTaskDispositions:[...provided,...direct.map(event=>({eventId:event.id,outcome:'context-only',sourceQuote:event.source.text,reason:'Synthetic model explicitly finishes this background source without further action'}))]}}
+    }
+    // Old scripted plans did not emit timing. Keep their scenarios focused on
+    // the behaviour under test; scheduling tests supply their own exact dates.
+    if(!requireExplicitTaskTiming&&decision){
+      const timed=call=>{
+        const args=call.args
+        if(call.tool!=='resident_task_plan'||!Array.isArray(args?.tasks)||args.selfCheck||args.peerRequestEventId)return call
+        return {...call,args:{...args,tasks:args.tasks.map(task=>({...task,
+          ...task.deliveryAt===undefined?{deliveryAt:'2099-12-31T00:00:00Z',deliveryAtEstimated:true}:{},
+          followUpAt:task.followUpAt??'2099-12-30T00:00:00Z'}))}}
+      }
+      decision=decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(timed)}:timed(decision)
     }
     if(decision?.error){res.writeHead(decision.errorStatus??400,{'content-type':'application/json',...decision.headers});res.end(JSON.stringify({error:{message:decision.error,type:'invalid_request_error'}}));return}
     res.writeHead(200,{'content-type':'text/event-stream',...decision?.headers})

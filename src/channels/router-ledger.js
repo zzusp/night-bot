@@ -160,6 +160,17 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
   }
+  function legacyReminder(event,provenance){
+    if(event?.kind!=='router.schedule'||event.state!=='pending'||event.sharedHold||event.deliveryHold
+      ||event.conversationId!==GLOBAL_ROUTER_SCOPE||!event.schedule||event.schedule.targetTaskId||scheduleGrant(event.schedule.scheduleId))
+      fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+    const origin=provenance?.sourceId&&read('sources',provenance.sourceId,true)
+    if(!origin||!scheduleAuthority(origin,origin.groupId,origin.actorId,provenance.messageVersion))
+      fail('ROUTER_SCHEDULE_ORIGIN_UNPROVEN')
+    return origin
+  }
+  const legacyGrant=(taskId,origin)=>({taskId,sourceId:origin.sourceId,actorId:origin.actorId,
+    conversationId:origin.groupId,messageVersion:origin.version})
   function optionalContinuation(value,eventId){
     if(value===undefined)return undefined
     if(typeof value!=='string'||!value.trim()||value.length>2000)fail('ROUTER_CONTINUATION_INVALID')
@@ -168,6 +179,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function boundScheduleTask(event,conversationId,allowConsumed=false){
     if(event?.kind!=='router.schedule'||(event.state!=='pending'&&!(allowConsumed&&event.state==='consumed'))||event.sharedHold||event.deliveryHold
       ||event.conversationId!==conversationId||!event.schedule?.targetTaskId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+    // A confirmed legacy reminder is scoped only for this occurrence, never a
+    // permanent grant or a replacement timer.
+    if(event.legacyReminderOrigin){
+      if(scheduleGrant(event.schedule.scheduleId))fail('ROUTER_SCHEDULE_GRANT_STALE')
+      const origin=read('sources',event.legacyReminderOrigin.sourceId,true)
+      const task=origin&&origin.groupId===conversationId&&origin.version===event.legacyReminderOrigin.messageVersion
+        &&scheduleGrantTask(legacyGrant(event.schedule.targetTaskId,origin))
+      if(!selfCheckReviewCandidate(task))fail('ROUTER_SCHEDULE_GRANT_STALE')
+      return task
+    }
     const grant=scheduleGrant(event.schedule.scheduleId)
     if(grant?.revision!==event.schedule.grantRevision||grant?.taskId!==event.schedule.targetTaskId
       ||grant?.conversationId!==conversationId)fail('ROUTER_SCHEDULE_GRANT_STALE')
@@ -1199,6 +1220,21 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         return changed({status:'bound'})
       })
     }
+    if(kind==='router.schedule.follow-existing'){
+      conversationOf(a)
+      const parent=read('router_inbox',required(a.eventId),true),origin=legacyReminder(parent,a.legacyOrigin)
+      if(a.conversationId!==parent.conversationId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      const task=scheduleGrantTask(legacyGrant(required(a.taskId),origin))
+      if(!task)fail('ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+      if(!selfCheckReviewCandidate(task))return changed({status:'no-follow-up-needed'})
+      if(task.requirementRevision!==a.expectedRequirementRevision||task.controlRevision!==a.expectedControlRevision)
+        fail('DYNAMIC_TASK_REVISION_STALE')
+      const key='legacy-schedule:'+hash(parent.id)
+      const event=enqueue(origin.groupId,key,{kind:'router.schedule',schedule:{...parent.schedule,targetTaskId:task.taskId},
+        legacyReminderOrigin:a.legacyOrigin})
+      if(event.schedule?.targetTaskId!==task.taskId)fail('ROUTER_SCHEDULE_FOLLOW_UP_ALREADY_SELECTED')
+      return changed({status:'queued',eventId:event.id,conversationId:origin.groupId})
+    }
     if(kind==='router.schedule.continue'){
       conversationOf(a)
       const event=read('router_inbox',required(a.eventId),true)
@@ -1454,7 +1490,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!peerRoles.includes(member.workRole)||typeof member.reportsFinal!=='boolean')fail('ROUTER_SELF_CHECK_PLAN_SCOPE')
         if(check.progressReassessment){
           const planned=externalProgress.followUp(task,a.conversationId)
-          if(event.kind!=='router.self-check'||member.workRole!=='investigation'||member.reportsFinal!==false||member.deliveryAt!==undefined
+          if(event.kind!=='router.self-check'||member.workRole!=='investigation'||member.reportsFinal!==false||member.deliveryAt!==undefined||member.followUpAt!==undefined
             ||!planned?.nextAt||planned.nextAt>event.selfCheck.occurrenceAt
             ||planned.investigation?.deadline===planned.nextAt
             ||planned.investigation&&reassessmentInFlight(planned.investigation.taskId))fail('ROUTER_PROGRESS_REASSESSMENT_STALE')
@@ -1500,7 +1536,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         for(const id of input.sourceRefs??[]){if(id!==source.sourceId){const context=read('sources',id);if(context.channel==='internal')fail('ROUTER_SOURCE_FORBIDDEN');sourceOf({sourceId:id,messageVersion:context.version,conversationId:source.groupId})}}
         const handoff=input.handoff===undefined?undefined:normalizeRouterHandoff(input.handoff)
         if(handoff!==undefined){if(!standalone)sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')}
-        const {workRole,reportsFinal,deliveryAt,...taskInput}=input
+        const {workRole,reportsFinal,deliveryAt,deliveryAtEstimated,followUpAt,...taskInput}=input
         const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
         if((parent||selfCheckParent)&&work.reportsFinal){
           for(const previous of rows('tasks').filter(item=>item.metadata?.work?.id===workId&&item.metadata.work.reportsFinal===true)){
@@ -1521,7 +1557,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }
         const result=reduce('task.create',{...taskInput,metadata:{...metadata,work,...check?{selfCheckParent:{eventId:check.eventId,taskId:check.taskId,requirementRevision:check.expectedRequirementRevision,controlRevision:check.expectedControlRevision}}:{}},...handoff===undefined?{}:{request:handoff},groupId:standalone||routerOwned?undefined:source.groupId,ownerActorId:source.actorId,sourceRefs:[...new Set([...(input.sourceRefs ?? []),source.sourceId])],operationId:a.operationId},`${commandId}:${input.taskId}`)
         const task=result.result.task
-        if(deliveryAt!==undefined)externalProgress.setDelivery(task,a.conversationId,deliveryAt)
+        if(deliveryAt!==undefined||followUpAt!==undefined)externalProgress.setDelivery(task,a.conversationId,{deliveryAt,deliveryAtEstimated,followUpAt})
         if(routerOwned)write('router_work_routes',{id:task.taskId,conversationId:conversation.id})
         task.arrangementRevision=1
         if(previousReporter&&work.reportsFinal)transferReuse(previousReporter,task)
@@ -1924,6 +1960,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(!selfCheckReviewCandidate(task)||selfScope(task)!==q.conversationId)return []
         const follow=externalProgress.followUp(task,q.conversationId)
         return [{taskId:id,title:task.title?.slice(0,160),deliveryAt:follow?.deliveryAt??null,reassessAt:follow?.nextAt??null,
+          ...follow?.deliveryAt&&follow.deliveryAtEstimated===true?{deliveryAtEstimated:true}:{},
           reassessmentTaskId:follow?.investigation?.taskId??null,reassessmentFor:follow?.investigation?.deadline??null,
           reassessmentRunning:follow?.investigation?reassessmentInFlight(follow.investigation.taskId):false,status:task.status,control:task.control,running:task.drained===false,
           recovering:task.recovering===true,updatedAt:task.updatedAt,changedSinceLastRound:!task.updatedAt||task.updatedAt>=check.selfCheck.activitySince,
@@ -2065,6 +2102,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           textPreview,truncated:payload.text.length>textPreview.length}
       })
       return {replies,nextCursor:hits.length>20?hits[19].sequence:null}
+    }
+    if(q.kind==='router.schedule-legacy-candidates'){
+      const event=read('router_inbox',required(q.eventId),true),origin=legacyReminder(event,q.legacyOrigin)
+      if(q.conversationId!==event.conversationId||!Array.isArray(q.keywords)||!q.keywords.length)
+        fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      const result=queryTaskIndex(db,{conversationId:origin.groupId,ownerActorId:origin.actorId,
+        keywords:q.keywords,offset:q.offset??0,limit:bounded(q.limit??10,20),includeRecentTerminal:true},{dependenciesReady})
+      return {...result,tasks:result.tasks.flatMap(({taskId,title,status,control,requirementRevision,controlRevision,drained})=>{
+        const task=scheduleGrantTask(legacyGrant(taskId,origin))
+        if(!task)return []
+        return [{taskId,title,status,control,requirementRevision,controlRevision,drained,delivered:taskGoalDelivered(task),
+          objective:evidenceText(task.objective,240)}]
+      })}
     }
     if(q.kind==='router.schedule-tasks'){
       const event=read('router_inbox',required(q.eventId),true)
