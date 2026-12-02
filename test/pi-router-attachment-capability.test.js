@@ -107,18 +107,24 @@ async function attachmentFixture(t,files=['chat-room'],holdCompletion=false,maxA
      taskId:task.taskId,requirementRevision:task.requirementRevision+Number(event.source.messageId==='import-stale'),path:event.source.messageId==='import-unreported'?'work/../materials/source.md':reportedPath,name:importName})
   }
   const sendId=event?.source.messageId
-  const legacySource=['retry-legacy-file','send-retracted-source'].includes(sendId)
+  const legacySource=['legacy-receipt-lookup','send-new-legacy-audience','send-retracted-source'].includes(sendId)
   const historyRequest=legacySource||['send-historical','retry-historical','send-wrong-source-version'].includes(sendId)
   const excluded=['send-other-room','send-wrong-version','send-wrong-path','send-wrong-recipient','send-wrong-source-version','send-retracted-source']
   if(sendId==='keep-original-private')return call('resident_router_settle',{
     operationId:'settle-'+sendId,eventIds:packet.events.map(row=>row.id),
     noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'Router chose not to send.',sourceQuote:event.source.text}]})
-  if(['send-existing','send-legacy-file','send-reported','send-bound-account','send-other-author','send-historical','retry-historical','retry-legacy-file',...excluded].includes(sendId)){
+  if(sendId==='legacy-receipt-lookup'){
+   if(result(body,'resident_reply_query'))return call('resident_router_settle',{operationId:'settle-'+sendId,eventIds:[event.id],
+    noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'Checked prior delivery.',sourceQuote:event.source.text}]})
+   const old=(await h.query('notification.list')).find(row=>row.payload.sourceRef?.messageId==='send-legacy-file')
+   return call('resident_reply_query',{sourceId:old.payload.sourceId})
+  }
+  if(['send-existing','send-legacy-file','send-reported','send-bound-account','send-other-author','send-historical','retry-historical','send-new-legacy-audience',...excluded].includes(sendId)){
    const fromReported=sendId!=='send-existing', task=await h.query('task.get',{taskId:fromReported?'task-reported':'task-private'})
    if(result(body,'resident_router_reply'))return call('resident_router_settle',{operationId:'settle-'+sendId,eventIds:packet.events.map(row=>row.id),
     noTaskDispositions:[{eventId:event.id,outcome:excluded.includes(sendId)?'context-only':'handled-inline',reason:'Request checked through Router.',sourceQuote:event.source.text}]})
    const original=historyRequest?(await h.query('notification.list')).find(row=>row.payload.sourceRef?.messageId===(legacySource?'send-legacy-file':'send-other-author')).payload:event.source
-   const recipient=sendId==='send-wrong-recipient'?'not-a-conversation-member':sendId==='send-other-author'?event.source.actorId:sendId==='send-bound-account'?task.ownerActorId:undefined
+   const recipient=sendId==='send-wrong-recipient'?'not-a-conversation-member':['send-other-author','send-new-legacy-audience'].includes(sendId)?event.source.actorId:sendId==='send-bound-account'?task.ownerActorId:undefined
    // Mint the ID used by a retained, source-keyed file reply via the real outbox.
    const operationId=sendId==='send-legacy-file'?JSON.stringify(['reported-file-reply',original.sourceId,event.messageVersion])
     :historyRequest&&!legacySource?'send-historical':sendId
@@ -400,12 +406,20 @@ test('the shared Router chooses existing file delivery for a current participant
  assert.equal(attempts.length,4)
  const legacyMessage=message('send-legacy-file','交付一份原件并保留旧来源键的回执。')
  const legacy=await deliver(legacyMessage,'delivered')
- await receive(message('retry-legacy-file','核对原回执，不重复发送。'))
- assert.equal(h.results.findLast(row=>row.name==='resident_router_reply').result.value.notification.id,legacy.find(row=>!row.payload.artifact).id)
+ await receive(message('legacy-receipt-lookup','核对原回执，不重复发送。'))
+ const receipt=h.results.findLast(row=>row.name==='resident_reply_query').result.value.replies
+ const oldParent=legacy.find(row=>!row.payload.artifact)
+ const oldFile=legacy.find(row=>row.payload.artifact)
+ assert.ok(receipt.some(row=>row.notificationId===oldParent.id&&row.state==='delivered'))
+ assert.deepEqual(receipt.find(row=>row.notificationId===oldFile.id).delivery.file.path,reportedPath)
+ assert.equal(attempts.length,6)
+ await receive(message('send-new-legacy-audience','引用原消息，这次请把同一份草稿发给我。','bob'))
+ await eventually(async()=>{const rows=await parts('send-legacy-file');return rows.length===4&&rows.every(row=>row.state==='delivered')},'Router made a new delivery using the legacy source')
+ assert.deepEqual(attempts.at(-2).envelope.recipientIds,['bob'])
  await receive({...legacyMessage,messageVersion:2,text:'[消息已撤回]',platformFlags:{retracted:true,retractedBy:'alice',retractedAt:new Date().toISOString()}})
  await receive(message('send-retracted-source','测试引用已撤回来源。'))
  assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_router_reply').result),/ROUTER_SOURCE_STALE/)
- assert.equal(attempts.length,6)
+ assert.equal(attempts.length,8)
  const final=await h.query('task.get',{taskId:original.taskId})
  assert.deepEqual([final.sessionId,final.completion],[original.sessionId,original.completion])
  assert.equal((await h.query('task.list')).length,1)
@@ -414,7 +428,7 @@ test('the shared Router chooses existing file delivery for a current participant
  const config={...h.config,resident:{taskSessions:{instanceId:'resident-router-fixture'}}}
  const {destination}=await backupTask(config,original.taskId,join(h.root,'backups','shared-router-file'))
  const sealed=await validateTaskArchive(destination)
- assert.equal(sealed.snapshot.ledger.tables.notifications.filter(row=>row.body.payload.taskDelivery?.reportedFiles).length,6)
+ assert.equal(sealed.snapshot.ledger.tables.notifications.filter(row=>row.body.payload.taskDelivery?.reportedFiles).length,8)
  assert.ok(sealed.manifest.files.some(row=>row.path.startsWith('outputs/')&&row.sha256===cleanupHash))
  const moved=structuredClone(sealed.snapshot.ledger)
  moved.tables.sources.find(row=>row.id===current.payload.sourceId).body.groupId='other-conversation'

@@ -1293,23 +1293,13 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   }
   async function prepareDirectReply(args,exec){
     const measure=(phase,run)=>exec?.agent.measurePhase?exec.agent.measurePhase(phase,run):run()
-    const source=args.source,selection=args.taskDelivery,kind=selection?'status':args.kind??'router-reply'
-    let notificationId=args.outboundId
+    const source=args.source,selection=args.taskDelivery,kind=selection?'status':args.kind??'router-reply',notificationId=args.outboundId
     const audience=notificationAudience(args)
     const explicitAudience=kind!=='platform-reply'&&audience.recipientActorIds!==undefined
     const boundTaskId=selection?.taskId??args.completionBinding?.taskId??args.blockedBinding?.taskId
     const finalReply=kind==='platform-reply'||!!selection||explicitAudience
     let explicitQuote=args.replyToSource===true
-    let previous=await measure('router-reply-lookup',()=>query('notification.get',{notificationId}))
-    if(!previous&&args.retainedOutboundId){
-      const retained=await query('notification.get',{notificationId:args.retainedOutboundId})
-      const old=retained?.payload.taskDelivery
-      // A different operation ID must not replay the same legacy file effect.
-      if(old?.taskId===selection.taskId&&old.requirementRevision===selection.requirementRevision
-        &&old.reportedFiles?.some(file=>selection.reportedFiles.some(chosen=>chosen.path===file.path))){
-        previous=retained;notificationId=retained.id
-      }
-    }
+    const previous=await measure('router-reply-lookup',()=>query('notification.get',{notificationId}))
     const channels=ctx.get('channels'),context=channels.groupContext(source.groupId)
     const transport=channels.transports.get(context?.channelId)
     const supportsQuote=transport?.capabilities?.quotedReplies?.includes(context?.type)
