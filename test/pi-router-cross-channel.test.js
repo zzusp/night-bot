@@ -468,6 +468,8 @@ for(const type of ['chat','chat-room'])test('blocked Work reports internally and
     tasks:[{taskId:'blocked-work',title:'复核日志',objective:'复核日志',requirements:[],handoff:'复核日志；缺日志时只向 Router 报告。'}],dependencies:[]})
   }
   if(event.taskEvent?.result?.action!=='blocked')return settle(event)
+  const systemText=requestText({messages:body.messages.filter(message=>message.role==='system')}).join('\n')
+  assert.match(systemText,/确需外部协助时[^\n]+resident_channel_search[^\n]+resident_channel_send/)
   taskEvent=event
   if(last==='resident_channel_send'){
    sends.push(lastResult(body))
