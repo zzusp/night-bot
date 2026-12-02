@@ -152,6 +152,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
   const room=(id,messageId,extra={})=>channelMessage(messageId,{conversationId:'room-'+id,senderId:id,...extra})
   const ids=['original-a','original-b'],timers=new Map(),scopes=new Map(),occurrences=new Map()
   let lostAck=false,loseNextAck=false,legacyDenied=false,revokedOccurrence
+  const boundResults=new Map()
   let unknownTimer,legacyCreationEvent,proofGate,secondDecisionEvent
   const toolResult=body=>{
     const content=body.messages.at(-1).content
@@ -212,6 +213,10 @@ test('bound schedules continue the original Work in two channel scopes, includin
       assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_|DYNAMIC_TASK_/)
       if(event.id===secondDecisionEvent)return {text:'Finished decision'}
       return settle(input)
+    }
+    if(event.kind==='task.completed'&&ids.includes(event.taskId)){
+      boundResults.set(event.id,{taskId:event.taskId,runSequence:event.taskEvent?.runSequence,schedule:event.schedule,
+        hasReview:requestText(body).join(' ').includes('按原目标审核这轮执行结果')})
     }
     if(event.kind!=='source.message'||!event.source)return settle(input)
     const {messageId,text}=event.source,source={sourceId:event.sourceId,messageVersion:event.messageVersion}
@@ -296,6 +301,17 @@ test('bound schedules continue the original Work in two channel scopes, includin
     assert.equal(actual.objective,original[i].objective)
   }
   assert.deepEqual([...occurrences.values()].sort(),ids)
+  for(const id of ids){
+    const work=[...boundResults.values()].filter(row=>row.taskId===id).sort((a,b)=>a.runSequence-b.runSequence)
+    assert.equal(work[0]?.runSequence,1)
+    assert.equal(work[0]?.schedule,undefined,'ordinary first run has no schedule')
+    assert.ok(work.length>1,'Router received a result from the scheduled continuation')
+    for(const row of work.slice(1)){
+      assert.equal(row.schedule?.scheduleId,timers.get(id))
+      assert.equal(row.schedule?.instruction,'Recheck the existing work without notifying anyone.')
+      assert.equal(row.hasReview,true)
+    }
+  }
   const info=await h.query('router.schedule-tasks',{conversationId:scopes.get(ids[0]),eventId:secondDecisionEvent})
   assert.equal(info.continuations.count,2,'Router explicitly chose two executions, with no extra timer delivery')
   assert.equal(info.tasks[0].status,'completed')
