@@ -23,7 +23,7 @@ const planPrompt=`NIGHT_BOT_DAILY_KNOWLEDGE_PLAN
 有匹配且确有新事实时，返回 {"action":"update","target":条目编号,"body":"仅要补充的新事实"}。补充默认保留已有正文；若有明确新决策纠正旧事实，用 before 提供旧正文中唯一、完整、连续的待替换片段，body 为替换文字。不得按消息较新就覆盖旧事实，也不要改名、移动索引、删除或改附件。不需要写日期和引用字段，系统会保留本轮经核验的来源。只输出 JSON。`
 
 const safe=(text,secrets)=>typeof text==='string'&&!containsSecret(text)&&!secrets.some(secret=>typeof secret==='string'&&secret&&text.includes(secret))
-const collisions=new Set(['SHARED_NAME_CONFLICT','SHARED_VERSION_CONFLICT','SHARED_OPERATION_CONFLICT','SHARED_SOURCE_STALE','SHARED_NOT_FOUND','SHARED_WITHDRAWN'])
+const obsolete=new Set(['SHARED_NAME_CONFLICT','SHARED_OPERATION_CONFLICT','SHARED_SOURCE_STALE','SHARED_NOT_FOUND','SHARED_WITHDRAWN'])
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 function entryExcerpt(body,query){
@@ -49,6 +49,41 @@ async function decide(model,input,prompt,schema,signal,infer){
 export async function curateDailyKnowledge({day,sources,read,write,check,resolve,secrets=[],signal,infer=officialReflectionText}){
  let pending=[],modelPromise
  const model=()=>modelPromise??=Promise.resolve().then(resolve)
+ async function apply(item,source){
+  signal?.throwIfAborted()
+  if(!await check(source))return
+  const found=await read({action:'search',kind:'knowledge',query:item.search,limit:6})
+  const entries=[]
+  let incomplete=found.hasMore===true
+  for(const {id,version} of found.matches){
+   const entry=await read({action:'read',id,version})
+   if(!safe(entry.body,secrets)){incomplete=true;continue}
+   entries.push({...entry,excerpt:entryExcerpt(entry.body,item.search)})
+  }
+  const decision=await decide(model,{day,source:{text:source.text,quote:item.quote,observedAt:source.timestamp},incomplete,
+   entries:entries.map(({name,indexPath,excerpt},i)=>({target:i+1,name,indexPath,body:excerpt.body,...excerpt.truncated?{truncated:true}:{}}))},planPrompt,edit,signal,infer)
+  if(decision.action==='skip'||!safe(decision.body,secrets))return
+  let request
+  if(decision.action==='publish'){
+   if(incomplete||![decision.name,...decision.indexPath].every(value=>safe(value,secrets))||entries.some(row=>row.name.normalize('NFKC').toLowerCase()===decision.name.normalize('NFKC').toLowerCase()))return
+   request={action:'publish',kind:'knowledge',name:decision.name,indexPath:decision.indexPath,keywords:[item.search],body:decision.body}
+  }else{
+   const target=entries[decision.target-1]
+   if(!target||target.body.includes(decision.body))return
+   const old=decision.before
+   if(old!==undefined&&(!((target.excerpt.spans??[target.excerpt.body]).some(span=>span.includes(old)))
+     ||target.body.indexOf(old)!==target.body.lastIndexOf(old)))return
+   const next=old===undefined?target.body+'\n\n'+decision.body:target.body.replace(old,()=>decision.body)
+   if(Buffer.byteLength(next)>32768)return
+   request={action:'update',kind:'knowledge',id:target.id,expectedVersion:target.version,body:next}
+  }
+  if(!await check(source))return
+  await write(request,{
+   operation:'daily-knowledge:'+digest([source.sourceId,source.version]),
+   source:{kind:'router-daily-knowledge',day,sourceId:source.sourceId,version:source.version,observedAt:source.timestamp},
+   validate:async()=>{signal?.throwIfAborted();if(!await check(source))throw failure('SHARED_SOURCE_STALE')},
+  })
+ }
  async function batch(rows){
   const input=rows.map(({text,timestamp},i)=>({source:i+1,text,observedAt:timestamp}))
   const {candidates:proposals}=await decide(model,{day,messages:input},scanPrompt,candidates,signal,infer)
@@ -56,41 +91,16 @@ export async function curateDailyKnowledge({day,sources,read,write,check,resolve
   for(const item of proposals){
    signal?.throwIfAborted()
    const source=rows[item.source-1]
-   if(!source||seen.has(item.source)||!source.text.includes(item.quote)||!safe(item.search,secrets)||!await check(source))continue
+   if(!source||seen.has(item.source)||!source.text.includes(item.quote)||!safe(item.search,secrets))continue
    seen.add(item.source)
-   try{
-    const found=await read({action:'search',kind:'knowledge',query:item.search,limit:6})
-    const entries=[]
-    let incomplete=found.hasMore===true
-    for(const {id,version} of found.matches){
-     const entry=await read({action:'read',id,version})
-     if(!safe(entry.body,secrets)){incomplete=true;continue}
-     entries.push({...entry,excerpt:entryExcerpt(entry.body,item.search)})
+   for(let attempt=0;;attempt++){
+    try{await apply(item,source);break}
+    catch(error){
+     if(obsolete.has(error.code))break
+     // Re-run the Router plan on the current entry, never replay the stale write.
+     if(error.code!=='SHARED_VERSION_CONFLICT'||attempt>0)throw error
     }
-    const decision=await decide(model,{day,source:{text:source.text,quote:item.quote,observedAt:source.timestamp},incomplete,
-     entries:entries.map(({name,indexPath,excerpt},i)=>({target:i+1,name,indexPath,body:excerpt.body,...excerpt.truncated?{truncated:true}:{}}))},planPrompt,edit,signal,infer)
-    if(decision.action==='skip'||!safe(decision.body,secrets))continue
-    let request
-    if(decision.action==='publish'){
-     if(incomplete||![decision.name,...decision.indexPath].every(value=>safe(value,secrets))||entries.some(row=>row.name.normalize('NFKC').toLowerCase()===decision.name.normalize('NFKC').toLowerCase()))continue
-     request={action:'publish',kind:'knowledge',name:decision.name,indexPath:decision.indexPath,keywords:[item.search],body:decision.body}
-    }else{
-     const target=entries[decision.target-1]
-     if(!target||target.body.includes(decision.body))continue
-     const old=decision.before
-     if(old!==undefined&&(!((target.excerpt.spans??[target.excerpt.body]).some(span=>span.includes(old)))
-       ||target.body.indexOf(old)!==target.body.lastIndexOf(old)))continue
-     const next=old===undefined?target.body+'\n\n'+decision.body:target.body.replace(old,()=>decision.body)
-     if(Buffer.byteLength(next)>32768)continue
-     request={action:'update',kind:'knowledge',id:target.id,expectedVersion:target.version,body:next}
-    }
-    if(!await check(source))continue
-    await write(request,{
-     operation:'daily-knowledge:'+digest([source.sourceId,source.version]),
-     source:{kind:'router-daily-knowledge',day,sourceId:source.sourceId,version:source.version,observedAt:source.timestamp},
-     validate:async()=>{signal?.throwIfAborted();if(!await check(source))throw failure('SHARED_SOURCE_STALE')},
-    })
-   }catch(error){if(!collisions.has(error.code))throw error}
+   }
   }
  }
  for await(const row of sources){
