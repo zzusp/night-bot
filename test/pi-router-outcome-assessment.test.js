@@ -7,11 +7,16 @@ import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 const call=(tool,args)=>({tool,args})
 const latestTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
 const settle=(events,extra={})=>call('resident_router_settle',{eventIds:events.map(e=>e.id),operationId:'settle:'+events.map(e=>e.id).join(','),...extra})
-for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining gap without reopening when no new evidence path exists':'Router uses review evidence to continue the same goal and sends only its final decision', {timeout:nativeTestTimeout(45000)},async t=>{
+for(const mode of ['review','blocked','direct'])test({
+ review:'Router uses review evidence to continue the same goal and sends only its final decision',
+ blocked:'Router reports a remaining gap without reopening when no new evidence path exists',
+ direct:'Router checks ordinary Work completion against the original acceptance goal without requiring a review',
+}[mode], {timeout:nativeTestTimeout(45000)},async t=>{
+ const noNewPath=mode==='blocked',requiresReview=mode!=='direct'
  const finalText=noNewPath?'格式 A 已通过，格式 B 缺少样本，无法确认。':'两种格式都通过了。'
- let source,rounds=0,sentFinal=false
+ let source,rounds=0,sentFinal=false,originalSessionId
  const reviewed=new Set()
- const h=await residentRouterHost(t,body=>{
+ const h=await residentRouterHost(t,async body=>{
   const texts=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
   if(texts.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
    const input=JSON.parse(body.messages.at(-1).content)
@@ -31,10 +36,17 @@ for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining g
   if(!events||['resident_router_settle','resident_task_outcome_review'].includes(last))return {text:'Done'}
   const result=events.find(row=>row.kind==='task.completed')
   if(result){
-   if(!result.outcomeAssessment)return call('resident_task_outcome_review',{eventId:result.id})
+   // 重开已使本轮完成证据失效；依据动作回执结清旧事件。
+   if(last==='resident_task_action')return settle(events)
+   if(requiresReview&&!result.outcomeAssessment)return call('resident_task_outcome_review',{eventId:result.id})
+   if(!requiresReview){
+    assert.equal(result.schedule,undefined)
+    assert.match(texts,/Work 的 complete 只表示这一轮执行结束/)
+    assert.match(texts,/有授权范围内可执行的下一步.*交回原 Work/)
+   }
    if(rounds===1){
-    if(last==='resident_task_action')return settle(events)
-    assert.ok(result.outcomeAssessment.review.gaps.some(gap=>gap.nextStep))
+    if(requiresReview)assert.ok(result.outcomeAssessment.review.gaps.some(gap=>gap.nextStep))
+    originalSessionId=(await h.query('task.get',{taskId:'two-formats'})).sessionId
     return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,sourceId:source.sourceId,messageVersion:source.messageVersion,handoff:'运行格式 B 的验收。',expectedRequirementRevision:1,expectedControlRevision:1})
    }
    if(last==='resident_router_reply'){sentFinal=true;return settle(events)}
@@ -53,7 +65,12 @@ for(const noNewPath of [false,true])test(noNewPath?'Router reports a remaining g
  await eventually(()=>sentFinal,'Router resumes original Work and sends only final result')
  await h.service.whenIdle()
  assert.equal(rounds,2)
- assert.equal(reviewed.size,2)
+ assert.equal(reviewed.size,requiresReview?2:0)
+ const finished=await h.query('task.get',{taskId:'two-formats'})
+ assert.equal(finished.status,'completed')
+ assert.equal(finished.runSequence,2)
+ assert.equal(finished.sessionId,originalSessionId)
+ assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),[false])
  assert.deepEqual(h.sent.map(x=>x.text),[finalText])
 })
 
