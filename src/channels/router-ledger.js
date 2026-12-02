@@ -1,3 +1,4 @@
+import {createExternalProgressLedger,externalProgressSchema} from './router-external-progress.js'
 import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES} from './router-lookup-constants.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,ROUTER_SELF_CHECK_INTERVAL,ROUTER_SELF_CHECK_BATCH_MS,ROUTER_SELF_CHECK_PAGE_SIZE,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,canReviewSelfCheckGroup,unavailableSelfCheckPage,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
@@ -31,12 +32,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS dynamic_dependency_pair ON dynamic_dependencie
 `
 const deliverableQueueRow = `json_extract(body,'$.state')='pending'
   AND json_extract(body,'$.deliveryHold') IS NULL AND json_extract(body,'$.sharedHold') IS NULL`
-const selfCheckQueueRow = `json_extract(body,'$.kind') IN ('router.self-check','router.self-check.completed')`
-export const routerPendingQueueIndex = `CREATE INDEX IF NOT EXISTS dynamic_router_pending_queue
+const selfCheckQueueRow = `json_extract(body,'$.kind') IN ('router.self-check','router.self-check.completed','router.external-progress.completed')`
+export const routerPendingQueueIndex = `DROP INDEX IF EXISTS dynamic_router_foreground_queue;
+DROP INDEX IF EXISTS dynamic_router_background_self_check_queue;
+CREATE INDEX IF NOT EXISTS dynamic_router_pending_queue
  ON dynamic_router_inbox(json_extract(body,'$.conversationId')) WHERE ${deliverableQueueRow};
-CREATE INDEX IF NOT EXISTS dynamic_router_foreground_queue
+CREATE INDEX IF NOT EXISTS dynamic_router_foreground_queue_v2
  ON dynamic_router_inbox(json_extract(body,'$.conversationId')) WHERE ${deliverableQueueRow} AND NOT ${selfCheckQueueRow};
-CREATE INDEX IF NOT EXISTS dynamic_router_background_self_check_queue
+CREATE INDEX IF NOT EXISTS dynamic_router_background_self_check_queue_v2
  ON dynamic_router_inbox(json_extract(body,'$.conversationId')) WHERE ${deliverableQueueRow} AND ${selfCheckQueueRow};
 CREATE INDEX IF NOT EXISTS dynamic_router_self_check_window
  ON dynamic_router_inbox(json_extract(body,'$.conversationId'),json_extract(body,'$.selfCheck.round'),json_extract(body,'$.selfCheck.readyAt'))
@@ -56,7 +59,7 @@ const selfCheckWorkCandidate=`json_extract(body,'$.control') IN ('active','pause
 const scheduleSourceId=(body="body")=>`json_extract(${body},'$.requestIdentity.routerSchedule.scheduleId')`
 const scheduleOccurrence=(body="body")=>`julianday(json_extract(${body},'$.requestIdentity.routerSchedule.occurrenceAt'))`
 const scheduleTaskOrigin=(body="body")=>`coalesce(json_extract(${body},'$.metadata.authorizationSourceId'),json_extract(${body},'$.sourceRefs[0]'))`
-export const routerOutcomeInspectionIndex = `CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
+export const routerOutcomeInspectionIndex = externalProgressSchema+`CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
  ON dynamic_sources(${scheduleSourceId()},${scheduleOccurrence()} DESC,id) WHERE ${scheduleSourceId()} IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_inbox
  ON dynamic_router_inbox(json_extract(body,'$.schedule.scheduleId')) WHERE json_extract(body,'$.kind')='router.schedule';
@@ -96,6 +99,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const read = (name, id, optional = false) => get(`dynamic_${name}`, id, optional)
   const write = (name, row) => put(`dynamic_${name}`, row)
   const changed = result => ({result, dispatchEligible:false})
+  const viewExternalTask=(id,scope)=>{
+    const task=read('tasks',id,true)
+    if(selfScope(task)!==scope)return
+    const source=task&&read('sources',outcomeOriginId(task),true)
+    if(!source||(scope===STANDALONE_SELF_CHECK_SCOPE?source.channel!=='web':source.groupId!==scope)||source.actorId!==task.ownerActorId||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source))return
+    return task
+  }
+  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue})
   // Dispatch scope is Router bookkeeping, not a Work channel or memory group.
   const workRoute=task=>task?.metadata?.routerOwned===true?read('router_work_routes',task.taskId,true):undefined
   const taskScope=task=>task?.metadata?.routerOwned===true?workRoute(task)?.conversationId:task?.conversationId??task?.groupId
@@ -454,7 +465,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
     }
     const dependencyReviewState=row.initialAssessment&&row.state==='pending'?initialReview(row).state:undefined
-    return {...row,source,...row.lookupResult?{lookupResult:projectedLookup(row)}:{},...dependencyReviewState?{dependencyReviewState}:{},...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent,...occurrences?.length>1?{scheduleOccurrences:occurrences}:{},...conclusion?{triageConclusion:conclusion}:{}}
+    return {...row,source,...row.externalProgress?{externalProgress:externalProgress.project(row)}:{},...row.lookupResult?{lookupResult:projectedLookup(row)}:{},...dependencyReviewState?{dependencyReviewState}:{},...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent,...occurrences?.length>1?{scheduleOccurrences:occurrences}:{},...conclusion?{triageConclusion:conclusion}:{}}
   }
   function dependencyRecheckTarget(a){
     const conversation=conversationOf(a)
@@ -819,6 +830,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return {...clock,nextAt:(clock.lastOccurrenceAt??clock.nextAt-2*60*60*1000)+ROUTER_SELF_CHECK_INTERVAL}
   }
   function command(kind, a, commandId) {
+    if(kind.startsWith('router.external-progress.'))return externalProgress.command(kind,a,commandId)
     if(kind==='router.self-check.tick'){
       if(!Number.isSafeInteger(a.now)||a.now<0)fail('ROUTER_SELF_CHECK_CLOCK')
       const prior=selfCheckClock()
@@ -910,18 +922,22 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const task=read('tasks',required(a.taskId),true),event=read('router_inbox',required(a.eventId),true)
         const lookup=event?.lookupResult?.lookupId&&read('router_actions',event.lookupResult.lookupId,true)?.result?.lookup
         const snap=lookup?.result?.snapshots?.find(item=>item.taskId===a.taskId)
+        const external=event?.kind==='router.external-progress.completed'
+        const evidence=external&&externalProgress.project(event)?.observations.find(row=>row.watchId===a.watchId&&row.taskId===a.taskId&&row.status==='changed')
         const incident=event?.kind==='task.inspection'&&event.taskEventId?readEvent(event.taskEventId):null
         if(selfScope(task)!==a.conversationId||!task||task.archivedAt
           ||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||event?.conversationId!==a.conversationId
           ||event.state!=='pending'||event.sharedHold||event.deliveryHold)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
-        if(incident){
+        if(external){
+          if(!evidence)fail('ROUTER_PROGRESS_CONTINUATION_SCOPE')
+        }else if(incident){
           if(a.conversationId!==STANDALONE_SELF_CHECK_SCOPE||incident.taskId!==task.taskId||incident.sessionId!==task.sessionId||incident.inspectionKey!==task.inspection?.key
             ||!inspectionIsCurrent(task)||!task.inspection?.pending||a.kind!=='resume')fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         }else if(event.kind!=='router.self-check.completed'||lookup?.state!=='completed'||lookup.conversationId!==a.conversationId
           ||lookup.selfCheckEventId!==event.selfCheck?.requestEventId||!event.selfCheck?.taskIds.includes(a.taskId)
           ||!lookup.taskIds.includes(a.taskId)||!snap)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
-          ||!incident&&(snap.requirementRevision!==task.requirementRevision||snap.controlRevision!==task.controlRevision
+          ||!incident&&!external&&(snap.requirementRevision!==task.requirementRevision||snap.controlRevision!==task.controlRevision
           ||snap.contextRevision!==(task.contextRevision??0)||snap.runSequence!==(task.runSequence??0)
           ||snap.status!==task.status||snap.leaseEpoch!==(task.leaseEpoch??0)))fail('DYNAMIC_TASK_REVISION_STALE')
         const sources=(task.sourceRefs??[]).map(id=>read('sources',id,true))
@@ -942,7 +958,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
         const resumeKey=hash([task.requirementRevision,task.contextRevision??0])
-        if(!inspected&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
+        if(!inspected&&!external&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
         if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const continuation=optionalContinuation(a.continuation,event.id)
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
@@ -957,8 +973,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }
         const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.self-check.resume',
           ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
-            ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}:{}}}:{})},commandId)
-        task.selfCheckResumeKey=resumeKey
+            ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}:{}}}:{})},commandId)
+        if(!external)task.selfCheckResumeKey=resumeKey
         saveTask(task)
         return changed({task,wakeId})
       })
@@ -1154,7 +1170,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             saveTask(task)
           }
           const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.schedule.resume',key:'wake:'+operationId,
-            payload:{routerScheduleEventId:event.id,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,...continuation?{routerContinuation:continuation}:{}}},commandId)
+            payload:{routerScheduleEventId:event.id,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,...continuation?{routerContinuation:continuation,contextRevision:task.contextRevision??0}:{}}},commandId)
           result=changed({task,wakeId})
         }
         event.continuations={count:(event.continuations?.count??0)+1,lastAccepted:{kind:a.kind,at:new Date().toISOString(),
@@ -1331,7 +1347,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.self-check.defer'){
       const conversation=conversationOf(a),event=read('router_inbox',required(a.eventId),true)
       if(conversation.sharedSessionId!==a.sessionId||event?.conversationId!==conversation.id||event.state!=='pending'
-        ||event.deliveryHold||event.sharedHold||!['router.self-check','router.self-check.completed'].includes(event.kind))fail('ROUTER_SELF_CHECK_DEFER_STALE')
+        ||event.deliveryHold||event.sharedHold||!['router.self-check','router.self-check.completed','router.external-progress.completed'].includes(event.kind))fail('ROUTER_SELF_CHECK_DEFER_STALE')
       event.reviewedPacketIds=[...new Set([...(event.reviewedPacketIds??[]),required(a.packetId)])]
       write('router_inbox',event)
       return changed({deferred:true})
@@ -1757,6 +1773,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
   }
   function query(q) {
+    if(q.kind.startsWith('router.external-progress.'))return externalProgress.query(q)
     if(q.kind==='router.follow-up.wake'){
       const key='follow-up:'+hash([q.scheduleId,q.occurrenceAt])
       return read('router_inbox','router-event:'+hash([q.conversationId,key]),true)??null

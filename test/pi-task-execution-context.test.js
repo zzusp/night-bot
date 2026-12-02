@@ -62,11 +62,11 @@ test('unmarked system and scheduled inputs retain their own instruction semantic
 })
 
 test('Router continuation projects only the claimed wake for the current task revision',()=>{
- const task={taskId:'original',objective:'Verify the candidate',requirementRevision:3,controlRevision:2,metadata:{routerOwned:true}}
- const wake=(kind,requirementRevision,controlRevision,eventId)=>({kind,payload:{requirementRevision,controlRevision,routerContinuation:{eventId,text:'Continue the original objective'}}})
+ const task={taskId:'original',objective:'Verify the candidate',requirementRevision:3,controlRevision:2,contextRevision:4,metadata:{routerOwned:true}}
+ const wake=(kind,requirementRevision,controlRevision,eventId,contextRevision=4)=>({kind,payload:{requirementRevision,controlRevision,contextRevision,routerContinuation:{eventId,text:'Continue the original objective'}}})
  const body=executionContext({task,wakes:[
   wake('task.reopen',2,2,'old-requirement'),wake('router.self-check.resume',3,1,'old-control'),
-  wake('task.wake',3,2,'unrecognized'),wake('router.schedule.resume',3,2,'current'),
+  wake('router.self-check.resume',3,2,'old-context',3),wake('task.wake',3,2,'unrecognized'),wake('router.schedule.resume',3,2,'current'),
  ]})
  assert.deepEqual(body.routerContinuation,[{eventId:'current',text:'Continue the original objective'}])
  assert.deepEqual(body.updates,[])

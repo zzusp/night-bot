@@ -384,7 +384,15 @@ model context is a snapshot, so current source versions must be rechecked before
 relying on facts after a later edit or withdrawal.
 
 
-### 定时任务
+#### 按任务核查外部进展
+
+Router 只有在原任务明确等待外部变化时，才登记等待条件、精确对象、可用的只读入口和下次检查时间。仍能推进的步骤不等外部反馈。小时自检按到期时间每页读 200 条，选择检查与下一次检查时间；没有整轮数量上限，也不默认扫仓库或任意 URL。历史任务从账本逐批辨认，没有可靠对象或入口就保留待确认，不假定已检查。
+
+Host 异步执行 Router 选中的读操作；相同会话、访问主体、读入口和对象共用一次在途读取。读取完整才接受新的版本标记，没变化只记账；不完整、超时、凭据不足和重启中断不推进版本。达到 Router 选的连续失败次数才返回一次失败回执。变更证据按任务各自回给 Router，任务版本变更、暂停或授权失效后旧回执不能续办。外部证据是数据，不是交办；是否续办、通知或确认交付由 Router 判断。
+
+默认可用的 `channel-message` 只读当前已接入会话中已知的精确消息（需渠道支持读取）。部署插件可通过 `channels.registerExternalProgressReader(id, {target, concurrency, read})` 提供其他只读入口；`read` 收到原会话、主体、精确对象与取消信号，由适配器执行自身访问控制。完整读取返回 `{complete:true,cursor,evidence}`，不完整返回 `{complete:false}`。cursor 是不含秘密的稳定观察标记；evidence 简短注明对象、可核对变化和来源，不传原始凭据。适配器的 concurrency 指实际接口容量，不限制整体巡检条数。核心不依赖特定平台、仓库或 webhook。
+
+## 定时任务
 
 定时任务属于统一 Router，没有默认通知渠道。创建时用 `at`（带时区的一次性时间）或
 `every_seconds`（至少 60 秒的固定周期），二选一。把触发后要做的事、结束条件和可选的通知会话写进提示词。
