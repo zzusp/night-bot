@@ -295,7 +295,7 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
  const active=new Set(),admitting=new Set(),physicalReads=new Map()
  const report=error=>jobs.warn?.(error?.code??'ROUTER_PROGRESS_ADMISSION_FAILED')
  const notify=rows=>{for(const row of rows??[])wake(row.conversationId,row.readyAt)}
- let submitting=0,closed=false
+ let submitting=0,closed=false,recovering,closing
  const turn=()=>new Promise(resolve=>setImmediate(resolve))
  const finish=async(id,status,value)=>{
   const complete=status==='complete'&&text(value?.cursor,400)&&text(value?.evidence,1800)
@@ -367,10 +367,24 @@ export function createExternalProgressJobs({ctx,command,query,wake}){
    return {accepted:args.watchIds.length-result.skipped.length,replayed,skipped:result.skipped}
    }finally{submitting--}
   },
-  async recover(){
-   for(const id of await query('router.external-progress.pending'))if(!submitting&&!admitting.size&&!active.has(id))await finish(id,'unavailable')
+  recover(){
+   if(closed)return Promise.resolve()
+   return recovering??=turn().then(async()=>{
+    if(closed)return
+    for(const id of await query('router.external-progress.pending')){
+      if(closed)return
+      if(!submitting&&!admitting.size&&!active.has(id))await finish(id,'unavailable')
+    }
+   }).finally(()=>{recovering=undefined})
   },
-  async close(){closed=true;await Promise.allSettled([...admitting]);await Promise.all([...queues.values()].map(queue=>queue.close()))},
+  close(){return closing??=(async()=>{
+   closed=true
+   // The caller may have scheduled recovery without awaiting it; it still owns
+   // any active ledger write until shutdown can safely release the store.
+   await Promise.allSettled([recovering,...admitting])
+   await Promise.all([...queues.values()].map(queue=>queue.close()))
+  })()},
+
  }
 }
 

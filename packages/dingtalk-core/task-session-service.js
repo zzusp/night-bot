@@ -2429,7 +2429,6 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         }catch(error){failures.set(outbound.outboundId,{id:outbound.outboundId,code:error.code??error.message})}
       }
       await readonlyLookups.recover()
-      await externalProgress?.recover()
       await residentRouter.recover({wait:waitForRouter,restoreIdleRouters})
       if(restoreIdleRouters)await routerSelfCheck()
       await syncRouterFailures()
@@ -2439,6 +2438,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
 
       void schedulePending()
       await deliverNotifications()
+      // The Router and channel startup must never wait for progress receipts.
+      // The background service coalesces recovery and joins its writes on close.
+      void externalProgress?.recover().catch(error=>ctx.logger.warn(error.code??'ROUTER_PROGRESS_RECOVERY_FAILED'))
       return { status:failures.size?'degraded':'ok', failures: [...failures.values()], recovery: pending }
     })().finally(() => { recovering = undefined })
   }
@@ -3014,8 +3016,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       materialShutdown.abort()
       await attempt(()=>Promise.allSettled(materialJobs.values()))
       await attempt(()=>nativeDws.close())
-      await attempt(()=>readonlyLookups.close())
       await attempt(()=>externalProgress?.close())
+      await attempt(()=>readonlyLookups.close())
       await attempt(()=>outcomeAssessment?.close())
       const counts = () => ({ observationPending: observationQueue.pending, tasks: inflightTasks.size, executions: inflightExecutions.size, groups: inflightGroups.size,
         notifications: inflightNotifications.size, admissions: admissions.size, sourceProjections: sourceProjections.size,

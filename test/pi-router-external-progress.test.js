@@ -443,3 +443,93 @@ test('late cached evidence is not refreshed by a new lease from the other path',
  assert.equal(event.evidence,'A new review was posted.')
  assert.deepEqual(Object.fromEntries(event.observations.map(row=>[row.taskId,row.canContinue])),{task:false,other:true})
 })
+
+test('cold Router receives and replies before the saved progress backlog drains',{timeout:nativeTestTimeout(50000)},async t=>{
+ const held=Promise.withResolvers()
+ const taskId='cold-progress-work'
+ const answer='Foreground reply after restart.'
+ let scope,flightId,drainCalls=0,returned,restored,oldEvidence
+ const h=await residentRouterHost(t,body=>{
+   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+   if(!input&&!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
+     if(workInput(body)&&last!=='task_result')return call('task_result',{decision:{action:'blocked',summary:'Waiting on the progress reader',evidence:[],limitations:[]}})
+     return {text:'Done'}
+   }
+   if(!input||last==='resident_router_settle')return {text:'Done'}
+   const row=input.events[0]
+   if(row.kind==='source.message'&&!last){
+     if(row.source.messageId==='cold-progress-original')return call('resident_task_plan',{operationId:'start-old-work',sourceId:row.sourceId,
+       messageVersion:row.messageVersion,dependencies:[],tasks:[{taskId,title:'Waiting Work',objective:'Verify updated evidence',requirements:[],handoff:'Verify updated evidence.'}]})
+     if(row.source.messageId==='cold-progress-foreground')return call('resident_router_reply',{operationId:'reply-before-drain',sourceId:row.sourceId,
+       messageVersion:row.messageVersion,text:answer})
+   }
+   if(row.kind==='router.external-progress.completed')oldEvidence=row.externalProgress.evidence
+   return call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(event=>event.id)})
+ },{config:{globalRouter:true},wrapStore:store=>({
+   ...store,async command(c){
+     if(c.kind==='router.external-progress.drain'&&c.args.flightId===flightId){
+       drainCalls++
+       await held.promise
+     }
+     return store.command(c)
+   },
+ })})
+ await h.receive(channelMessage('cold-progress-original'))
+ await h.service.whenIdle()
+ scope=h.host.ctx.channels.identity(channelMessage('cold-progress-original')).sessionId
+ const now=new Date().toISOString(),later=new Date(Date.now()+3600000).toISOString()
+ const generation=(await h.query('router.get',{conversationId:scope})).generation
+ const op=(name,args)=>h.store.command({kind:'router.external-progress.'+name,id:'cold-fixture:'+name,args:{conversationId:scope,generation,...args}})
+ const item=(await op('put',{taskId,key:'reply',reader:'test-reader',target:'test-target',waitingFor:'Wait for updated evidence',
+   nextAt:now,taskVersion:[1,1,0],expectedRevision:0})).result.watch
+ const [read]=(await op('claim',{watchIds:[item.id],now,nextAt:later,retryAt:later,notifyFailureAfter:1})).result.flights
+ flightId=read.id
+ await op('finish',{flightId,now,status:'complete',cursor:'saved-result',evidence:'Evidence saved before restart'})
+ const restart=h.restart({waitForRouter:false,restoreIdleRouters:true}).then(()=>{restored=true},error=>{returned=error})
+ try{
+   await eventually(()=>drainCalls===1||returned,'cold recovery reaches the gated saved write')
+   if(returned)throw returned
+   await eventually(()=>restored||returned,'cold readiness returns while the saved write is gated')
+   if(returned)throw returned
+   await h.service.recover({waitForRouter:false})
+   assert.equal(drainCalls,1,'periodic recovery joins the existing run rather than draining twice')
+   await h.receive(channelMessage('cold-progress-foreground'))
+   await eventually(()=>h.sent.some(message=>message.text===answer),'foreground reply before backlog completes')
+   assert.equal(oldEvidence,undefined)
+   assert.deepEqual(await h.query('router.external-progress.pending'),[flightId])
+ }finally{
+   held.resolve()
+   await restart
+ }
+ await eventually(()=>oldEvidence==='Evidence saved before restart','the saved evidence is delivered after the foreground')
+ assert.equal(drainCalls,1)
+ assert.deepEqual(await h.query('router.external-progress.pending'),[])
+ assert.equal(h.sent.filter(message=>message.text===answer).length,1)
+})
+
+test('closing background recovery releases the store only after the active receipt batch ends',async ()=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ let drains=0,closed=false
+ const service=createExternalProgressJobs({ctx:{get:()=>({})},
+   query:async()=>['first','leave-for-restart'],
+   command:async(kind)=>{
+     if(kind.endsWith('.finish'))return {result:{stored:true}}
+     assert.ok(kind.endsWith('.drain'))
+     drains++
+     entered.resolve()
+     await release.promise
+     return {result:{more:true,notifications:[]}}
+   },wake:()=>{},
+ })
+ const pending=service.recover()
+ await entered.promise
+ const closing=service.close().then(()=>{closed=true})
+ try{
+   await new Promise(resolve=>setImmediate(resolve))
+   assert.equal(closed,false)
+ }finally{release.resolve()}
+ await Promise.all([pending,closing])
+ assert.equal(drains,1,'leave undispatched receipt batches durable for the next boot')
+ await service.recover()
+ assert.equal(drains,1,'closed services do not restart background recovery')
+})
