@@ -9,7 +9,7 @@ import {inspectionHoldsExecution,inspectionIsCurrent,taskWaitIdentity,MIN_WAIT_R
 import {checkArrangementRange,queryArrangementHistory} from './router-arrangement-history.js'
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
-import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeOriginId,suppressChannelOutcome} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -2409,25 +2409,31 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!outcomeBinding(task,event,conversationId)||scheduledSource(task))return null
     const original=read('sources',outcomeOriginId(task),true)
     if(!activeChannelSource(original,conversationId))return null
-    const handoffs=outcomeHandoffSources(task,event).flatMap(ref=>{
+    const refs=outcomeHandoffSources(task,event,original.sourceId),sample=outcomeOverviewRefs(refs)
+    const validSource=ref=>{
       const source=read('sources',ref.sourceId,true)
-      return activeChannelSource(source,conversationId)&&source.version===ref.messageVersion?[{ref,source}]:[]
+      return activeChannelSource(source,conversationId)&&source.version===ref.messageVersion?source:null
+    }
+    const updates=sample.flatMap(ref=>{
+      const source=validSource(ref)
+      return source?[{sourceId:source.sourceId,version:source.version,...outcomeSourceExcerpt(source.text)}]:[]
     })
-    const updates=[...new Map(handoffs.filter(({source})=>source.sourceId!==original.sourceId)
-      .map(({source})=>[source.sourceId,{sourceId:source.sourceId,version:source.version,text:source.text}])).values()]
     const team=teamOutcome(task,event)
     const allowedTaskIds=[task.taskId,...(team?.members??[]).map(member=>member.taskId).filter(id=>id!==task.taskId)]
     const revisions=assessmentTaskRevisions(task)
-    const previousHandoff=handoffs.findLast(({ref})=>ref.requirementRevision===event.requirementRevision)?.ref
-    const evidence={...previousHandoff?.text?{workHandoff:previousHandoff.text}:{},eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
-      requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,text:original.text},updates,
+    const previousHandoff=outcomeOverviewRefs(outcomeHandoffSources(task,event)
+      .filter(ref=>ref.requirementRevision===event.requirementRevision)).findLast(validSource)
+    const handoff=previousHandoff?.text?outcomeSourceExcerpt(previousHandoff.text,4096):null
+    const evidence={...handoff?{workHandoff:handoff.text,...handoff.textTruncated?{workHandoffTruncated:true}:{}}:{},eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
+      requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,...outcomeSourceExcerpt(original.text)},updates,
+      ...sample.length<refs.length?{sourceHistory:{totalRefs:refs.length,nextOffset:0}}:{},
       ...event.scheduleOccurrences?.length?{scheduleOccurrences:event.scheduleOccurrences}:{},
       result:completionResultView(event.result??task.completion?.result??task.lastDecision),technicalFailure:event.brief?.technicalFailure??null,
       team,...row.assessmentReplacement?{unsentReply:{destinationName:row.assessmentReplacement.destinationName??null,
         attachmentCount:row.assessmentReplacement.attachmentCount??0,...row.assessmentReplacement.textAlreadyDelivered?{textAlreadyDelivered:true}:{}}}:{},
       allowedTaskIds,revisions,taskState:{status:task.status,drained:task.status==='completed'||task.drained,
         requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}}
-    return {key:hash(evidence),evidence}
+    return {key:hash(sample.length<refs.length?{evidence,sourceRefs:refs.map(({sourceId,messageVersion})=>[sourceId,messageVersion])}:evidence),evidence}
   }
   function crossChannelSourceCurrent(request,fileSelection){
     if(!request?.sourceId)return false

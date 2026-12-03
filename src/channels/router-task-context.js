@@ -1,3 +1,4 @@
+import {Buffer} from 'node:buffer'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {inspectionVersion} from '../tasks/inspection.js'
@@ -54,16 +55,43 @@ export function outcomeHandoffSources(task,event,originalSourceId){
  }
  return refs.reverse()
 }
-export async function outcomeReplyScope(query,conversationId,task,event,original){
+// Bounded original excerpts; no model or Host infers which instruction wins.
+export const OUTCOME_SOURCE_PREVIEW_BYTES=1024
+export const outcomeOverviewRefs=refs=>refs.length<=8?refs:[refs[0],...refs.slice(-3)]
+export function outcomeSourceExcerpt(value,max=OUTCOME_SOURCE_PREVIEW_BYTES){
+ const bytes=Buffer.from(value)
+ if(bytes.length<=max)return {text:value}
+ const count=Math.floor((max-7)/2)
+ const left=new TextDecoder().decode(bytes.subarray(0,count),{stream:true})
+ let start=bytes.length-count
+ while((bytes[start]&0xc0)===0x80)start++
+ return {text:left+' […] '+new TextDecoder().decode(bytes.subarray(start)),textTruncated:true}
+}
+async function outcomeSourceUpdates(query,conversationId,refs,max){
  const updates=[]
- for(const ref of outcomeHandoffSources(task,event,original.sourceId)){
+ for(const ref of refs){
   const source=await query('router.source-current',{conversationId,sourceId:ref.sourceId})
   if(source?.sourceId!==ref.sourceId||source.conversationId!==conversationId||source.version!==ref.messageVersion
     ||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||typeof source.text!=='string')continue
-  updates.push({sourceId:source.sourceId,messageVersion:source.version,text:source.text})
+  updates.push({sourceId:source.sourceId,messageVersion:source.version,...outcomeSourceExcerpt(source.text,max)})
  }
- return {outcomeEventId:event.id,sourceId:original.sourceId,messageVersion:original.version,text:original.text,
-  ...updates.length?{updates}:{}}
+ return updates
+}
+export async function outcomeReplyScope(query,conversationId,task,event,original,{maxPreviewBytes=OUTCOME_SOURCE_PREVIEW_BYTES}={}){
+ const refs=outcomeHandoffSources(task,event,original.sourceId),sample=outcomeOverviewRefs(refs)
+ const updates=await outcomeSourceUpdates(query,conversationId,sample,maxPreviewBytes)
+ const source=outcomeSourceExcerpt(original.text,maxPreviewBytes)
+ return {outcomeEventId:event.id,sourceId:original.sourceId,messageVersion:original.version,...source,
+  ...updates.length?{updates}:{},
+  ...sample.length<refs.length?{sourceHistory:{totalRefs:refs.length,nextOffset:0}}:{}}
+}
+export async function outcomeReplySourcePage(query,conversationId,task,event,original,{offset=0,limit=8}={}){
+ if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>12)
+  throw Object.assign(Error('ROUTER_TASK_PAGE_INVALID'),{code:'ROUTER_TASK_PAGE_INVALID'})
+ const refs=outcomeHandoffSources(task,event,original.sourceId)
+ const next=Math.min(offset+limit,refs.length)
+ return {outcomeEventId:event.id,items:await outcomeSourceUpdates(query,conversationId,refs.slice(offset,next),OUTCOME_SOURCE_PREVIEW_BYTES),
+  nextOffset:next<refs.length?next:null}
 }
 
 export function completionResultView(result){

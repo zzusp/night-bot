@@ -11,7 +11,7 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
  const taskId='conditional-reporting'
  const condition='准备好或确实需要我介入才说。'
  const final=finish==='ready'?'两个格式都已通过。':'格式 B 需要你提供验收样本。'
- let origin,rounds=0,reported=false
+ let origin,rounds=0,reported=false,pageStage=0
  const h=await residentRouterHost(t,async body=>{
   const texts=requestText(body).join('\n'),last=latestTool(body)
   if(requestTools(body).includes('task_result')){
@@ -46,6 +46,22 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
   const scoped=texts.split('\n').filter(line=>line.startsWith('{')).map(line=>{try{return JSON.parse(line)}catch{return null}}).findLast(value=>value?.taskOutcomeQuestions)
   assert.ok(scoped?.taskOutcomeQuestions?.some(item=>item.updates?.some(update=>update.text===condition)),'Router receives the original accepted reporting condition')
   if(rounds===2)return reopen(null,'continue-from-outcome')
+  if(pageStage===0){
+   pageStage++
+   return call('resident_task_query',{detail:'outcome-sources',outcomeEventId:'another-outcome'})
+  }
+  if(last==='resident_task_query'&&pageStage===1){
+   assert.match(body.messages.at(-1).content,/ROUTER_TASK_FORBIDDEN/)
+   pageStage++
+   return call('resident_task_query',{detail:'outcome-sources',outcomeEventId:result.taskEventId,offset:0,limit:1})
+  }
+  if(last==='resident_task_query'&&pageStage===2){
+   const page=JSON.parse(body.messages.at(-1).content)
+   assert.equal(page.outcomeEventId,result.taskEventId)
+   assert.equal(page.items[0].text,condition)
+   assert.equal(page.nextOffset,null)
+   pageStage++
+  }
   if(last==='resident_router_reply'){reported=true;return settle(events)}
   return call('resident_router_reply',{operationId:'closing',sourceId:origin.sourceId,messageVersion:origin.messageVersion,outcomeEventId:result.taskEventId,text:final})
  },{config:{globalRouter:true},strictModelDecisions:true})
@@ -59,6 +75,7 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
  await eventually(()=>reported,'conditional reporting sends only once the result is ready or truly blocked')
  await h.service.whenIdle()
  assert.equal(rounds,3)
+ assert.equal(pageStage,3)
  assert.equal((await h.query('task.get',{taskId})).metadata.routerReplyScopeSince,1)
  assert.deepEqual(h.sent.map(row=>row.text),['格式 A 已验。',final])
 })
