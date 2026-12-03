@@ -22,7 +22,7 @@ const readerConcurrency=Math.min(8,Math.max(1,availableParallelism()))
 const group=watch=>hash([watch.conversationId,watch.actorId,watch.reader,watch.target])
 const openTask=task=>!!task&&task.control==='active'&&!task.archivedAt
   &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired&&
-  (task.status==='active'||task.status==='completed'&&!task.completion?.goalDeliveredAt)
+  (task.status==='active'||task.status==='completed'&&!task.completion?.goalDeliveredAt&&!task.completion?.internalSettledAt)
 const nextStepRecord=value=>{
  if(value===null)return null
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['action','owner','expectedAt','estimated','waitingFor'].includes(key))
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS dynamic_task_progress_followup(
 
 // Persist addresses and evidence, not business decisions. All timing and
 // disposition inputs originate with the Router; no provider runs on a clock.
-export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,deliveryWindow=()=>({})}){
+export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,reviewEvidenceKey,deliveryWindow=()=>({})}){
  const read=id=>{const row=db.prepare('SELECT body FROM dynamic_external_progress WHERE id=?').get(id);return row&&JSON.parse(row.body)}
  const save=w=>db.prepare(`INSERT INTO dynamic_external_progress(id,scope,due,flight,read_key,body) VALUES (?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET due=excluded.due,flight=excluded.flight,read_key=excluded.read_key,body=excluded.body`).run(w.id,w.conversationId,w.nextAt,w.flight?.id??null,group(w),JSON.stringify(w))
@@ -108,6 +108,14 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
  }
  return {
   followUp,
+  hasDueWatch(task,scope,at){
+   if(!openTask(task))return false
+   for(const {body} of db.prepare(`SELECT body FROM dynamic_external_progress WHERE scope=?
+     AND json_extract(body,'$.taskId')=? AND due<=? AND flight IS NULL`).iterate(scope,task.taskId,at)){
+    if(valid(JSON.parse(body)))return true
+   }
+   return false
+  },
   consumeReading(evidence){
    if(!evidence.readId)return
    if(!db.prepare('INSERT OR IGNORE INTO dynamic_external_progress_consumed(read_id,task_id) VALUES (?,?)')
@@ -117,6 +125,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
    if(typeof deliveryAtEstimated!=='undefined'&&typeof deliveryAtEstimated!=='boolean')fail('ROUTER_PROGRESS_INVALID')
    const goal=progressGoalKey(task)
    setFollowUp(task.taskId,{conversationId:scope,taskVersion:version(task),taskGoal:goal,
+     ...(nextStep||followUpAt)&&reviewEvidenceKey?{plannedEvidenceKey:reviewEvidenceKey(task,scope)}:{},
      ...nextStep!==undefined?{nextStep:nextStepRecord(nextStep)}:{},
      ...followUpAt!==undefined?{nextAt:zonedStamp(followUpAt)}:{},
      ...deliveryAt!==undefined?{deliveryAt:zonedStamp(deliveryAt),deliveryGoal:goal,deliveryRequirement:task.requirementRevision,
@@ -154,6 +163,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     if(a.nextAt===undefined&&a.deliveryAt===undefined&&a.nextStep===undefined||a.deliveryAtEstimated!==undefined&&(typeof a.deliveryAtEstimated!=='boolean'||typeof a.deliveryAt!=='string'))fail('ROUTER_PROGRESS_INVALID')
     const prior=followUp(task,a.conversationId)
     const record={...prior,conversationId:a.conversationId,taskVersion:a.taskVersion,taskGoal:progressGoalKey(task),
+      ...(a.nextAt!==undefined||a.nextStep!==undefined)&&reviewEvidenceKey?{plannedEvidenceKey:reviewEvidenceKey(task,a.conversationId)}:{},
       ...a.nextStep!==undefined?{nextStep:nextStepRecord(a.nextStep)}:{},
       ...(a.nextAt===undefined?{}:{nextAt:zonedStamp(a.nextAt)}),
       ...(a.deliveryAt===undefined?{}:{deliveryAt:a.deliveryAt===null?null:zonedStamp(a.deliveryAt),deliveryGoal:progressGoalKey(task),deliveryRequirement:task.requirementRevision,deliveryAtEstimated:a.deliveryAtEstimated===true})}
@@ -421,7 +431,7 @@ export function externalProgressTools({service,conversationId,generation,query,c
   {name:'resident_external_progress_readers',description:'列出已配置的只读外部核查入口。没有合适入口时记录缺项，不猜对象、不调用写工具。',
     isConcurrencySafe:()=>true,parameters:schema([],{}),execute:async(_,exec)=>{await current(exec);return {readers:service.readers(conversationId)}}},
   mutator(async args=>(await command('router.external-progress.follow-up',{...scope,...args},'progress-follow-up:'+hash([conversationId,args.operationId]))).result,
-   {name:'resident_progress_follow_up',description:'为未交付任务记录独立的重新摸底时间（ISO 时间，小时自检到点时展示）；即使没有外部核查入口也可登记。只有实际推进交付、已经派出本次摸底，或明确调整原计划才改时间，不因旧对象有更新、检查失败或返回无变化而推迟。deliveryAt 单独记录用户明确要求的交付时间（ISO 含时区，从原消息的日期和渠道时区解读；用户取消时传 null），不等于下次重新摸底时间。补记 Router 自己预估的时间才传 deliveryAtEstimated=true，用户给定的时间不标为预估。三者可独立修改。nextStep 记具体动作、负责人、预计时间（ISO 含时区）、是否预估及可选等待条件；传 null 清除。taskVersion 依次为需求、控制、上下文版本。',
+   {name:'resident_progress_follow_up',description:'为未交付任务记录独立的重新摸底时间（ISO 时间，小时自检到点时展示）；即使没有外部核查入口也可登记。只有实际推进交付、已经派出本次摸底，或明确调整原计划才改时间，不因旧对象有更新、检查失败或返回无变化而推迟。deliveryAt 单独记录用户明确要求的交付时间（ISO 含时区，从原消息的日期和渠道时区解读；用户取消时传 null），不等于下次重新摸底时间。补记 Router 自己预估的时间才传 deliveryAtEstimated=true，用户给定的时间不标为预估。三者可独立修改。nextStep 记具体动作、时间（ISO 含时区）、是否预估及可选等待条件；owner 依据任务记录确认执行人或匹配已有角色，不猜人。不替外部人员承诺完成时间，等待外部依赖时 expectedAt 是最晚复查时间；传 null 清除。taskVersion 依次为需求、控制、上下文版本。',
     parameters:schema(['operationId','taskId','taskVersion'],{operationId:short(250),taskId:short(300),nextAt:short(40),nextStep:nextStepParameters,deliveryAt:{anyOf:[short(40),{type:'null'}]},deliveryAtEstimated:{type:'boolean'},taskVersion:{type:'array',items:integer,minItems:3,maxItems:3}})}),
   mutator(async args=>{
     if(!service.readers(conversationId).some(reader=>reader.id===args.reader))fail('ROUTER_PROGRESS_READER_UNAVAILABLE')

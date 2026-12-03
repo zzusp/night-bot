@@ -1,3 +1,4 @@
+import {taskIsClosed} from '../tasks/lifecycle-status.js'
 import {createExternalProgressLedger,externalProgressSchema,progressGoalKey} from './router-external-progress.js'
 import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES} from './router-lookup-constants.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
@@ -63,7 +64,10 @@ const selfCheckWorkCandidate=`json_extract(body,'$.control') IN ('active','pause
 const scheduleSourceId=(body="body")=>`json_extract(${body},'$.requestIdentity.routerSchedule.scheduleId')`
 const scheduleOccurrence=(body="body")=>`julianday(json_extract(${body},'$.requestIdentity.routerSchedule.occurrenceAt'))`
 const scheduleTaskOrigin=(body="body")=>`coalesce(json_extract(${body},'$.metadata.authorizationSourceId'),json_extract(${body},'$.sourceRefs[0]'))`
-export const routerOutcomeInspectionIndex = externalProgressSchema+`CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
+export const routerOutcomeInspectionIndex = externalProgressSchema+`CREATE TABLE IF NOT EXISTS dynamic_task_routine_review(
+ task_id TEXT PRIMARY KEY, evidence_key TEXT NOT NULL, reviewed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
  ON dynamic_sources(${scheduleSourceId()},${scheduleOccurrence()} DESC,id) WHERE ${scheduleSourceId()} IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_inbox
  ON dynamic_router_inbox(json_extract(body,'$.schedule.scheduleId')) WHERE json_extract(body,'$.kind')='router.schedule';
@@ -110,7 +114,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!source||(scope===STANDALONE_SELF_CHECK_SCOPE?source.channel!=='web':source.groupId!==scope)||source.actorId!==task.ownerActorId||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source))return
     return task
   }
-  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,
+  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,reviewEvidenceKey:routineReviewKey,
     deliveryWindow:(scope,round,now)=>selfCheckDeliveryWindow({conversationId:scope,selfCheckEventId:round},now,150, true)})
   // Dispatch scope is Router bookkeeping, not a Work channel or memory group.
   const workRoute=task=>task?.metadata?.routerOwned===true?read('router_work_routes',task.taskId,true):undefined
@@ -416,7 +420,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||current.some((item,index)=>item.condition!==dependencies[index].condition)
           ||original?.dependencies.some((item,index)=>item.condition!==sourceArrangement.dependencies[index].condition)
         const eligible=!truncated&&!!(request.trim()||objective.trim())&&!task.archivedAt&&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
-          &&!['failed','cancelled'].includes(task.status)&&['create','task.supplement','task.revise','task.reopen','task.resume','task.arrange','task.control'].includes(link.relation)
+          &&task.status!=='failed'&&!taskIsClosed(task)&&['create','task.supplement','task.revise','task.reopen','task.resume','task.arrange','task.control'].includes(link.relation)
         return [{taskId:task.taskId,relation:link.relation,status:task.status,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,
           title,objective,request,sourceExcerpt:anchor,requirements:requirementPreviews,arrangementRevision:task.arrangementRevision??1,dependencies,
           ...sourceArrangement?{sourceArrangement}:{},truncated:!!truncated,eligible}]
@@ -513,6 +517,25 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&event.requirementRevision===task.requirementRevision&&event.controlRevision===task.controlRevision
       &&proof?.investigationTaskId===id&&proof.taskId===row.externalProgress.reassessment.taskId
       &&(!binding||binding.taskId===id&&binding.completionEventId===event.id)?task:null
+  }
+  function internalReviewTask(row){
+    if(row?.kind!=='task.completed'||!row.taskId)return null
+    const task=read('tasks',row.taskId,true),event=row.taskEventId&&readEvent(row.taskEventId)
+    return task?.metadata?.internalReview===true&&outcomeBinding(task,event,row.conversationId)?task:null
+  }
+  function archiveInternalReview(task,row){
+    if(!task||task.completion.internalSettledAt)return
+    task.completion.internalSettledAt=new Date().toISOString()
+    saveTask(task)
+    const proof=task.metadata.progressReassessment??task.metadata.internalReviewParent
+    const parent=proof&&read('tasks',proof.taskId,true)
+    if(!parent||selfScope(parent)!==row.conversationId||parent.archivedAt||parent.archiveRestoreHold||parent.archiveRestore?.reviewRequired
+      ||proof.goalKey!==progressGoalKey(parent))return
+    // A continuation can already have advanced the task revision; keep the
+    // reference with the version actually investigated, not as current proof.
+    const evidence={taskId:task.taskId,completionCommandId:task.completion.commandId,eventId:row.id,taskVersion:proof.taskVersion}
+    parent.internalReviewEvidence=[...(parent.internalReviewEvidence??[]).filter(item=>item.taskId!==task.taskId),evidence].slice(-20)
+    saveTask(parent)
   }
   function externalEvidence(row){
     const internal=internalReassessment(row)
@@ -646,7 +669,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     task.metadata={...task.metadata,routerInputPolicy:'source-only-v1',...quote?{routerSourceSelection:{sourceId:source.sourceId,messageVersion:source.version,quote}}:{}}
   }
   function dependenciesReady(task) {
-    return rows('dependencies').filter(row => row.taskId === task.taskId).every(row => {
+    return all('dynamic_dependencies',"WHERE json_extract(body,'$.taskId')=?",[task.taskId]).every(row => {
       const prior = read('tasks',row.prerequisiteTaskId,true), authorization = read('sources',row.authorizationSourceId,true)
       return row.state === 'satisfied' && !row.archiveRestoreHold && row.requirementRevision === task.requirementRevision
         && row.controlRevision === task.controlRevision && row.arrangementRevision === (task.arrangementRevision ?? 1)
@@ -716,7 +739,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       // 普通等待只保留审计；已排空的技术失败复用自己的巡检事件回报。
       const inspectionReport=event.kind==='task.blocked'&&event.resultSource!=='pi-task-result'&&(task.technicalFailure||task.sessionFailure
         ||task.lastDecision?.limitations?.some(code=>['TASK_SESSION_NO_SUBMISSION','TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))
-      if(event.kind==='task.waiting'||inspectionReport||event.kind==='task.completed'&&task.metadata?.work?.reportsFinal===false
+      if(event.kind==='task.waiting'||inspectionReport||event.kind==='task.completed'&&task.metadata?.work?.reportsFinal===false&&!task.metadata?.internalReview
         &&!rows('dependencies').some(dependency=>dependency.prerequisiteTaskId===task.taskId))return
       return enqueue(conversationId,event.id,{kind:event.kind,taskId:task.taskId,taskEventId:event.id,...outcome?{trackOutcome:true}:{},...outcomePolicy})
     }
@@ -886,8 +909,49 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     saveTask(current)
     return result
   }
+  function routineReviewKey(task,scope){
+    const eventId=task.completion?.commandId&&'task-completed:'+task.completion.commandId
+    const row=eventId&&read('router_inbox','router-event:'+hash([scope,eventId]),true)
+    const noticeId=row?.outcomeDisposition?.notificationId
+    const notice=noticeId&&read('notifications',noticeId,true)
+    return hash([task.requirementRevision,task.controlRevision,task.contextRevision??0,
+      task.status,task.runSequence,task.leaseEpoch,!!task.drained,!!task.recovering,task.lastDecision?.at,
+      task.completion?.commandId,task.inspection?.key,!!task.inspection?.pending,dependenciesReady(task),task.internalReviewEvidence,
+      notice?.state,notice?.deliveredAt])
+  }
+  function routineReviewDue(task,scope,at,follow){
+    if(externalProgress.hasDueWatch(task,scope,at))return true
+    const evidenceKey=routineReviewKey(task,scope)
+    const reviewed=db.prepare('SELECT evidence_key,reviewed_at FROM dynamic_task_routine_review WHERE task_id=?').get(task.taskId)
+    if(reviewed?reviewed.evidence_key!==evidenceKey:follow?.plannedEvidenceKey&&follow.plannedEvidenceKey!==evidenceKey)return true
+    const deadlines=[follow?.nextAt,follow?.nextStep?.expectedAt,
+      task.inspection?.nextCheckAt??task.lastDecision?.decision?.until].filter(Boolean)
+    // No recorded next step gets one review. A scheduled check wakes once
+    // when due, or sooner when facts reviewed last time have changed.
+    if(deadlines.some(deadline=>Date.parse(deadline)<=Date.parse(at)&&Date.parse(deadline)>Date.parse(reviewed?.reviewed_at??'1970-01-01')))return true
+    return !reviewed&&(!deadlines.length||!!task.inspection?.pending)
+  }
+  function recordRoutinePage(event,snapshot){
+    for(const [id,key] of snapshot??[]){
+      const task=read('tasks',id,true)
+      if(!selfCheckReviewCandidate(task)||selfScope(task)!==event.conversationId)continue
+      if(routineReviewKey(task,event.conversationId)!==key)continue
+      db.prepare(`INSERT INTO dynamic_task_routine_review(task_id,evidence_key,reviewed_at) VALUES (?,?,?)
+        ON CONFLICT(task_id) DO UPDATE SET evidence_key=excluded.evidence_key,reviewed_at=excluded.reviewed_at
+        WHERE excluded.reviewed_at>=dynamic_task_routine_review.reviewed_at`).run(id,key,event.selfCheck.occurrenceAt)
+    }
+  }
   function* selfCheckWorkPages(){
+    // Read scheduling facts, not the potentially large task body or transcript.
+    const taskFields=['taskId','status','control','ownerActorId','requirementRevision','controlRevision','contextRevision',
+      'arrangementRevision','runSequence','leaseEpoch','drained','recovering','internalReviewEvidence']
+    const fields=taskFields.map(key=>`'${key}',json_extract(dynamic_tasks.body,'$.${key}')`).join(',')
+    const path=key=>`json_extract(dynamic_tasks.body,'$.${key}')`
     const page=db.prepare(`SELECT id,
+      json_object(${fields},'lastDecision',json_object('at',${path('lastDecision.at')},'decision',json_object('until',${path('lastDecision.decision.until')})),
+       'completion',json_object('commandId',${path('completion.commandId')}),
+       'inspection',json_object('key',${path('inspection.key')},'pending',${path('inspection.pending')},
+          'nextCheckAt',${path('inspection.nextCheckAt')})) AS taskFacts,
       coalesce(CASE WHEN json_extract(dynamic_tasks.body,'$.metadata.routerOwned')=1
        THEN (SELECT json_extract(route.body,'$.conversationId') FROM dynamic_router_work_routes route WHERE route.id=dynamic_tasks.id)
        ELSE coalesce(json_extract(dynamic_tasks.body,'$.conversationId'),json_extract(dynamic_tasks.body,'$.groupId')) END,
@@ -949,14 +1013,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const nextAt=a.now+ROUTER_SELF_CHECK_INTERVAL
       write('router_upgrade_audit',{id:ROUTER_SELF_CHECK_CLOCK,nextAt,intervalMs:ROUTER_SELF_CHECK_INTERVAL,...prior?{lastOccurrenceAt:a.now}:{}})
       if(!prior)return changed({nextAt,conversations:[]})
-      const scoped=new Map()
+      const scoped=new Map(),until=new Date(a.now).toISOString()
       for(const page of selfCheckWorkPages())for(const row of page){
         if(!row.scope)continue
+        const {taskFacts,...candidate}=row,task=JSON.parse(taskFacts)
+        if(!routineReviewDue(task,row.scope,until,externalProgress.followUp(task,row.scope)))continue
         if(!scoped.has(row.scope))scoped.set(row.scope,[])
-        scoped.get(row.scope).push(row)
+        scoped.get(row.scope).push(candidate)
       }
       const since=new Date(prior.lastOccurrenceAt??a.now-ROUTER_SELF_CHECK_INTERVAL).toISOString()
-      const until=new Date(a.now).toISOString()
       // Recent ingress/outcome activity also gets reviewed when no Work is open.
       for(const page of selfCheckRecentPages(since,until))for(const {conversationId} of page){
         if(conversationId&&!scoped.has(conversationId))scoped.set(conversationId,[])
@@ -1000,6 +1065,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       return operation(a,()=>{
         const task=read('tasks',required(a.taskId),true),row=read('router_inbox',required(a.eventId),true)
         const event=row?.taskEventId&&readEvent(row.taskEventId)
+        const completion=task?.completion
+        const currentCompletion=completion&&['requirementRevision','controlRevision','contextRevision','leaseEpoch','runSequence']
+          .every(key=>(completion[key]??0)===(task[key]??0))
         const snap=row?.kind==='router.self-check.completed'&&row.lookupResult?.state==='completed'
           &&row.lookupResult.snapshots?.find(item=>item.taskId===a.taskId)
         const fromReview=task&&snap&&selfScope(task)===a.conversationId
@@ -1014,7 +1082,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             const source=sourceOf({...a,sourceId:row.sourceId,messageVersion:row.messageVersion})
             return source.channel!=='internal'&&!source.retracted&&sourceMessageEvent(source)?.id===row.id
           })()
-        if(!task||task.status!=='completed'||!task.completion||!task.drained||task.control!=='active'||task.archivedAt
+        if(!task||task.status!=='completed'||!currentCompletion||completion.internalSettledAt||!task.drained||task.control!=='active'||task.archivedAt
+          ||task.metadata?.internalReview||task.metadata?.progressReassessment
           ||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||row?.conversationId!==a.conversationId
           ||row.state!=='pending'||row.sharedHold||row.deliveryHold
           ||!(fromSource||fromReview||fromCheck||row.kind==='router.external-progress.completed'&&externalEvidence(row).reassessment?.taskId===task.taskId
@@ -1031,6 +1100,28 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           write('router_inbox',row)
         }
         return changed({task})
+      })
+    }
+
+    if(kind==='router.task-close'){
+      conversationOf(a)
+      return operation(a,()=>{
+        const task=read('tasks',required(a.taskId),true),row=read('router_inbox',required(a.eventId),true)
+        const version=[task?.requirementRevision,task?.controlRevision,task?.contextRevision??0]
+        const snap=row?.kind==='router.self-check.completed'&&row.lookupResult?.state==='completed'
+          &&row.lookupResult.snapshots?.find(item=>item.taskId===a.taskId)
+        const matchingReview=task&&snap&&lookupSnapshotMatches(task,snap)
+        const reviewedPage=task&&row?.kind==='router.self-check'&&row.selfCheckPageWork?.some(([id,key])=>id===a.taskId&&key===routineReviewKey(task,a.conversationId))
+        const originalResult=row?.taskEventId&&outcomeBinding(task,readEvent(row.taskEventId),a.conversationId)
+        if(!selfCheckReviewCandidate(task)||selfScope(task)!==a.conversationId||!task.drained||task.recovering
+          ||row?.conversationId!==a.conversationId||row.state!=='pending'||row.sharedHold||row.deliveryHold
+          ||!(matchingReview||reviewedPage||originalResult)||!Array.isArray(a.taskVersion)||a.taskVersion.length!==3
+          ||!version.every((part,i)=>a.taskVersion[i]===part)||typeof a.reason!=='string'||!a.reason.trim()||a.reason.length>1024)
+          fail('ROUTER_TASK_CLOSE_STALE')
+        const pending=blockers(task.taskId)
+        if(pending.operations.length||pending.executions.length)fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
+        return reduce('task.control',{taskId:task.taskId,control:'cancelled',closeKind:'not-pursuing',reason:a.reason,
+          expectedControlRevision:task.controlRevision,operationId:a.operationId},commandId,{routerScheduling:true})
       })
     }
 
@@ -1528,7 +1619,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const previous=event.selfCheckScanOffset??0,requested=a.offset??0
       if(!Number.isSafeInteger(requested)||requested<0||requested>previous&&(requested!==previous+selfCheckPageSize||requested>=event.selfCheck.taskIds.length))fail('ROUTER_SELF_CHECK_PAGE_STALE')
       const offset=Math.max(previous,requested)
-      if(offset!==previous){event.selfCheckScanOffset=offset;write('router_inbox',event)}
+      if(offset!==previous)recordRoutinePage(event,event.selfCheckPageWork)
+      if(offset!==previous||!event.selfCheckPageWork){
+        event.selfCheckScanOffset=offset
+        event.selfCheckPageWork=event.selfCheck.taskIds.slice(offset,offset+selfCheckPageSize).flatMap(id=>{
+          const task=read('tasks',id,true)
+          return selfCheckReviewCandidate(task)&&selfScope(task)===event.conversationId
+            ?[[id,routineReviewKey(task,event.conversationId)]]:[]
+        })
+        write('router_inbox',event)
+      }
       return changed({offset})
     }
     if(kind==='router.self-check.defer'){
@@ -1617,6 +1717,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(reuse?.reused)return changed(reuse.reused)
       const related=relatedPlan(a,conversation,source)
       const created=[]
+      const internalReview=a.tasks.some(task=>task.internalReview===true)
+      if(internalReview&&(a.tasks.length!==1||a.tasks[0].workRole!=='investigation'||a.tasks[0].reportsFinal!==false
+        ||a.peerRequestEventId!==undefined||a.dependencies?.length||a.reusableObjective!==undefined||check?.progressReassessment))
+        fail('ROUTER_WORK_PLAN_INVALID')
+      const reviewOf=a.tasks[0].internalReviewOf
+      let internalReviewParent=selfCheckParent
+      if(a.tasks.some(task=>task.internalReviewOf!==undefined)){
+        if(!internalReview||check||!reviewOf?.taskId||!Array.isArray(reviewOf.taskVersion)||reviewOf.taskVersion.length!==3)fail('ROUTER_WORK_PLAN_INVALID')
+        internalReviewParent=read('tasks',reviewOf.taskId,true)
+        if(!selfCheckReviewCandidate(internalReviewParent)||selfScope(internalReviewParent)!==a.conversationId
+          ||![internalReviewParent.requirementRevision,internalReviewParent.controlRevision,internalReviewParent.contextRevision??0]
+            .every((part,i)=>part===reviewOf.taskVersion[i]))fail('DYNAMIC_TASK_REVISION_STALE')
+      }
       const collaborative=a.tasks.some(task=>task.workRole!==undefined||task.reportsFinal!==undefined)
       const peer=a.peerRequestEventId===undefined?null:read('router_inbox',a.peerRequestEventId,true)
       let parent
@@ -1628,7 +1741,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!peerAvailable(parent)||!parent.metadata?.work||parent.metadata.work.sourceId!==source.sourceId
           ||parent.ownerActorId!==source.actorId||request?.request?.role!==a.tasks[0]?.workRole||a.tasks.length!==1
           ||a.tasks[0].reportsFinal!==undefined&&typeof a.tasks[0].reportsFinal!=='boolean'||a.dependencies?.length)fail('ROUTER_WORK_PEER_REQUEST_STALE')
-      }else if(!selfCheckParent&&collaborative&&(a.tasks.some(task=>!peerRoles.includes(task.workRole)||typeof task.reportsFinal!=='boolean')||a.tasks.filter(task=>task.reportsFinal).length!==1))fail('ROUTER_WORK_PLAN_INVALID')
+      }else if(!selfCheckParent&&collaborative&&!internalReview&&(a.tasks.some(task=>!peerRoles.includes(task.workRole)||typeof task.reportsFinal!=='boolean')||a.tasks.filter(task=>task.reportsFinal).length!==1))fail('ROUTER_WORK_PLAN_INVALID')
       const workId=parent?.metadata.work.id??selfCheckParent?.metadata?.work?.id??collaborationKey(a.conversationId,source.sourceId,check?.taskId??a.operationId)
       if(selfCheckParent&&!selfCheckParent.metadata?.work?.id){
         selfCheckParent.metadata={...selfCheckParent.metadata,work:{id:workId,sourceId:source.sourceId,role:'general',reportsFinal:true,cooperative:true}}
@@ -1639,7 +1752,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         for(const id of input.sourceRefs??[]){if(id!==source.sourceId){const context=read('sources',id);if(context.channel==='internal')fail('ROUTER_SOURCE_FORBIDDEN');sourceOf({sourceId:id,messageVersion:context.version,conversationId:source.groupId})}}
         const handoff=input.handoff===undefined?undefined:normalizeRouterHandoff(input.handoff)
         if(handoff!==undefined){if(!standalone)sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')}
-        const {workRole,reportsFinal,deliveryAt,deliveryAtEstimated,followUpAt,nextStep,...taskInput}=input
+        const {workRole,reportsFinal,deliveryAt,deliveryAtEstimated,followUpAt,nextStep,internalReview,internalReviewOf,...taskInput}=input
         const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
         if((parent||selfCheckParent)&&work.reportsFinal){
           for(const previous of rows('tasks').filter(item=>item.metadata?.work?.id===workId&&item.metadata.work.reportsFinal===true)){
@@ -1651,6 +1764,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }
         const routerOwned=!standalone&&conversation.sharedSessionId===GLOBAL_ROUTER_SESSION
         const metadata={...taskInput.metadata}
+        if(internalReview===true){
+          metadata.internalReview=true
+          if(internalReviewParent)metadata.internalReviewParent={taskId:internalReviewParent.taskId,goalKey:progressGoalKey(internalReviewParent),
+            taskVersion:[internalReviewParent.requirementRevision,internalReviewParent.controlRevision,internalReviewParent.contextRevision??0]}
+        }
         if(check?.progressReassessment)metadata.progressReassessment={taskId:selfCheckParent.taskId,investigationTaskId:input.taskId,
           taskVersion:[selfCheckParent.requirementRevision,selfCheckParent.controlRevision,selfCheckParent.contextRevision??0],
           leaseEpoch:selfCheckParent.leaseEpoch??0,goalKey:progressGoalKey(selfCheckParent),deadline:externalProgress.followUp(selfCheckParent,a.conversationId).nextAt}
@@ -1891,8 +2009,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(row.state==='consumed')continue
         if(row.deliveryHold||row.sharedHold)fail('ROUTER_EVENT_DELIVERY_HELD')
         const event=row.taskEventId?readEvent(row.taskEventId):null
-        const internal=internalReassessment(row)
-        if(internal&&!internal.completion.internalSettledAt){internal.completion.internalSettledAt=new Date().toISOString();saveTask(internal)}
+        if(row.kind==='router.self-check'&&row.selfCheckPageWork){
+          recordRoutinePage(row,row.selfCheckPageWork)
+          delete row.selfCheckPageWork
+        }
+        archiveInternalReview(internalReassessment(row)??internalReviewTask(row),row)
         if(row.trackOutcome===true){
           const choice=sharedOutcomes.get(eventId)??sharedOutcomes.get(row.id)
           row.outcomeDisposition=outcomeDisposition(row,event)
@@ -2106,7 +2227,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const task=read('tasks',id,true)
         if(!selfCheckReviewCandidate(task)||selfScope(task)!==q.conversationId)return []
         const follow=externalProgress.followUp(task,q.conversationId)
-        return [{taskId:id,title:task.title?.slice(0,160),
+        return [{taskId:id,title:task.title?.slice(0,160),...task.internalReviewEvidence?.length?{internalReviewEvidence:task.internalReviewEvidence.slice(-5)}:{},
           ...follow?.nextStep?{nextStep:follow.nextStep}:{},...task.drained&&task.completion?.commandId?{completionCommandId:task.completion.commandId}:{},deliveryAt:follow?.deliveryAt??null,reassessAt:follow?.nextAt??null,
           ...follow?.deliveryAt&&follow.deliveryAtEstimated===true?{deliveryAtEstimated:true}:{},
           reassessmentTaskId:follow?.investigation?.taskId??null,reassessmentFor:follow?.investigation?.deadline??null,

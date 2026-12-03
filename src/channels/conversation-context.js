@@ -8,7 +8,7 @@ const checkedPage=({offset=0,limit=10}={})=>{
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)fail('ROUTER_CONTEXT_PAGE_INVALID')
  return {offset,limit}
 }
-const terminal=['completed','failed','cancelled']
+const terminal=['completed','failed','closed','cancelled']
 const columns=['taskId','sessionId','status','control','drained','requirementRevision','controlRevision','contextRevision','arrangementRevision','runSequence','leaseEpoch','updatedAt','archivedAt']
 const taskProjection=`json_object(${columns.map(key=>`'${key}',json_extract(t.body,'$.${key}')`).join(',')},'title',substr(json_extract(t.body,'$.title'),1,160),'pendingQuestionCount',(SELECT count(*) FROM json_each(t.body,'$.humanRequests') WHERE json_extract(value,'$.status')='waiting-reply'))`
 const refs=values=>{if(!Array.isArray(values)||values.some(value=>typeof value!=='string'||!value))fail('ROUTER_CONTEXT_REFERENCE_INVALID');return JSON.stringify([...new Set(values)])}
