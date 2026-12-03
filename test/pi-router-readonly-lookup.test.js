@@ -806,11 +806,11 @@ test('one ordinary lookup covers all requested task IDs across bounded model pag
  assert.equal((await h.query('execution.list')).length,0)
 })
 
-test('Router can correct an unquoted historical question using a scoped prior execution lookup without replay',{timeout:nativeTestTimeout(45000)},async t=>{
+for(const previous of [false,true])test('Router corrects an unquoted historical question without replay: '+(previous?'earlier round':'recent'),{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='prior-synthetic-report', original='之前是怎么从测试环境查到正式环境的报表的？',
   correction='我问的是从测试环境查正式环境', focus=original+' '+correction+'；查对应的已记录调用与结果。',
   answer='当时从测试环境发起，查的是正式环境的报表。'
- let h,workRuns=0,lookupResult
+ let h,workRuns=0,lookupResult,filler=0,lookupPages=0
  const steps=new Map()
  h=await residentRouterHost(t,body=>{
   const tools=requestTools(body),last=body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name
@@ -820,13 +820,24 @@ test('Router can correct an unquoted historical question using a scoped prior ex
    assert.equal(data.lookupFocus,focus)
    assert.deepEqual(data.tasks.map(task=>task.taskId),[taskId])
    const activities=data.tasks[0].progress.activities
-   const output=activities.find(row=>row.kind==='toolResult'&&row.toolName==='bash')
+   lookupPages++
+   const output=activities.find(row=>row.kind==='toolResult'&&row.toolName==='bash'&&row.textPreview.includes('report-fixture'))
+   if(!output){
+    assert.equal(previous,true)
+    return {text:JSON.stringify({summary:'这页没有对应的查询回执。',limitations:[]})}
+   }
    assert.match(output.textPreview,/source=test target=production result=report-fixture/)
-   assert.ok(activities.some(row=>row.toolCalls.some(c=>c.callId===output.toolCallId)))
+   assert.equal(output.run.requirementRevision,1)
    return {text:JSON.stringify({summary:answer,limitations:[]})}
   }
   if(tools.includes('task_result')){
-   if(last==='task_result')return {text:'Done'}
+   if(body.messages.at(-1)?.role==='tool'&&last==='task_result')return {text:'Done'}
+   const current=requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(row=>row?.task?.taskId===taskId)?.task
+   if(previous&&current?.requirementRevision===2){
+    if(filler===0)workRuns++
+    if(filler++<4)return call('bash',{description:'输出另一次合成样本',command:"printf '%s\\n' 'unrelated-next-round'"})
+    return call('task_result',{decision:{action:'complete',summary:'后来完成了另一笔记录。',evidence:[],limitations:[]}})
+   }
    if(last==='bash')return call('task_result',{decision:{action:'complete',summary:'已记录报表结果。',evidence:[],limitations:[]}})
    workRuns++
    return call('bash',{description:'输出合成回执',command:"printf '%s\\n' 'source=test target=production result=report-fixture'"})
@@ -836,11 +847,24 @@ test('Router can correct an unquoted historical question using a scoped prior ex
   const settle=(extra={})=>call('resident_router_settle',{operationId:'settle:'+e.id,eventIds:[e.id],...extra})
   if(e.lookupResult){
    lookupResult=e.lookupResult
+   if(previous&&e.lookupResult.summary!==answer){
+    assert.deepEqual(e.lookupResult.olderEvidenceTaskIds,[taskId])
+    if(last==='resident_task_lookup_async'&&body.messages.at(-1)?.role==='tool'){
+     assert.equal(JSON.parse(body.messages.at(-1).content).readOnly,true,body.messages.at(-1).content)
+     return settle()
+    }
+    return call('resident_task_lookup_async',{historyEventId:e.id,operationId:'older-'+e.id,sourceId:e.lookupResult.sourceId,messageVersion:e.lookupResult.messageVersion,taskIds:[taskId]})
+   }
    if(last!=='resident_router_reply')return call('resident_router_reply',{operationId:'correction-reply',sourceId:e.lookupResult.sourceId,messageVersion:e.lookupResult.messageVersion,text:e.lookupResult.summary})
    return settle()
   }
   const step=steps.get(e.id)??0;steps.set(e.id,step+1)
   if(id==='report-fixture-seed'&&step===0)return call('resident_task_plan',{operationId:'report-fixture',sourceId:e.sourceId,messageVersion:e.messageVersion,tasks:[{taskId,title:'报表只读样本',objective:'核对从测试入口读取正式报表的样本',requirements:[],handoff:'使用 printf 生成样本回执。'}],dependencies:[]})
+  if(id==='report-fixture-refresh'){
+   if(step===0)return call('resident_task_action',{operationId:'new-fixture-round',kind:'reopen',sameGoal:true,taskId,
+    sourceId:e.sourceId,messageVersion:e.messageVersion,expectedRequirementRevision:1,expectedControlRevision:1,handoff:'记录之后的合成样本。'})
+   return settle()
+  }
   if(id==='report-fixture-original'){
    if(step===0)return call('resident_router_reply',{operationId:'original-reply',sourceId:e.sourceId,messageVersion:e.messageVersion,text:'以为你问的是测试报表。'})
    return settle({noTaskDispositions:[{eventId:e.id,outcome:'handled-inline',sourceQuote:e.source.text,reason:'Direct answer.'}]})
@@ -867,15 +891,40 @@ test('Router can correct an unquoted historical question using a scoped prior ex
  })
  t.after(()=>{if(!lookupResult)t.diagnostic(JSON.stringify(h.results.map(row=>[row.name,row.result.isError,row.result.error])))})
  await h.receive(channelMessage('report-fixture-seed',{text:'读取报表样本'}));await h.service.whenIdle()
+ if(previous){
+  await h.receive(channelMessage('report-fixture-refresh',{text:'继续记录之后的合成样本。'}));await h.service.whenIdle()
+ }
  const task=await h.query('task.get',{taskId})
  assert.equal(task.status,'completed')
+ assert.equal(task.requirementRevision,previous?2:1)
  await h.receive(channelMessage('report-fixture-original',{text:original}));await h.service.whenIdle()
  await h.receive(channelMessage('report-fixture-correction',{text:correction}))
  await eventually(()=>h.sent.some(row=>row.text===answer),'corrected answer is delivered')
  await h.service.whenIdle()
  assert.equal(lookupResult.state,'completed')
  assert.deepEqual(await h.query('task.get',{taskId}),task)
- assert.equal(workRuns,1)
+ assert.equal(workRuns,previous?2:1)
+ assert.equal(lookupPages>=2,previous)
  assert.equal(h.sent.filter(row=>row.text===answer).length,1)
  assert.equal(h.sent.filter(row=>row.text==='以为你问的是测试报表。').length,1)
+})
+
+test('historical evidence pairs safe structured request facts with the recorded tool result in its own run',async()=>{
+ const {routerTaskProgress}=await import('../src/channels/router-progress.js')
+ const task={taskId:'receipt-test',sessionId:'receipt-session',requirementRevision:2,controlRevision:2,leaseEpoch:2}
+ const marker=round=>({id:'request-'+round,type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',
+  taskSession:{...task,requirementRevision:round,controlRevision:round,leaseEpoch:round}}}})
+ const entries=[marker(1),{id:'call-1',type:'message',message:{role:'assistant',content:[{type:'toolCall',id:'same-provider-id',name:'fixture_report',arguments:{sourceEnvironment:'test',targetEnvironment:'production',requestId:'R-170',token:'fixture-do-not-copy',command:'also-do-not-copy'}}]}},
+  {id:'result-1',type:'message',message:{role:'toolResult',toolName:'fixture_report',toolCallId:'same-provider-id',content:[{type:'text',text:'OK'}]}},
+  marker(2),{id:'call-2',type:'message',message:{role:'assistant',content:[{type:'toolCall',id:'same-provider-id',name:'fixture_report',arguments:{sourceEnvironment:'test',targetEnvironment:'test'}}]}},
+  {id:'result-2',type:'message',message:{role:'toolResult',toolName:'fixture_report',toolCallId:'same-provider-id',content:[{type:'text',text:'OK'}]}}]
+ const persistence={stat:async()=>true,readNative:async()=>({entries,audit:[{domain:'task',kind:'identity',payload:task}],
+   context:{projection:{entries:entries.filter(item=>item.type==='message').map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}})}
+ const current=await routerTaskProgress(task,{persistence,history:true,limit:2})
+ assert.deepEqual(current.activities[0].requestFacts,{sourceEnvironment:'test',targetEnvironment:'test'})
+ const earlier=await routerTaskProgress(task,{persistence,history:true,limit:2,cursor:current.nextCursor})
+ assert.equal(earlier.activities[0].run.leaseEpoch,1)
+ assert.deepEqual(earlier.activities[0].requestFacts,{sourceEnvironment:'test',targetEnvironment:'production',requestId:'R-170'})
+ assert.doesNotMatch(JSON.stringify(earlier.activities),/do-not-copy/)
+ assert.equal(earlier.nextCursor,null)
 })

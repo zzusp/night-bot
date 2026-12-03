@@ -76,8 +76,46 @@ function evidenceSlice(entries,cursor){
  return {activities:[{...activity(entry,body.slice(offset,end),moreInEntry),textOffset:offset}],
   hasMore:nextCursor!==null,nextCursor}
 }
+// Minimal structured request facts; commands, payloads, URLs and arbitrary arguments never enter this view.
+const receiptFields=['sourceEnvironment','targetEnvironment','fromEnvironment','toEnvironment','sourceEnv','targetEnv','environment','requestId']
+export function recordedReceiptTarget(args){
+ if(!args||typeof args!=='object'||Array.isArray(args))return {}
+ return Object.fromEntries(receiptFields.flatMap(key=>{
+  const value=Object.hasOwn(args,key)?args[key]:undefined
+  return typeof value==='string'&&/^[a-z0-9][a-z0-9_.:-]{0,95}$/iu.test(value)&&!containsSecret(value)?[[key,value]]:[]
+ }))
+}
+function historicalActivities(native,task,acceptTimestamp){
+ const runs=new Map();let run
+ for(const entry of native.entries){
+  if(entry.type==='custom_message'&&entry.customType==='night.business-input'){
+   const source=entry.details?.source,binding=source?.taskSession
+   if(source?.kind==='task-input')run=binding?.taskId===task.taskId&&binding.sessionId===task.sessionId
+     ?{requirementRevision:binding.requirementRevision,controlRevision:binding.controlRevision,leaseEpoch:binding.leaseEpoch}:undefined
+  }
+  if(run)runs.set(entry.id,run)
+ }
+ if(!runs.size)return
+ const calls=new Map(),entries=[]
+ for(const entry of native.context.projection.entries){
+  const {sourceEntry}=entry,run=runs.get(sourceEntry.id),message=sourceEntry.message
+  if(!run||sourceEntry.type!=='message'||!entry.messages.length||!['assistant','toolResult'].includes(message?.role))continue
+  const key=id=>JSON.stringify([run.requirementRevision,run.controlRevision,run.leaseEpoch,id])
+  if(message.role==='assistant')for(const call of Array.isArray(message.content)?message.content:[]){
+   if(call.type==='toolCall'&&typeof call.id==='string'){
+    const id=key(call.id)
+    calls.set(id,calls.has(id)?null:{name:call.name,fields:recordedReceiptTarget(call.arguments)})
+   }
+  }
+  if(!acceptTimestamp(sourceEntry.timestamp))continue
+  const paired=message.role==='toolResult'&&calls.get(key(message.toolCallId))
+  entries.push({...entry,run,...paired&&paired.name===message.toolName&&Object.keys(paired.fields).length?{requestFacts:paired.fields}:{}})
+ }
+ return entries
+}
+
 /** Strict committed Pi history, projected by Pi itself, never a progress mirror. */
-export async function routerTaskProgress(task,{persistence,cursor,limit=10,evidencePage=false,linkEvidence=false,acceptTimestamp=()=>true}={}){
+export async function routerTaskProgress(task,{persistence,cursor,limit=10,evidencePage=false,linkEvidence=false,history=false,acceptTimestamp=()=>true}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail('ROUTER_CONTEXT_PAGE_INVALID')
  const base=progressTaskView(task)
  if(!persistence||!await persistence.stat(task.sessionId))return {...base,coverage:'unavailable',reason:'TASK_NATIVE_HISTORY_UNAVAILABLE',activities:[]}
@@ -85,16 +123,19 @@ export async function routerTaskProgress(task,{persistence,cursor,limit=10,evide
  if(!native.audit.some(row=>row.domain==='task'&&row.kind==='identity'&&row.payload.taskId===task.taskId&&row.payload.sessionId===task.sessionId))fail('ROUTER_TASK_NATIVE_IDENTITY_INVALID')
  const branch=native.entries,projection=native.context.projection
  const boundary=branch.findIndex(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='task-input'&&sameRun(entry.details.source.taskSession,task))
- if(boundary<0)return {...base,coverage:'unavailable',reason:'TASK_CURRENT_RUN_HISTORY_UNAVAILABLE',activities:[]}
+ if(boundary<0&&!history)return {...base,coverage:'unavailable',reason:'TASK_CURRENT_RUN_HISTORY_UNAVAILABLE',activities:[]}
  const positions=new Map(branch.map((entry,index)=>[entry.id,index]))
- const entries=projection.entries.filter(entry=>positions.get(entry.sourceEntry.id)>=boundary&&entry.sourceEntry.type==='message'&&['assistant','toolResult'].includes(entry.sourceEntry.message.role)&&entry.messages.length&&acceptTimestamp(entry.sourceEntry.timestamp))
+ const entries=history?historicalActivities(native,task,acceptTimestamp):projection.entries.filter(entry=>positions.get(entry.sourceEntry.id)>=boundary&&entry.sourceEntry.type==='message'&&['assistant','toolResult'].includes(entry.sourceEntry.message.role)&&entry.messages.length&&acceptTimestamp(entry.sourceEntry.timestamp))
+ if(!entries)return {...base,coverage:'unavailable',reason:'TASK_HISTORY_UNAVAILABLE',activities:[]}
  if(evidencePage)return {...base,coverage:'committed-current-run',...evidenceSlice(entries,cursor)}
  let before=entries.length
  if(cursor!==undefined){before=entries.findIndex(entry=>entry.sourceEntry.id===cursor);if(before<0)fail('ROUTER_PROGRESS_CURSOR_STALE')}
  const selected=entries.slice(Math.max(0,before-limit),before).reverse(),activities=selected.map(entry=>{
   const body=text(entry.messages.at(-1)?.content)
-  return activity(entry,body.slice(0,previewLength),body.length>previewLength)
+  const sensitive=history&&containsSecret(body)
+  return {...activity(entry,sensitive?'[敏感回执正文已省略]':body.slice(0,previewLength),sensitive||body.length>previewLength),
+    ...entry.run?{run:entry.run}:{},...entry.requestFacts?{requestFacts:entry.requestFacts}:{}}
  })
- return {...base,coverage:'committed-current-run',activities,hasMore:before>limit,nextCursor:before>limit?selected.at(-1).sourceEntry.id:null,
-  ...linkEvidence?recordedLinks(entries,task.taskId):{}}
+ return {...base,coverage:history?'committed-task-history':'committed-current-run',activities,hasMore:before>limit,nextCursor:before>limit?selected.at(-1).sourceEntry.id:null,
+  ...linkEvidence?recordedLinks(history?selected:entries,task.taskId):{}}
 }
