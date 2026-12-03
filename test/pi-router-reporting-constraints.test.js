@@ -7,17 +7,19 @@ const call=(tool,args)=>({tool,args})
 const latestTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
 const settle=(events,extra={})=>call('resident_router_settle',{eventIds:events.map(e=>e.id),operationId:'settle:'+events.map(e=>e.id).join(','),...extra})
 
-for(const finish of ['ready','external'])test('same-goal continuation retains conditional reporting until '+finish,{timeout:nativeTestTimeout(45000)},async t=>{
+for(const finish of ['ready','external','long-history'])test('same-goal continuation retains conditional reporting until '+finish,{timeout:nativeTestTimeout(45000)},async t=>{
+ const longHistory=finish==='long-history'
  const taskId='conditional-reporting'
  const condition='准备好或确实需要我介入才说。'
  const final=finish==='ready'?'两个格式都已通过。':'格式 B 需要你提供验收样本。'
- let origin,rounds=0,reported=false,pageStage=0
+ const middle='前段。'.repeat(210)+condition+'后段。'.repeat(210)
+ let origin,rounds=0,reported=false,pageStage=0,cursor=0,middleRef,settledSilently=false
  const h=await residentRouterHost(t,async body=>{
   const texts=requestText(body).join('\n'),last=latestTool(body)
   if(requestTools(body).includes('task_result')){
    if(last==='task_result')return {text:'Done'}
    rounds++
-   return call('task_result',{decision:{action:'complete',summary:rounds<3?'只完成格式 A。':final,evidence:[],limitations:[]}})
+   return call('task_result',{decision:{action:'complete',summary:longHistory||rounds<3?'只完成格式 A。':final,evidence:[],limitations:[]}})
   }
   const envelope=requestEnvelope(body,'Router 请求：'),events=envelope?.events
   if(!events||last==='resident_router_settle')return {text:'Done'}
@@ -33,6 +35,9 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
     ...(source?{sourceId:source.sourceId,messageVersion:source.messageVersion,handoff}:{}),
     expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
   }
+  if(longHistory&&fresh?.source.messageId?.startsWith('supplement-')){
+   return last==='resident_task_action'?settle(events):reopen(fresh,'reopen-'+fresh.source.messageId,'继续验收格式 B。')
+  }
   if(fresh?.source.messageId==='condition')return last==='resident_task_action'?settle(events):reopen(fresh,'conditional-handoff','继续原目标，准备好或确实需要用户介入才通知。')
   if(fresh?.source.messageId==='progress'){
    if(last==='resident_router_reply')return settle(events)
@@ -41,6 +46,26 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
   if(last==='resident_task_action')return settle(events)
   const result=events.find(row=>row.kind==='task.completed')
   if(!result)return settle(events)
+  if(longHistory){
+   if(rounds<10)return settle(events,{noReplyOutcomeEventIds:[result.id]})
+   const outcome=JSON.parse(texts.split('\n').find(line=>line.startsWith('{')&&line.includes('taskOutcomeQuestions'))).taskOutcomeQuestions[0]
+   assert.equal(outcome.sourceHistory.totalRefs,9)
+   assert.ok(!JSON.stringify(outcome).includes(condition),'the middle rule is absent from the automatic preview')
+   assert.match(texts,/从 nextOffset 起逐页核对，直到 nextOffset 为 null/)
+   if(last==='resident_task_query'){
+    const page=JSON.parse(body.messages.at(-1).content)
+    middleRef??=page.items.find(item=>item.textTruncated)
+    cursor=page.nextOffset
+   }
+   if(cursor!==null)return call('resident_task_query',{detail:'outcome-sources',outcomeEventId:result.taskEventId,offset:cursor,limit:4})
+   assert.ok(middleRef,'bounded paging finds the omitted source')
+   if(last!=='resident_source_get')return call('resident_source_get',{sourceId:middleRef.sourceId})
+   const source=JSON.parse(body.messages.at(-1).content)
+   assert.equal(source.version,middleRef.messageVersion)
+   assert.equal(source.text,middle)
+   settledSilently=true
+   return settle(events,{noReplyOutcomeEventIds:[result.id]})
+  }
   if(rounds===1)return settle(events,{noReplyOutcomeEventIds:[result.id]})
   assert.match(texts,/同一目标的重开或自检续办不取消它/)
   const scoped=texts.split('\n').filter(line=>line.startsWith('{')).map(line=>{try{return JSON.parse(line)}catch{return null}}).findLast(value=>value?.taskOutcomeQuestions)
@@ -68,6 +93,16 @@ for(const finish of ['ready','external'])test('same-goal continuation retains co
  await h.receive(channelMessage('original',{text:'验收格式 A 和 B。'}))
  await h.service.whenIdle()
  assert.equal(rounds,1)
+ if(longHistory){
+  for(let i=0;i<9;i++){
+   await h.receive(channelMessage('supplement-'+i,{text:i===4?middle:'补充执行细节 '+i}))
+   await h.service.whenIdle()
+  }
+  assert.equal(rounds,10)
+  assert.equal(settledSilently,true)
+  assert.deepEqual(h.sent,[])
+  return
+ }
  await h.receive(channelMessage('progress',{text:'进度怎么样？'}))
  await h.service.whenIdle()
  assert.deepEqual(h.sent.map(row=>row.text),['格式 A 已验。'])

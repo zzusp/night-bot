@@ -18,6 +18,8 @@ import {peerRoles} from '../tasks/peer-work.js'
 import {scopeOf} from '../native-scope.js'
 
 const fail=code=>{throw Object.assign(new Error(code),{code})}
+// Router checks omitted history before it decides to notify; the Host does not gate sends on read receipts.
+const outcomeSourceCoverageRule='准备主动对外回报任务结果（包括通知协作者）前，先核对该 outcomeEventId 的回报约定。sourceHistory 存在就用 resident_task_query(detail=outcome-sources, outcomeEventId, offset) 从 nextOffset 起逐页核对，直到 nextOffset 为 null；不能凭首尾预览认定中间没有约定。遇到 textTruncated，用 resident_source_get 核对同一 sourceId 和版本的原文；消息已被替换时，不把任务未接纳的新版本当成回报约定。以最新仍有效的约定判断是否回报。明确只续办或等待、不对外回报时，不必为了本轮而翻历史。'
 const replyText={type:'string',minLength:1,maxLength:8000,description:`接收者直接看到的正文。先给所问结论。${publicReplyContentRule}\n${defensiveReplyRule}\n${routerOutcomeReplyRule}`}
 const requiresHandoff=value=>value===undefined?fail('ROUTER_HANDOFF_REQUIRED'):normalizeRouterHandoff(value)
 const output={schema:{type:'object'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]}
@@ -252,7 +254,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const teamOutcomes=(await mapIndependentReads(outcomes.filter(({event})=>event.kind==='task.completed'),concurrency,
       ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(Boolean)
     return (boundScheduleReview?boundScheduleReview+'\n':'')+currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{},...teamOutcomes.length?{teamOutcomes}:{},...reusableOutcomes.length?{reusableOutcomes}:{}})
-      +(taskOutcomeReplies.length?'\n'+routerOutcomeReplyRule:'')+materialsHint+lookupHint
+      +(taskOutcomeReplies.length?'\n'+routerOutcomeReplyRule:'')
+      +(taskOutcomeQuestions.some(question=>question.sourceHistory||question.textTruncated||question.updates?.some(update=>update.textTruncated))?'\n'+outcomeSourceCoverageRule:'')
+      +materialsHint+lookupHint
       +(events.some(event=>event.kind==='task.completed'&&event.state==='pending'&&!event.deliveryHold&&!event.schedule&&context.completionContexts.some(({completion})=>completion?.status==='current'&&completion.eventId===event.taskEventId))?'\n'+ordinaryCompletionRule:'')
       +(reusableOutcomes.length?'\n根据 reusableOutcomes 和上下文决定这一个事项要回哪些原提问、分别怎么回。同一人重复问同一事项只选一处；不同人分别答，不能只凭同名认定同一人。相关但目标不同的事项独立交付，即使发起人相同。选原渠道时照常用 resident_router_reply；不回原渠道就在 sharedOutcomes 明确 replyOriginal=false。给其他来源的每条回复在 sharedOutcomes 单独填对应 audienceId 和正文；确定不需要回复的放进 skipAudienceIds；省略代表还没决定，不会代替你设为不回复。不照搬另一渠道的消息或材料。':'')
       +(teamOutcomes.length?'\n团队验收：核对同组结果、失败和反馈，入队或恢复动作不等于已核实。needsReview=true 时，最终回报带当前 teamReview.snapshotId，不写进用户正文。':'')
@@ -881,7 +885,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     '无法继续且不能联系到合适的协助方时，默认向原发起人简短说明当前结果和实际卡点；确有下一步就说具体行动；原问题以外的未完成项不主动展开。已有进展不因技术失败而抹掉；不要用能证明另一件事的核验代替本次验收；尚未核实的后续条件不写成已确认的卡点。不照搬内部错误原文、错误码或执行报告。',
     '事件标记 suppressChannelOutcome 时不发渠道消息或附件。照常对照原目标判断是否在授权范围内续办、评估依赖或结清；已明确要求静默的范围在续办时继续遵守，不影响后续独立消息。',
     '有原任务依赖时，先查 full 的当前 completion.result，按依赖实际条件和证据引用调用 resident_dependency_evaluate。验收后 Host 会把前置结果、证据及限制交给下游；如对方还在等依赖启动，不把它尚不能接纳的同行消息或渠道回执当成验收条件。要求核查并报告时，可认可有证据的无法核实结论；要求事实本身已核实时则不能认可此结论。确需双方边做边确认时安排并行协作和同行等待，不安排等待对方启动才能满足的前置条件。',
-    '只在准备好、确实需要用户介入或其他约定条件满足时通知，是原任务持续生效的报告要求；同一目标的重开或自检续办不取消它。对照 taskOutcomeQuestions 中当前原话与补充，较新的明确要求优先。sourceHistory 表示还有补充未展示；当前预览不足以判断回报约定时，用 resident_task_query(detail=outcome-sources, outcomeEventId, offset) 翻到相关补充。textTruncated 表示原话仅显示了首尾，需核实时用 resident_source_get 读同一版本原文。若还有能自行推进的下一步，哪怕 Work 标记 blocked，也继续做，不发阶段进度；满足约定条件才通知。用户主动问进度时直接回答，不把它当成开启后续主动汇报的授权。',
+    '只在准备好、确实需要用户介入或其他约定条件满足时通知，是原任务持续生效的报告要求；同一目标的重开或自检续办不取消它。对照 taskOutcomeQuestions 中当前原话与补充，较新的明确要求优先。若还有能自行推进的下一步，哪怕 Work 标记 blocked，也继续做，不发阶段进度；满足约定条件才通知。用户主动问进度时直接回答，不把它当成开启后续主动汇报的授权。',
     '文字回报直接把本轮 taskOutcomeReplies 中对应 taskEventId 的参数加 text 交给 resident_router_reply；taskOutcomeQuestions 只供写正文，不是工具参数。没有有效绑定时不猜来源。核实后决定要回报，就先用工具提交，再结清；模型末尾写出结果不算发给用户。用户明确不要回复可静默，不发附件不等于不发文字。普通等待和其他巡检不重复通知。同一结果沿用原通知，按真实回执说明是否送达。',
   ].join('\n')})
   if(correctMessage)agentCtx.get('systemPrompt').section({name:'resident-router-message-correction',order:149,text:'当前原作者要求纠正已发送的 Bot 消息时，先用引用中的确切 messageId 或 resident_reply_query 找准已送达原回复，再用 resident_router_correct_message。数字或措辞原地改，不另发；对象、渠道或实质内容错了，确认撤回后才重发。发错群时用确切的原通知编号或渠道消息 ID，在正确的已认证渠道接收交办；不跨渠道搜索或猜测对象。编辑或补发已安排就结清当前来源，无单独回复时用 context-only，理由记本次操作。不额外发一条更正说明；若操作确实受阻，只说卡点。'})
