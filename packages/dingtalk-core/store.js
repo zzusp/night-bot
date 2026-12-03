@@ -518,14 +518,17 @@ export async function openResidentStore(storageDomain) {
   const tails = new Map()
   // 诊断库损坏不能阻断业务；只读回退不接纳新观测，也不冒充完整统计。
   let performanceStore, performanceFailure, performanceWriteFailure
-  try { performanceStore = await openPerformanceStore(storageDomain.root, scheduler) } catch (error) { performanceFailure = error }
+  const performanceImport = new AbortController()
+  const performanceReady = openPerformanceStore(storageDomain.root, scheduler, performanceImport.signal)
+    .then(store => { performanceStore = store }, error => { performanceFailure = error })
   const readPerformance = (read, fallback) => {
-    if (!performanceFailure) try { return read(performanceStore) } catch (error) { performanceFailure = error }
+    if (performanceStore && !performanceFailure) try { return read(performanceStore) } catch (error) { performanceFailure = error }
     return fallback()
   }
   const legacyProjections = () => [...scheduler.entries()].filter(([key,value]) => key.startsWith('performance:') && value.performanceProjection).map(([,value]) => value.performanceProjection)
   const performanceAvailability = () => performanceFailure || performanceWriteFailure
-    ? { available: false, reason: 'diagnostic-storage-unavailable', complete: false } : { available: true }
+    ? { available: false, reason: 'diagnostic-storage-unavailable', complete: false }
+    : performanceStore ? { available: true } : { available: false, reason: 'diagnostic-storage-migrating', complete: false }
   const pendingPerformanceChunks = new Set()
   const performanceBatches = new Map()
   let performanceWriter, closing = false, closePromise
@@ -538,6 +541,7 @@ export async function openResidentStore(storageDomain) {
         performanceBatches.delete(partition)
         try {
           if (performanceFailure) throw performanceFailure
+          if (!performanceStore) throw new Error('diagnostic-storage-migrating')
           let results
           try {
             results = performanceStore.apply(partition, batch)
@@ -602,6 +606,7 @@ export async function openResidentStore(storageDomain) {
         rows, coordination: coordinationCosts(rows), workflow: workflowPerformance({ tasks: [...tasks.entries()].map(([, value]) => value), groups: [...groups.entries()].map(([, value]) => value) }, filter),
       }
     },
+    whenPerformanceReady: () => performanceReady,
     listExecutionTrace: filter => ({ ...listExecutionTrace(readPerformance(store => store.traces(), legacyProjections), filter), diagnostics: performanceAvailability() }),
     executionHistoryTiming: (scope)=>{
       const {taskId,sessionId,conversationId,generation}=scope
@@ -1753,7 +1758,9 @@ export async function openResidentStore(storageDomain) {
     }),
     close: () => {
       closing = true
+      performanceImport.abort()
       return closePromise ??= (async () => {
+        await performanceReady
         while (performanceWriter) await performanceWriter
         await Promise.allSettled([...tails.values()])
         const closed=await Promise.allSettled([Promise.resolve().then(() => performanceStore?.close()),domain.close()]);const failures=closed.filter(item=>item.status==='rejected').map(item=>item.reason);if(failures.length)throw new AggregateError(failures,'Resident store close failed')

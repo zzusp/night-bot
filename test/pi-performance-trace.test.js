@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises'
+import {mkdtemp,open,rm,readFile,stat,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -79,13 +79,28 @@ test('diagnostic partitions override legacy metrics once without rewriting busin
  await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection:stale},'performance:fallback':{tasks:[],performanceProjection:fallback}}}}))
  const legacy=JSON.stringify({unit:{name:'night_performance',version:1},global:null,tables:{scheduler:{'performance:session':{tasks:[],performanceProjection:projection}}}})
  await writeFile(diagnosticFile,legacy)
- domains=await openNativeDomains({root});store=await openResidentStore(domains);const before=await readFile(file,'utf8');assert.equal((await store.recordAgentObservation({taskId:'task',observation})).created,false);await store.recordAgentObservation({taskId:'task',observation:event('phase-completed',20,'new',{phase:'skills',elapsedMs:3,outcome:'completed'})});assert.equal(await readFile(file,'utf8'),before);assert.equal(await readFile(diagnosticFile,'utf8'),legacy)
+ domains=await openNativeDomains({root});store=await openResidentStore(domains);await store.whenPerformanceReady();const before=await readFile(file,'utf8');assert.equal((await store.recordAgentObservation({taskId:'task',observation})).created,false);await store.recordAgentObservation({taskId:'task',observation:event('phase-completed',20,'new',{phase:'skills',elapsedMs:3,outcome:'completed'})});assert.equal(await readFile(file,'utf8'),before);assert.equal(await readFile(diagnosticFile,'utf8'),legacy)
  assert.equal(store.listPerformance({sessionId:'session'}).rows[0].phaseMs.skills.sum,5)
  assert.equal(store.listPerformance({sessionId:'fallback'}).rows[0].phaseMs.skills.sum,2)
  const expected=store.listPerformance().rows;await store.close();await domains.closeAll();domains=await openNativeDomains({root});store=await openResidentStore(domains);assert.deepEqual(store.listPerformance().rows,expected)
 })
 test('corrupt diagnostics do not block business or overwrite evidence',async t=>{
- const root=await mkdtemp(join(tmpdir(),'night-trace-corrupt-')),path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,'corrupt');const domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});await store.subscribe({groupId:'room',responsibility:'test'});await assert.rejects(store.recordSourceTraceStage(stage()));assert.equal(store.listExecutionTrace({groupId:'room'}).diagnostics.available,false);assert.equal(await readFile(path,'utf8'),'corrupt')
+ const root=await mkdtemp(join(tmpdir(),'night-trace-corrupt-')),path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,'corrupt');const domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});await store.subscribe({groupId:'room',responsibility:'test'});await store.whenPerformanceReady();await assert.rejects(store.recordSourceTraceStage(stage()));assert.equal(store.listExecutionTrace({groupId:'room'}).diagnostics.available,false);assert.equal(await readFile(path,'utf8'),'corrupt')
+})
+test('oversized legacy diagnostics degrade without misreporting completion or changing evidence',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-import-limit-'))
+ const path=join(root,PERFORMANCE_LEGACY_FILE),size=256*1024*1024+1
+ const file=await open(path,'wx')
+ try { await file.truncate(size) } finally { await file.close() }
+ const domains=await openNativeDomains({root}),store=await openResidentStore(domains)
+ t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})})
+ assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-migrating')
+ await store.subscribe({groupId:'room',responsibility:'available immediately'})
+ await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-unavailable')
+ assert.equal((await stat(path)).size,size)
+ const db=new DatabaseSync(join(root,PERFORMANCE_SQLITE_FILE),{readOnly:true})
+ try { assert.equal(db.prepare('SELECT count(*) AS n FROM migration_receipts').get().n,0) } finally { db.close() }
 })
 test('a malformed later diagnostic row rolls back earlier rows and does not mark migration complete',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-import-rollback-'));let domains,store
@@ -94,6 +109,9 @@ test('a malformed later diagnostic row rolls back earlier rows and does not mark
  const projection=projectAgentObservation(undefined,{observation}).projection
  const doc={unit:{name:'night_performance',version:1},tables:{scheduler:{'performance:session':{tasks:[],performanceProjection:projection},'performance:broken':{tasks:[]}}}}
  await writeFile(path,JSON.stringify(doc));domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-migrating')
+ await store.subscribe({groupId:'room',responsibility:'available immediately'})
+ await store.whenPerformanceReady()
  assert.equal(store.listPerformance().diagnostics.available,false)
  const db=new DatabaseSync(join(root,PERFORMANCE_SQLITE_FILE),{readOnly:true})
  try {
@@ -102,6 +120,7 @@ test('a malformed later diagnostic row rolls back earlier rows and does not mark
  } finally { db.close() }
  await store.close();await domains.closeAll();delete doc.tables.scheduler['performance:broken'];await writeFile(path,JSON.stringify(doc))
  domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ await store.whenPerformanceReady()
  assert.equal(store.listPerformance().diagnostics.available,true)
  assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
 })
@@ -134,7 +153,7 @@ test('global budget and exact deduplication survive transaction rollback and col
 test('cold oversized snapshots expose actual budget and do not migrate on read or duplicate',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-oversized-')),tables={scheduler:{}};let duplicate
  for(const session of ['a','b','c']){let p;for(let i=0;i<2000;i++){duplicate={groupId:'room',observation:makeAgentObservation({ownerId:session,runId:'run',entryId:null,spanId:hash(session+i),kind:'phase-completed',timestamp:base+i,summary:{phase:'skills',elapsedMs:1,outcome:'completed'}})};p=projectAgentObservation(p,duplicate,{owned:true}).projection}tables.scheduler['performance:'+session]={tasks:[],performanceProjection:p}}
- const path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,JSON.stringify({unit:{name:'night_performance',version:1},tables,global:null}));const before=await readFile(path,'utf8'),domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});for(let i=0;i<2;i++){const result=store.listExecutionTrace({groupId:'room'});assert.equal(result.retention.globalRetained,6000);assert.equal(result.retention.globalBudgetExceeded,true);assert.equal(result.retention.globalBudgetPolicy,'enforced-on-successful-write');assert.equal((await store.recordAgentObservation(duplicate)).created,false)}assert.equal(await readFile(path,'utf8'),before)
+ const path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,JSON.stringify({unit:{name:'night_performance',version:1},tables,global:null}));const before=await readFile(path,'utf8'),domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});await store.whenPerformanceReady();for(let i=0;i<2;i++){const result=store.listExecutionTrace({groupId:'room'});assert.equal(result.retention.globalRetained,6000);assert.equal(result.retention.globalBudgetExceeded,true);assert.equal(result.retention.globalBudgetPolicy,'enforced-on-successful-write');assert.equal((await store.recordAgentObservation(duplicate)).created,false)}assert.equal(await readFile(path,'utf8'),before)
 })
 
 

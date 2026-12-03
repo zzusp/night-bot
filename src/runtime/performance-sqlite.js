@@ -1,7 +1,8 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Worker } from 'node:worker_threads'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { PERFORMANCE_FILTER_FIELDS, projectAgentObservation, projectPerformanceEvent } from '../../packages/dingtalk-core/performance.js'
 import { TRACE_GLOBAL_LIMIT, evictTraceEntries, projectSourceTraceStage, traceEntryTime } from './performance-trace.js'
 
@@ -84,7 +85,7 @@ export function openPerformanceDatabase(root) {
     const saveBucket = (partition, key, bucket) => sql.saveBucket.run(partition, key, JSON.stringify(bucket), ...PERFORMANCE_FILTER_FIELDS.map(field => bucket[field] ?? null))
     const saveTrace = (partition, trace) => {
       const count = trace.entries.length
-      sql.saveTrace.run(partition, count, count ? Math.min(...trace.entries.map(traceEntryTime)) : null, JSON.stringify(trace))
+      sql.saveTrace.run(partition, count, count ? trace.entries.reduce((oldest, entry) => Math.min(oldest, traceEntryTime(entry)), Infinity) : null, JSON.stringify(trace))
     }
     const nativeSession = (partition, owner) => ({
       remember: event => sql.remember.run(partition, owner, event).changes === 1,
@@ -169,17 +170,34 @@ function* residentProjections(scheduler) {
   for (const [key, value] of scheduler.entries()) if (key.startsWith('performance:') && value.performanceProjection) yield [key, value.performanceProjection]
 }
 
-export async function openPerformanceStore(root, scheduler) {
+function importDiagnosticsJson(root, signal) {
+  return new Promise((resolve, reject) => {
+    const { NODE_OPTIONS, NODE_V8_COVERAGE, ...env } = process.env
+    const child = spawn(process.execPath, [
+      '--max-old-space-size=640', fileURLToPath(new URL('./performance-import-worker.js', import.meta.url)), root,
+    ], { stdio: 'ignore', windowsHide: true, env })
+    const cancel = () => child.kill('SIGKILL')
+    const timeout = setTimeout(cancel, 120_000)
+    signal.addEventListener('abort', cancel, { once: true })
+    let error
+    child.once('error', cause => { error = cause })
+    child.once('close', code => {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort', cancel)
+      if (error || code !== 0) reject(error ?? new Error('performance_import_process_failed'))
+      else resolve()
+    })
+    if (signal.aborted) cancel()
+  })
+}
+
+export async function openPerformanceStore(root, scheduler, signal) {
   const store = openPerformanceDatabase(root)
   try {
     if (!store.migrated('diagnostics-json')) {
       if (regularPerformanceFile(join(root, PERFORMANCE_LEGACY_FILE))) {
-        // Old JSON is a single document. Never materialize it in the live Host heap.
-        await new Promise((resolve, reject) => {
-          const worker = new Worker(new URL('./performance-import-worker.js', import.meta.url), { workerData: root })
-          worker.once('error', reject)
-          worker.once('exit', code => code === 0 ? resolve() : reject(new Error('performance_import_worker_failed')))
-        })
+        await importDiagnosticsJson(root, signal)
+        signal.throwIfAborted()
         if (!store.migrated('diagnostics-json')) throw new Error('performance_import_receipt_missing')
       } else store.importLegacy('diagnostics-json', [])
     }

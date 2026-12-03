@@ -27,6 +27,8 @@ const measure = async (label, root, fill, duplicate) => {
     const start = performance.now()
     store = await openResidentStore(domains)
     const startupMs = performance.now() - start
+    await store.whenPerformanceReady()
+    const diagnosticsReadyMs = performance.now() - start
     assert.equal(store.listPerformance().diagnostics.available, true)
     if (duplicate) assert.deepEqual(await store.recordAgentObservation({ observation: duplicate }), { created:false })
     if (fill) await store.recordAgentObservation({ observation:observation(100) })
@@ -48,7 +50,7 @@ const measure = async (label, root, fill, duplicate) => {
     assert.deepEqual(store.listPerformance({ sessionId:'foreign' }).rows, [])
     assert.equal(db.prepare('SELECT count(*) AS n FROM observations').get().n, migratedIds + 40)
     samples.sort((a,b)=>a-b)
-    return { label, startupMs, migratedIds, sqlBytes:await size(path), walBytes, writeMedianMs:samples[19], writeP95Ms:samples[37], readMs }
+    return { label, startupMs, diagnosticsReadyMs, migratedIds, sqlBytes:await size(path), walBytes, writeMedianMs:samples[19], writeP95Ms:samples[37], readMs }
   } finally { db?.close(); await store?.close(); await domains.closeAll() }
 }
 
