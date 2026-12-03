@@ -2083,6 +2083,24 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')
       if(!['task.supplement','task.resume','task.revise','task.reopen','task.control','task.arrange'].includes(a.kind))fail('ROUTER_TASK_ACTION_INVALID')
+      let outcomeContinuation
+      // The Router tool verifies admission before forwarding a structured note.
+      if(a.continuation&&typeof a.continuation==='object'){
+        const row=read('router_inbox',required(a.continuation.eventId),true)
+        const event=row?.taskEventId&&readEvent(row.taskEventId)
+        if(a.kind!=='task.reopen'||a.sameGoal!==true||a.inputSource!==false||a.handoff!==undefined||a.action.request!==undefined
+          ||a.action.milestone!==undefined||!task.drained||task.recovering||task.control!=='active'||taskGoalDelivered(task)
+          ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
+          ||row?.state!=='pending'||row.conversationId!==a.conversationId||row.taskId!==task.taskId||row.sharedHold||row.deliveryHold
+          ||!['task.completed','task.blocked'].includes(event?.kind)||!outcomeBinding(task,event,a.conversationId))
+          fail('ROUTER_OUTCOME_CONTINUATION_STALE')
+        const origin=read('sources',outcomeOriginId(task),true)
+        if(!origin||source.sourceId!==origin.sourceId||source.retracted||source.actorId!==task.ownerActorId)
+          fail('ROUTER_OUTCOME_CONTINUATION_SCOPE')
+        sourceOf(a)
+        outcomeContinuation=optionalContinuation(a.continuation.text,row.id)
+        if(!outcomeContinuation)fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
+      }
       const sameWork=(a.action.milestone===undefined&&a.kind==='task.reopen'
         &&(a.sameGoal===true||a.handoff===undefined||a.handoff===task.request)
         &&['objective','title','requirements','request'].every(key=>a.action[key]===undefined||digest(a.action[key])===digest(task[key])))
@@ -2110,6 +2128,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       // Host 派生值只在未命中业务回执后计算，避免跨代重试受当前任务或 actor 变化影响。
       const action={...a.action,sourceRefs:[...new Set([...(task.sourceRefs??[]),source.sourceId])],operationId:a.operationId,sameGoal:a.sameGoal}
+      if(outcomeContinuation)action.routerContinuation=outcomeContinuation
       const handoff=a.handoff===undefined?undefined:normalizeRouterHandoff(a.handoff)
       if(handoff!==undefined){
         if(a.inputSource===false||!['task.supplement','task.resume','task.revise','task.reopen'].includes(a.kind))fail('ROUTER_HANDOFF_INVALID')
