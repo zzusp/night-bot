@@ -79,6 +79,21 @@ test('ordinary blocked Work receives and executes the verified follow-up only af
      assert.equal((await h.query('task.get',{taskId})).runSequence,1)
      assert.equal(readAttempt,false)
      failed++
+     return call('resident_task_action',{...args,operationId:'reuse-old-source',sourceId:original.sourceId,messageVersion:original.messageVersion,
+       handoff:'Verify the catalog record.'})
+   }
+   if(failed===3){
+     assert.match(result,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
+     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
+     failed++
+     const {sameGoal,...current}=args
+     return call('resident_task_action',{...current,kind:'supplement',operationId:'supplement-old-source',sourceId:original.sourceId,
+       messageVersion:original.messageVersion,handoff:'Verify the catalog record.'})
+   }
+   if(failed===4){
+     assert.match(result,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
+     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
+     failed++
      return call('resident_task_action',{...args,...continuation,operationId:'current-result'})
    }
    assert.doesNotMatch(result,/ROUTER_OUTCOME_CONTINUATION|DYNAMIC_TASK_REVISION_STALE/)
@@ -87,7 +102,7 @@ test('ordinary blocked Work receives and executes the verified follow-up only af
  await h.receive(channelMessage('work-444',{text:'Verify the catalog record without changing external data.'}))
  await eventually(()=>completed,'same Work completed the follow-up read')
  await h.service.whenIdle()
- assert.equal(failed,3)
+ assert.equal(failed,5)
  assert.ok(readAttempt&&readVerified)
  assert.equal(workSessions.size,1)
  assert.equal((await h.query('task.get',{taskId})).runSequence,2)

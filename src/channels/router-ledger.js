@@ -2152,6 +2152,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const next=result.result.task
         next.metadata={...next.metadata,routerReplyScopeSince:task.metadata?.routerReplyScopeSince??task.requirementRevision}
       }
+      if(outcomeContinuation){
+        const task=result.result.task
+        task.metadata={...task.metadata,routerOutcomeContinuation:{...outcomeContinuation,
+          requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}}
+      }
       if(handoff!==undefined)recordRouterHandoff(result.result.task,source,a.operationId,handoff)
       else sourceOnlyTask(result.result.task,source,undefined,['task.revise','task.reopen'].includes(a.kind)&&a.sameGoal!==true)
       saveTask(result.result.task)
@@ -2890,7 +2895,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const revisions=assessmentTaskRevisions(task)
     const previousHandoff=outcomeOverviewRefs(outcomeHandoffSources(task,event)
       .filter(ref=>ref.requirementRevision===event.requirementRevision)).findLast(validSource)
-    const handoff=previousHandoff?.text?outcomeSourceExcerpt(previousHandoff.text,4096):null
+    const continuation=task.metadata?.routerOutcomeContinuation
+    const currentContinuation=continuation?.requirementRevision===event.requirementRevision
+      &&continuation.controlRevision===event.controlRevision&&continuation.contextRevision===(event.contextRevision??task.contextRevision??0)
+    const workHandoff=currentContinuation?continuation.text:previousHandoff?.text
+    const handoff=workHandoff?outcomeSourceExcerpt(workHandoff,4096):null
     const evidence={...handoff?{workHandoff:handoff.text,...handoff.textTruncated?{workHandoffTruncated:true}:{}}:{},eventId:event.id,kind:event.kind,taskId:task.taskId,title:task.title,objective:task.objective,
       requirements:task.requirements??[],original:{sourceId:original.sourceId,version:original.version,...outcomeSourceExcerpt(original.text)},updates,
       ...sample.length<refs.length?{sourceHistory:{totalRefs:refs.length,nextOffset:0}}:{},

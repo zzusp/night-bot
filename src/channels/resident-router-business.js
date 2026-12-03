@@ -539,8 +539,14 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       }
       const outcomes=admitted.filter(event=>!event.deliveryHold&&event.taskId===args.taskId
         &&['task.completed','task.blocked'].includes(event.kind))
-      const outcomeWake=['reopen','resume','revise'].includes(args.kind)||args.kind==='control'&&args.control==='active'
-      if(outcomes.length&&outcomeWake&&args.continuation===undefined&&!args.handoff)fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
+      const outcomeWake=['reopen','resume','revise','supplement'].includes(args.kind)||args.kind==='control'&&args.control==='active'
+      let freshOutcomeSource
+      if(outcomes.length&&outcomeWake&&args.continuation===undefined){
+        const code='ROUTER_OUTCOME_CONTINUATION_REQUIRED'
+        if(!args.handoff||!admitted.some(event=>event.kind==='source.message'&&!event.deliveryHold
+          &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))fail(code)
+        freshOutcomeSource=await freshChannelRequest(args,exec,code)
+      }
       let outcomeContinuation
       if(args.continuation!==undefined||args.continuationOutcomeId!==undefined){
         const picked=args.continuationOutcomeId===undefined&&outcomes.length===1?outcomes[0]
@@ -554,8 +560,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       }
       const task=await query('task.get',{taskId:args.taskId})
       if(!task||await workScope(task)!==conversationId)fail('ROUTER_TASK_FORBIDDEN')
+      if(freshOutcomeSource&&(freshOutcomeSource.sourceId===outcomeOriginId(task)
+        ||task.metadata?.routerHandoffs?.some(ref=>ref.sourceId===freshOutcomeSource.sourceId&&ref.messageVersion===freshOutcomeSource.version)))
+        fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
       if((args.sourceId===undefined)!==(args.messageVersion===undefined))fail('ROUTER_ARGUMENT_INVALID')
-      const original=args.sourceId===undefined?await query('source.get',{sourceId:outcomeContinuation?outcomeOriginId(task):task.sourceRefs[0]}):await source(args.sourceId,args.messageVersion,true)
+      const original=freshOutcomeSource??(args.sourceId===undefined?await query('source.get',{sourceId:outcomeContinuation?outcomeOriginId(task):task.sourceRefs[0]}):await source(args.sourceId,args.messageVersion,true))
       const transfers=['supplement','resume','revise','reopen'].includes(args.kind)
       if(args.kind==='control'&&args.control==='cancelled'&&!(typeof args.reason==='string'&&args.reason.trim()&&args.reason.length<=2000))fail('ROUTER_CANCEL_REASON_REQUIRED')
       const handoff=transfers&&args.sourceId!==undefined?requiresHandoff(args.handoff):undefined
