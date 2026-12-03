@@ -1281,6 +1281,34 @@ test('peer request is idempotent and rejects changed payload even with a same-ro
  assert.equal(events[0].taskEvent.request.text,args.text)
 })
 
+test('Router peer decision settles and wakes atomically, without replaying or accepting another group',async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId}=f
+ await f.plan({tasks:[
+   {taskId:'requester',request:'Implement',workRole:'development',reportsFinal:true},
+   {taskId:'member',request:'Verify',workRole:'verification',reportsFinal:false},
+ ],dependencies:[]})
+ await f.plan({operationId:'separate-team',tasks:[{taskId:'outsider',request:'Separate work'}],dependencies:[]})
+ const {binding}=(await command('task.claim',{taskId:'requester'})).result
+ await command('task.peer.request',{binding,requestId:'assist',role:'verification',text:'Need another check'})
+ const event=(await query('router.inbox',{conversationId})).find(row=>row.kind==='task.peer.request')
+ const {generation}=await query('router.get',{conversationId})
+ const base={conversationId,generation,eventIds:[event.id]}
+ await assert.rejects(command('router.settle',{...base,operationId:'no-decision'}),{code:'ROUTER_PEER_DECISION_REQUIRED'})
+ await assert.rejects(command('router.settle',{...base,operationId:'wrong-member',
+   peerRequestDecisions:[{eventId:event.id,kind:'reuse',peerTaskId:'outsider',reason:'Wrong group'}]}),{code:'ROUTER_PEER_DECISION_TARGET_STALE'})
+ assert.equal((await query('router.batch-events',{conversationId,eventIds:[event.id]}))[0].state,'pending')
+ const args={...base,operationId:'settle-peer',peerRequestDecisions:[{eventId:event.id,kind:'reuse',peerTaskId:'member',reason:'Independent check remains available'}]}
+ await command('router.settle',args)
+ await f.reopen()
+ await command('router.settle',args)
+ await assert.rejects(command('router.settle',{...args,operationId:'different-decision',
+   peerRequestDecisions:[{eventId:event.id,kind:'decline',reason:'Changed after settling'}]}),{code:'ROUTER_PEER_DECISION_CONFLICT'})
+ const wakes=(await query('wake.list',{taskId:'requester'})).filter(wake=>wake.kind==='task.peer.decision')
+ assert.equal(wakes.length,1)
+ assert.equal(wakes[0].payload.peerTaskId,'member')
+ assert.equal(wakes[0].payload.requestId,'assist')
+})
+
 test('scheduled self-check must settle the matching pending standalone inspection',async t=>{
  const f=await fixture(t)
  const {STANDALONE_SELF_CHECK_SCOPE:conversationId}=await import('../src/channels/router-self-check.js')
