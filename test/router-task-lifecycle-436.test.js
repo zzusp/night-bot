@@ -63,6 +63,44 @@ test('a planned next step waits for its date and can be rescheduled or brought f
  assert.deepEqual((await f.page(changed)).tasks.map(task=>task.taskId),['waiting'])
 })
 
+test('a delivery deadline brings a task into review before a later next step',async t=>{
+ const f=await fixture(t),now=Date.now(),hour=3600000,deliveryAt=new Date(now+2*hour).toISOString()
+ await f.task('urgent')
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId:'urgent',taskVersion:[1,1,0],deliveryAt,
+  nextStep:{action:'Check acceptance',owner:'Router',expectedAt:new Date(now+4*hour).toISOString(),estimated:true}})
+ await f.tick(now)
+ for(const at of [now+hour,now+2*hour]){
+  const round=await f.tick(at)
+  assert.deepEqual((await f.page(round)).tasks.map(row=>[row.taskId,row.deliveryAt]),[['urgent',deliveryAt]])
+  await f.settle(round)
+ }
+ assert.equal(await f.tick(now+3*hour),undefined,'unchanged overdue work is not presented each hour')
+ const next=await f.tick(now+4*hour)
+ assert.deepEqual(next.selfCheck.taskIds,['urgent'],'the next step has an independent deadline')
+})
+
+test('a timed-out delegated review remains eligible, unlike a successful or inline review',async t=>{
+ const f=await fixture(t),now=Date.now(),hour=3600000
+ for(const id of ['inline','success','timeout'])await f.task(id)
+ await f.tick(now)
+ const round=await f.tick(now+hour)
+ await f.page(round)
+ const submit=async id=>(await f.command('router.lookup.submit',{...f.scope,selfCheckEventId:round.id,taskIds:[id],operationId:'review-'+id})).result.lookup.id
+ const timeout=await submit('timeout'),success=await submit('success')
+ await f.settle(round)
+ const receipt=async (lookupId,status,rest={})=>(await f.command('router.lookup.complete',{conversationId:f.scope.conversationId,
+  lookupId,status,selfCheckBatchMs:0,...rest})).result.event
+ await f.settle(await receipt(timeout,'timed-out'))
+ const current=await f.query('task.get',{taskId:'success'})
+ const snapshot=Object.fromEntries(['taskId','requirementRevision','controlRevision','status','runSequence','leaseEpoch','contextRevision']
+  .map(field=>[field,current[field]??0]))
+ const done=await receipt(success,'completed',{summary:'Checked the current record.',limitations:[],snapshots:[snapshot]})
+ assert.equal(done.lookupResult.state,'completed')
+ await f.settle(done)
+ const next=await f.tick(now+2*hour)
+ assert.deepEqual((await f.page(next)).tasks.map(row=>row.taskId),['timeout'])
+})
+
 test('Router closure is explicit, scoped and versioned; legacy cancellation stays readable without rewriting the record',async t=>{
  const f=await fixture(t),now=Date.now(),hour=3600000
  await f.task('close')

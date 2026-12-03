@@ -926,19 +926,25 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(reviewed?reviewed.evidence_key!==evidenceKey:follow?.plannedEvidenceKey&&follow.plannedEvidenceKey!==evidenceKey)return true
     const deadlines=[follow?.nextAt,follow?.nextStep?.expectedAt,
       task.inspection?.nextCheckAt??task.lastDecision?.decision?.until].filter(Boolean)
-    // No recorded next step gets one review. A scheduled check wakes once
-    // when due, or sooner when facts reviewed last time have changed.
-    if(deadlines.some(deadline=>Date.parse(deadline)<=Date.parse(at)&&Date.parse(deadline)>Date.parse(reviewed?.reviewed_at??'1970-01-01')))return true
+    const now=Date.parse(at),lastReview=Date.parse(reviewed?.reviewed_at??'1970-01-01')
+    const delivery=Date.parse(follow?.deliveryAt)
+    // Approach and arrival are separate reminders; a later next step cannot
+    // hide the delivery deadline, and an unchanged overdue task does not loop.
+    if([delivery-ROUTER_SELF_CHECK_INTERVAL,delivery,...deadlines.map(Date.parse)]
+      .some(time=>time<=now&&time>lastReview))return true
     return !reviewed&&(!deadlines.length||!!task.inspection?.pending)
   }
-  function recordRoutinePage(event,snapshot){
-    for(const [id,key] of snapshot??[]){
+  function recordRoutineReview(event,snapshot,occurrenceAt=event.selfCheck.occurrenceAt){
+    if(!snapshot?.length||!occurrenceAt)return
+    const delegated=new Set(selfCheckAcceptedTasks(event.id,snapshot.map(([id])=>id)))
+    for(const [id,key] of snapshot){
+      if(delegated.has(id))continue
       const task=read('tasks',id,true)
       if(!selfCheckReviewCandidate(task)||selfScope(task)!==event.conversationId)continue
       if(routineReviewKey(task,event.conversationId)!==key)continue
       db.prepare(`INSERT INTO dynamic_task_routine_review(task_id,evidence_key,reviewed_at) VALUES (?,?,?)
         ON CONFLICT(task_id) DO UPDATE SET evidence_key=excluded.evidence_key,reviewed_at=excluded.reviewed_at
-        WHERE excluded.reviewed_at>=dynamic_task_routine_review.reviewed_at`).run(id,key,event.selfCheck.occurrenceAt)
+        WHERE excluded.reviewed_at>=dynamic_task_routine_review.reviewed_at`).run(id,key,occurrenceAt)
     }
   }
   function* selfCheckWorkPages(){
@@ -1242,7 +1248,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const cursor=a.mode==='evidence-page'
             ?(unavailableSelfCheckPage(event)?event.lookupResult.retryCursor:event.lookupResult.nextCursor)
             :undefined
+          const roundId=event.selfCheck.round??event.id
+          const reviewOccurrenceAt=event.selfCheck.occurrenceAt??read('router_inbox',roundId,true)?.selfCheck?.occurrenceAt
+          const reviewEvidence=a.taskIds.map(id=>[id,routineReviewKey(read('tasks',id,true),a.conversationId)])
           return changed({lookup:{id,conversationId:a.conversationId,taskIds:a.taskIds,selfCheckEventId:event.id,state:'pending',
+            reviewOccurrenceAt,reviewEvidence,
             ...a.mode?{mode:a.mode}:{},...cursor?{cursor}:{},
             createdAt:new Date().toISOString(),deadlineAt:new Date(Date.now()+ROUTER_SELF_CHECK_TIMEOUT_MS).toISOString()}})
         })
@@ -1619,14 +1629,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const previous=event.selfCheckScanOffset??0,requested=a.offset??0
       if(!Number.isSafeInteger(requested)||requested<0||requested>previous&&(requested!==previous+selfCheckPageSize||requested>=event.selfCheck.taskIds.length))fail('ROUTER_SELF_CHECK_PAGE_STALE')
       const offset=Math.max(previous,requested)
-      if(offset!==previous)recordRoutinePage(event,event.selfCheckPageWork)
       if(offset!==previous||!event.selfCheckPageWork){
         event.selfCheckScanOffset=offset
-        event.selfCheckPageWork=event.selfCheck.taskIds.slice(offset,offset+selfCheckPageSize).flatMap(id=>{
+        const page=event.selfCheck.taskIds.slice(offset,offset+selfCheckPageSize).flatMap(id=>{
           const task=read('tasks',id,true)
           return selfCheckReviewCandidate(task)&&selfScope(task)===event.conversationId
             ?[[id,routineReviewKey(task,event.conversationId)]]:[]
         })
+        event.selfCheckPageWork=[...(event.selfCheckPageWork??[]),...page]
         write('router_inbox',event)
       }
       return changed({offset})
@@ -2010,8 +2020,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(row.deliveryHold||row.sharedHold)fail('ROUTER_EVENT_DELIVERY_HELD')
         const event=row.taskEventId?readEvent(row.taskEventId):null
         if(row.kind==='router.self-check'&&row.selfCheckPageWork){
-          recordRoutinePage(row,row.selfCheckPageWork)
+          // Fetching or paging past a delegated item does not prove the
+          // background review finished. Only record the successful receipt.
+          recordRoutineReview(row,row.selfCheckPageWork)
           delete row.selfCheckPageWork
+        }
+        if(row.kind==='router.self-check.completed'&&row.lookupResult?.state==='completed'){
+          const lookup=read('router_actions',row.lookupResult.lookupId,true)?.result?.lookup
+          if(lookup?.reviewOccurrenceAt)recordRoutineReview(row,lookup.reviewEvidence,lookup.reviewOccurrenceAt)
         }
         archiveInternalReview(internalReassessment(row)??internalReviewTask(row),row)
         if(row.trackOutcome===true){
