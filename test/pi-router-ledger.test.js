@@ -1261,6 +1261,26 @@ test('peer queue is durable, idempotent and refuses other work groups',async t=>
  assert.equal((await query('router.inbox',{conversationId})).filter(x=>x.kind.startsWith('task.peer')).length,0)
 })
 
+test('peer request is idempotent and rejects changed payload even with a same-role member',async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId}=f
+ await f.plan({tasks:[
+   {taskId:'a',request:'Prepare',workRole:'development',reportsFinal:true},
+   {taskId:'b',request:'Check existing coverage',workRole:'verification',reportsFinal:false},
+ ],dependencies:[]})
+ const {binding}=(await command('task.claim',{taskId:'a'})).result
+ assert.deepEqual((await query('task.peer.list',{taskId:'a',role:'verification'})).map(row=>row.taskId),['b'])
+ const args={binding,requestId:'parallel-check',role:'verification',text:'Verify an independent surface'}
+ const {result}=await command('task.peer.request',args)
+ const duplicate=(await command('task.peer.request',args)).result
+ assert.equal(result.status,'queued')
+ assert.equal(duplicate.messageId,result.messageId)
+ assert.equal(duplicate.receiptId,result.receiptId)
+ await assert.rejects(command('task.peer.request',{...args,text:'Different scope'}),{code:'TASK_PEER_MESSAGE_CONFLICT'})
+ const events=(await query('router.inbox',{conversationId})).filter(event=>event.kind==='task.peer.request')
+ assert.equal(events.length,1)
+ assert.equal(events[0].taskEvent.request.text,args.text)
+})
+
 test('scheduled self-check must settle the matching pending standalone inspection',async t=>{
  const f=await fixture(t)
  const {STANDALONE_SELF_CHECK_SCOPE:conversationId}=await import('../src/channels/router-self-check.js')
