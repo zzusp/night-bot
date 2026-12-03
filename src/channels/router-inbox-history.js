@@ -32,7 +32,7 @@ function inboxAuthority(channels,scopeId,conversationId,requester){
 }
 
 export async function readRouterInbox({channels,query,conversationId,requester,args,excludeSourceIds=[]}){
- const {conversation,channel,author,after,before,keyword,cursor,limit,sourceId,messageVersion,textOffset=0}=args
+ const {conversation,channel,author,after,before,keyword,cursor,progressCursor,limit,sourceId,messageVersion,textOffset=0}=args
  const authorities=new Map()
  const options=[]
  for(const scopeId of channels.contexts.keys()){
@@ -52,14 +52,14 @@ export async function readRouterInbox({channels,query,conversationId,requester,a
  if(!specific&&!scopes.length)return unavailableResult()
  const {scopeId,actorId,accountKey}=specific||{}
  const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,requestConversationId:conversationId,includeReceipts:!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
-  ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion}:{excludeSourceIds}})
+  ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion,progressCursor}:{excludeSourceIds}})
  if(specific&&!specific.ready())return unavailableResult()
  if(sourceId){
   if(result.status==='retracted'&&!specific.proof(result.identity,true)||result.status==='found'&&!specific.proof(result.source))return unavailableResult()
   if(result.status==='retracted')return {status:'retracted'}
   if(result.status!=='found')return result
   if(!result.bodyAvailable&&textOffset)return unavailableResult()
-  return {status:'found',source:result.bodyAvailable?visibleSource(result.source,result.taskIds,4000,textOffset):receiptSource(result.source),...result.shareableProgress?.length?{shareableProgress:result.shareableProgress}:{},backgroundOnly:true}
+  return {status:'found',source:result.bodyAvailable?visibleSource(result.source,result.taskIds,4000,textOffset):receiptSource(result.source),...result.shareableProgress?.length?{shareableProgress:result.shareableProgress}:{},...result.nextProgressCursor?{nextProgressCursor:result.nextProgressCursor}:{},backgroundOnly:true}
  }
  const {rows,nextCursor,restricted}=result
  const sources=[]

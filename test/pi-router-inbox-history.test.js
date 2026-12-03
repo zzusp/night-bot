@@ -11,6 +11,7 @@ const settle=(batch,extra)=>call('resident_router_settle',{eventIds:batch.events
 test('Router distinguishes a cross-group receipt from body access and resolves names within the account', {timeout:nativeTestTimeout(65000)},async t=>{
  const text='发布清单：PROJ-41、PROJ-42（内部备注 PRIVATE_RELEASE_MARKER）。'
  const at='2026-12-01T08:00:00+08:00', filters={conversation:'发布群',author:'李甲',after:'2026-12-01T00:00:00+08:00',before:'2026-12-02T00:00:00+08:00'}
+ const statusPages=[]
  let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
@@ -60,9 +61,11 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'))
     const receipt=result.source??result.sources[0]
     assert.deepEqual(receipt,{sourceId:first.sourceId,messageVersion:first.version,senderName:'李甲',timestamp:new Date(at).toISOString(),bodyAvailable:false})
-    if(!result.source)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion})
+    if(!result.source)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1})
     if(id==='group-no-grant'){assert.equal(result.shareableProgress,undefined);return settle(batch)}
-    assert.deepEqual(result.shareableProgress.map(({taskId,status})=>({taskId,status})),[
+    statusPages.push(...result.shareableProgress.map(({taskId,status})=>({taskId,status})))
+    if(result.nextProgressCursor)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1,progressCursor:result.nextProgressCursor})
+    assert.deepEqual(statusPages,[
      {taskId:'release-review',status:'completed'},{taskId:'second-release-review',status:'completed'}])
     return call('resident_router_reply',{operationId:'reply-group-b',sourceId:source.sourceId,messageVersion:source.version,text:'PROJ-41、PROJ-42 的核查均已完成。'})
    }
@@ -263,4 +266,38 @@ test('unattributed legacy receipts recover only on exact authenticated replay',{
  await h.service.whenIdle()
  assert.equal(oldProcessed,1)
  assert.equal(h.sent.length,0)
+})
+
+test('shareable progress filters before paging, even after twenty private items',async()=>{
+ const {queryRouterInboxHistory,sourceHistorySchema}=await import('../src/channels/source-history.js')
+ const db=new DatabaseSync(':memory:')
+ try{
+  for(const table of ['dynamic_sources','dynamic_source_links','dynamic_tasks','dynamic_reuse_audiences']){
+   db.exec(`CREATE TABLE ${table}(id TEXT PRIMARY KEY,body TEXT NOT NULL)`)
+  }
+  db.exec(sourceHistorySchema)
+  const put=(table,id,body)=>db.prepare(`INSERT INTO ${table}(id,body) VALUES (?,?)`).run(id,JSON.stringify(body))
+  const groupA='group-a',groupB='group-b',account='account-a'
+  const original={sourceId:'list',groupId:groupA,messageId:'list',actorId:'alice',version:1,channel:'chat-room',inboxAccountKey:account,routed:true,text:'group A only'}
+  put('dynamic_sources','list',original)
+  put('dynamic_sources','watch',{groupId:groupB,messageId:'watch',actorId:'bob',version:1,channel:'chat-room',inboxAccountKey:account,routed:true})
+  for(let number=0;number<42;number++){
+   const taskId='item-'+String(number).padStart(2,'0')
+   put('dynamic_source_links',taskId,{conversationId:groupA,sourceId:'list',messageVersion:1,taskId})
+   put('dynamic_tasks',taskId,{status:'active',requirementRevision:1,contextRevision:0})
+   if(number>=21)put('dynamic_reuse_audiences',taskId,{taskId,conversationId:groupB,sourceId:'watch',messageVersion:1,actorId:'bob',requirementRevision:1,contextRevision:0})
+  }
+  const args={scopeId:groupA,actorId:null,accountKey:account,requestConversationId:groupB,includeReceipts:true,sourceId:'list',messageVersion:1,limit:20}
+  const page=queryRouterInboxHistory(db,args)
+  assert.equal(page.bodyAvailable,false)
+  assert.equal(page.source.text,undefined)
+  assert.equal(page.shareableProgress.length,20)
+  assert.equal(page.shareableProgress[0].taskId,'item-21')
+  assert.equal(page.nextProgressCursor,'item-40')
+  const next=queryRouterInboxHistory(db,{...args,progressCursor:page.nextProgressCursor})
+  assert.deepEqual(next.shareableProgress.map(item=>item.taskId),['item-41'])
+  assert.equal(next.nextProgressCursor,undefined)
+  put('dynamic_sources','watch-edit',{groupId:groupB,messageId:'watch',actorId:'bob',version:2,channel:'chat-room',inboxAccountKey:account,routed:true})
+  assert.deepEqual(queryRouterInboxHistory(db,{...args,progressCursor:page.nextProgressCursor}).shareableProgress,[])
+ }finally{db.close()}
 })
