@@ -223,7 +223,9 @@ test('bound schedules continue the original Work in two channel scopes, includin
         assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[[targetTaskId,'completed']])
         const [{requirementRevision,controlRevision}]=tasks
         return call('resident_task_action',{operationId:(event.id===secondDecisionEvent?'again:':'continue:')+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
-          expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision,continuation:nextStep})
+          expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision,
+          continuationKey:event.id===secondDecisionEvent?'fixture/verify-new-evidence':'fixture/verify-original',
+          continuation:event.id===secondDecisionEvent?'Verify the independent second fixture case.':nextStep})
       }
       assert.equal(last,'resident_task_action')
       assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_|DYNAMIC_TASK_/)
@@ -357,7 +359,8 @@ test('bound schedules continue the original Work in two channel scopes, includin
   await h.service.whenIdle()
   assert.equal((await task(ids[1])).leaseEpoch,b.leaseEpoch)
   assert.equal(occurrences.size,2)
-  for(const id of ids)assert.equal(workContinuations.get(id)?.[0].text,nextStep)
+  assert.equal(workContinuations.get(ids[0])?.[0].text,'Verify the independent second fixture case.')
+  assert.equal(workContinuations.get(ids[1])?.[0].text,nextStep)
   assert.equal(h.sent.length,0)
 })
 
@@ -585,7 +588,7 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
  let foregroundHandled=false,originEventId, faultSeen=false, backgroundReads=0, originResults=new Set()
  const nextAcceptance='Verify the remaining acceptance case without rerunning the initial check.'
  const scheduledRuns=[]
- let replyAttempts=0,notificationId,continuationReceipt,continuationReplay,continuationArgs,firstOutcome,secondOutcome
+ let replyAttempts=0,notificationId,continuationReceipt,continuationReplay,duplicateContinuation,continuationArgs,firstOutcome,secondOutcome
  let timer,creationEventIds,scope,continued=false,candidates,forwarded
  const h=await residentRouterHost(t,async body=>{
    const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
@@ -685,14 +688,18 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
          continuationReceipt=result()
          return call('resident_task_action',continuationArgs)
        }
-       continuationReplay=result()
+       if(!continuationReplay){
+         continuationReplay=result()
+         return call('resident_task_action',{...continuationArgs,operationId:'same-step-different-operation'})
+       }
+       duplicateContinuation=result()
        return settle(input)
      }
      firstOutcome=event
      assert.match(requestText(body).join(' '),/已完成但未验收的用 reopen/)
      assert.deepEqual(event.taskEvent.result.limitations,['acceptance case not run'])
      continuationArgs={operationId:'after-incomplete-acceptance',taskId,kind:'reopen',sameGoal:true,
-       expectedRequirementRevision:event.taskEvent.requirementRevision,expectedControlRevision:event.taskEvent.controlRevision,continuation:nextAcceptance}
+       expectedRequirementRevision:event.taskEvent.requirementRevision,expectedControlRevision:event.taskEvent.controlRevision,continuation:nextAcceptance,continuationKey:'fixture/remaining-acceptance'}
      return call('resident_task_action',continuationArgs)
    }
    return settle(input)
@@ -814,6 +821,8 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
    await h.service.whenIdle()
    assert.ok(continuationReceipt?.result?.task,JSON.stringify(continuationReceipt))
    assert.equal(continuationReplay?.replayed,true)
+   assert.equal(duplicateContinuation?.result?.status,'already-continued')
+   assert.equal(duplicateContinuation?.result?.task.runSequence,continuationReceipt.result.task.runSequence)
    assert.deepEqual(scheduledRuns.map(row=>row.continuation),[proof,nextAcceptance])
    assert.equal((await h.query('task.get',{taskId})).sessionId,before.sessionId)
    assert.equal((await h.query('task.get',{taskId})).objective,before.objective)

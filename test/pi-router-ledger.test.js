@@ -88,6 +88,9 @@ test('a schedule action retry after restart returns the same receipt and keeps t
   await f.reopen()
   const retry=await f.command('router.schedule.continue',args)
   assert.equal(retry.result.wakeId,first.result.wakeId)
+  const newIdRetry=await f.command('router.schedule.continue',{...args,operationId:'different-operation-id'})
+  assert.equal(newIdRetry.result.status,'already-continued')
+  assert.equal(newIdRetry.result.wakeId,first.result.wakeId)
   await assert.rejects(f.command('router.schedule.continue',{...args,expectedControlRevision:prior.controlRevision+1}),/ROUTER_OPERATION_CONFLICT/)
   const observed=await f.query('router.schedule-tasks',{...scope,eventId})
   assert.equal(observed.continuations.count,1,'a retry does not count as a new Router decision')
@@ -99,6 +102,84 @@ test('a schedule action retry after restart returns the same receipt and keeps t
   assert.equal(next.task.controlRevision,prior.controlRevision)
   assert.equal(next.task.requirementRevision,prior.requirementRevision)
   assert.equal(next.task.leaseEpoch,prior.leaseEpoch+1)
+})
+
+test('a same-goal continuation has one durable wake per evidence and step, across schedule and normal Router actions',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan({dependencies:[]})
+  const taskId='a',scheduleId='review-fixture',scope={conversationId:f.conversationId,generation:f.generation}
+  await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind'})
+  const {result:{eventId}}=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:new Date(Date.now()+1000).toISOString(),instruction:'Check verified material'})
+  await f.complete(taskId)
+  const version=async()=>{
+    const task=await f.query('task.get',{taskId})
+    return {expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision}
+  }
+  const timed=async (operationId,fields={})=>f.command('router.schedule.continue',{...scope,eventId,taskId,kind:'reopen',sameGoal:true,operationId,...await version(),...fields})
+  const ordinary=async (operationId,fields={})=>f.command('router.task-action',{...scope,kind:'task.reopen',sameGoal:true,operationId,
+    action:{taskId,...await version()},...fields})
+  const wakes=()=>f.query('wake.list',{taskId})
+
+  const first=await timed('first',{continuation:'Use material v2',continuationKey:'material/v2/verify'})
+  await f.complete(taskId)
+  const before=await wakes()
+  await f.reopen()
+  for(const call of [timed,ordinary]){
+    const {result}=await call(call.name+'-retry',{continuation:'Paraphrased handoff',continuationKey:'material/v2/verify'})
+    assert.equal(result.status,'already-continued')
+    assert.equal(result.task.runSequence,first.result.task.runSequence)
+    assert.deepEqual(await wakes(),before)
+  }
+  const next=await timed('new-step',{continuation:'Run the independent acceptance test',continuationKey:'material/v2/accept'})
+  assert.equal(next.result.task.sessionId,first.result.task.sessionId)
+  assert.equal(next.result.task.runSequence,first.result.task.runSequence+1)
+  assert.equal((await f.query('router.schedule-tasks',{...scope,eventId})).continuations.count,2)
+  await f.complete(taskId)
+  const follow=(await f.query('task.get',{taskId})).runSequence
+  const original=await ordinary('reopen-original')
+  await f.complete(taskId)
+  await f.reopen()
+  const replay=await ordinary('reopen-same-original-again')
+  assert.equal(replay.result.status,'already-continued')
+  assert.equal(replay.result.task.runSequence,original.result.task.runSequence)
+  assert.equal((await f.query('task.get',{taskId})).runSequence,follow+1)
+  await f.command('source.record-direct',{source:{sourceId:'new',groupId:scope.conversationId,messageId:'new-message',actorId:'alice',version:1,text:'New request to verify the replacement',channel:'chat-room'},conversation:{conversationId:scope.conversationId}})
+  const fresh=await ordinary('reopen-new-user-request',{sourceId:'new',messageVersion:1})
+  assert.equal(fresh.result.task.runSequence,follow+2)
+})
+
+for (const scheduleFirst of [true,false]) test('schedule and a changed external observation share one wake: '+(scheduleFirst?'schedule first':'external first'),async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan({dependencies:[]})
+  const taskId='a',scheduleId='shared-evidence',scope={conversationId:f.conversationId,generation:f.generation}
+  await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind'})
+  await f.complete(taskId)
+  const now=Date.now(),at=offset=>new Date(now+offset).toISOString()
+  const external=(action,args)=>f.command('router.external-progress.'+action,{...scope,...args})
+  const {result:{watch}}=await external('put',{taskId,key:'review',taskVersion:[1,1,0],reader:'fixture-reader',target:'same-artifact',
+    waitingFor:'Verified acceptance record',nextAt:at(0),expectedRevision:0})
+  const [flight]=(await external('claim',{watchIds:[watch.id],now:at(0),nextAt:at(3600000),retryAt:at(10),notifyFailureAfter:2})).result.flights
+  await external('finish',{flightId:flight.id,now:at(1),status:'complete',cursor:'record-v2',evidence:'The signed acceptance document was added'})
+  await external('drain',{flightId:flight.id,now:at(2)})
+  const observation=(await f.query('router.inbox',scope)).find(row=>row.externalProgress?.observations?.some(o=>o.watchId===watch.id))
+  assert.ok(observation.externalProgress.observations[0].canContinue)
+  const {result:{eventId}}=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:at(1000),instruction:'Read current acceptance material'})
+  const run=async (schedule,operationId,continuationKey)=>{
+    const task=await f.query('task.get',{taskId})
+    return f.command(schedule?'router.schedule.continue':'router.self-check.continue',{...scope,taskId,kind:'reopen',sameGoal:true,
+      expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,continuationKey,operationId,
+      ...(schedule?{eventId}:{eventId:observation.id,watchId:watch.id}),continuation:'Validate the signed material'})
+  }
+  const {result:first}=await run(scheduleFirst,'first','acceptance/v2/validate')
+  assert.equal(first.task.status,'active')
+  await f.complete(taskId)
+  await f.reopen()
+  const before=await f.query('wake.list',{taskId})
+  const {result:replay}=await run(!scheduleFirst,'other-path','acceptance/v2/validate')
+  assert.equal(replay.status,'already-continued')
+  assert.equal(replay.task.runSequence,first.task.runSequence)
+  assert.deepEqual(await f.query('wake.list',{taskId}),before)
+  assert.equal((await f.query('notification.list')).length,0)
 })
 
 test('a bound reminder carries the latest task after Router revises its goal',async t=>{
@@ -1254,11 +1335,14 @@ for(const variant of ['valid','inspection','origin','support'])test('self-check 
   assert.equal(settled.state,'consumed')
   assert.deepEqual(settled.inspectionDisposition,{kind:'resolved-by-task-action',operationId:args.operationId,inspectionKey:task.inspection.key})
  }
- await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'already-enqueued'}),/NOT_QUIESCENT/)
+ const duplicate=async input=>(await f.command('router.self-check.continue',input)).result.status
+ const existing=await f.query('wake.list',{taskId:'a'})
+ assert.equal(await duplicate({...args,operationId:'already-enqueued'}),'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),existing)
  task=await idleA()
- await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit'}),/REVISION_STALE/)
+ await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit',continuationKey:'different-step'}),/REVISION_STALE/)
  const again=await review(now+7200000)
- await assert.rejects(f.command('router.self-check.continue',again),/ALREADY_RESUMED/)
+ assert.equal(await duplicate(again),'already-continued')
  assert.equal((await f.query('task.get',{taskId:'a'})).status,'active')
  assert.equal((await f.query('task.get',{taskId:'b'})).dependenciesReady,false)
 })
@@ -1657,8 +1741,8 @@ test('an old read cannot wake Work twice when a second watcher joins after the n
  const w1=await make('first'),w2=await make('second')
  const claim=watch=>op('claim',{watchIds:[watch.id],roundId:'same-round',now:at(0),nextAt:at(60000),retryAt:at(60000),notifyFailureAfter:2})
  const eventFor=async watch=>(await f.query('router.inbox',scope)).find(event=>event.externalProgress?.observations.some(o=>o.watchId===watch.id))
- const cont=(e,watch,operationId)=>f.command('router.self-check.continue',{...scope,eventId:e.id,watchId:watch.id,taskId:'a',kind:'resume',
-   expectedRequirementRevision:1,expectedControlRevision:1,operationId,continuation:'Recheck the candidate'})
+ const cont=(e,watch,operationId,extra={})=>f.command('router.self-check.continue',{...scope,eventId:e.id,watchId:watch.id,taskId:'a',kind:'resume',
+   expectedRequirementRevision:1,expectedControlRevision:1,operationId,continuation:'Recheck the candidate',...extra})
  const initial=await park()
  const {flights:[read]}=(await claim(w1)).result
  await op('finish',{flightId:read.id,status:'complete',now:at(0),cursor:'only-version',evidence:'One new fact'})
@@ -1671,5 +1755,8 @@ test('an old read cannot wake Work twice when a second watcher joins after the n
  const late=await eventFor(w2)
  assert.equal(late.externalProgress.evidence,'One new fact')
  assert.equal(late.externalProgress.observations[0].canContinue,false)
- await assert.rejects(cont(late,w2,'second-resume'),/CONTINUATION_SCOPE/)
+ const before=await f.query('wake.list',{taskId:'a'})
+ assert.equal((await cont(late,w2,'second-resume')).result.status,'already-continued')
+ await assert.rejects(cont(late,w2,'new-key-for-stale-evidence',{continuationKey:'different-step'}),/CONTINUATION_SCOPE/)
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),before)
 })
