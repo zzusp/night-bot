@@ -93,20 +93,24 @@ export function recordedReceiptTarget(args){
  }))
 }
 function historicalActivities(native,task,acceptTimestamp){
- const runs=new Map();let run
- for(const entry of native.entries){
-  if(entry.type==='custom_message'&&entry.customType==='night.business-input'){
-   const source=entry.details?.source,binding=source?.taskSession
+ // Model context is compacted; evidence is the committed Pi branch. Read
+ // original entries, but never recover content deliberately edited out.
+ const byId=new Map(native.entries.map(entry=>[entry.id,entry]))
+ const branch=[]
+ for(let entry=native.entries.at(-1);entry;entry=byId.get(entry.parentId))branch.push(entry)
+ branch.reverse()
+ const edited=new Set(branch.filter(entry=>entry.type==='context_edit').map(entry=>entry.targetId))
+ const calls=new Map(),entries=[]
+ let run,hasRun=false
+ for(const sourceEntry of branch){
+  if(sourceEntry.type==='custom_message'&&sourceEntry.customType==='night.business-input'){
+   const source=sourceEntry.details?.source,binding=source?.taskSession
    if(source?.kind==='task-input')run=binding?.taskId===task.taskId&&binding.sessionId===task.sessionId
      ?{requirementRevision:binding.requirementRevision,controlRevision:binding.controlRevision,leaseEpoch:binding.leaseEpoch}:undefined
+   if(run)hasRun=true
   }
-  if(run)runs.set(entry.id,run)
- }
- if(!runs.size)return
- const calls=new Map(),entries=[]
- for(const entry of native.context.projection.entries){
-  const {sourceEntry}=entry,run=runs.get(sourceEntry.id),message=sourceEntry.message
-  if(!run||sourceEntry.type!=='message'||!entry.messages.length||!['assistant','toolResult'].includes(message?.role))continue
+  const message=sourceEntry.message
+  if(!run||sourceEntry.type!=='message'||edited.has(sourceEntry.id)||!['assistant','toolResult'].includes(message?.role))continue
   const key=id=>JSON.stringify([run.requirementRevision,run.controlRevision,run.leaseEpoch,id])
   if(message.role==='assistant')for(const call of Array.isArray(message.content)?message.content:[]){
    if(call.type==='toolCall'&&typeof call.id==='string'){
@@ -116,12 +120,12 @@ function historicalActivities(native,task,acceptTimestamp){
   }
   if(!acceptTimestamp(sourceEntry.timestamp))continue
   const paired=message.role==='toolResult'&&calls.get(key(message.toolCallId))
-  entries.push({...entry,run,...paired&&paired.name===message.toolName&&Object.keys(paired.fields).length?{requestFacts:paired.fields}:{}})
+  entries.push({sourceEntry,messages:[message],run,...paired&&paired.name===message.toolName&&Object.keys(paired.fields).length?{requestFacts:paired.fields}:{}})
  }
- return entries
+ return hasRun?entries:undefined
 }
 
-/** Strict committed Pi history, projected by Pi itself, never a progress mirror. */
+/** Strict committed Pi history, never a progress mirror. */
 export async function routerTaskProgress(task,{persistence,cursor,limit=10,evidencePage=false,linkEvidence=false,history=false,acceptTimestamp=()=>true}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail('ROUTER_CONTEXT_PAGE_INVALID')
  const base=progressTaskView(task)

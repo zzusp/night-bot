@@ -920,6 +920,7 @@ test('historical evidence pairs safe structured request facts with the recorded 
   {id:'result-1',type:'message',message:{role:'toolResult',toolName:'fixture_report',toolCallId:'same-provider-id',content:[{type:'text',text:'OK'}]}},
   marker(2),{id:'call-2',type:'message',message:{role:'assistant',content:[{type:'toolCall',id:'same-provider-id',name:'fixture_report',arguments:{sourceEnvironment:'test',targetEnvironment:'test'}}]}},
   {id:'result-2',type:'message',message:{role:'toolResult',toolName:'fixture_report',toolCallId:'same-provider-id',content:[{type:'text',text:'OK'}]}}]
+ entries.forEach((entry,index)=>{entry.parentId=entries[index-1]?.id??null})
  const persistence={stat:async()=>true,readNative:async()=>({entries,audit:[{domain:'task',kind:'identity',payload:task}],
    context:{projection:{entries:entries.filter(item=>item.type==='message').map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}})}
  const current=await routerTaskProgress(task,{persistence,history:true,limit:2})
@@ -938,6 +939,7 @@ test('a focused history cursor reads every part of an entry before older receipt
  const result=(id,text)=>({id,type:'message',message:{role:'toolResult',toolName:'bash',content:[{type:'text',text}]}})
  const entries=[{id:'input',type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',taskSession:task}}},
   result('older','older result'),result('long',body)]
+ entries.forEach((entry,index)=>{entry.parentId=entries[index-1]?.id??null})
  const persistence={stat:async()=>true,readNative:async()=>({entries,audit:[{domain:'task',kind:'identity',payload:task}],
   context:{projection:{entries:entries.filter(item=>item.type==='message').map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}})}
  let cursor,seen=[],parts=[]
@@ -956,4 +958,32 @@ test('a focused history cursor reads every part of an entry before older receipt
  assert.equal(parts[0].length,511)
  assert.equal(parts.join(''),body)
  assert.equal(cursor,null)
+})
+
+test('focused history reads pre-compaction receipts only from the committed branch, without edited evidence',async()=>{
+ const {buildSessionProjection}=await import('@earendil-works/pi-coding-agent')
+ const {routerTaskProgress}=await import('../src/channels/router-progress.js')
+ const task={taskId:'compact-receipt',sessionId:'compact-session',requirementRevision:1,controlRevision:1,leaseEpoch:1}
+ const timestamp='2026-12-03T00:00:00Z'
+ const result=(id,parentId,text)=>({id,parentId,type:'message',timestamp,message:{role:'toolResult',toolCallId:id,toolName:'fixture',content:[{type:'text',text}]}})
+ const entries=[
+  {id:'input',parentId:null,type:'custom_message',customType:'night.business-input',timestamp,details:{source:{kind:'task-input',taskSession:task}}},
+  result('other-branch','input','abandoned-result'),
+  {id:'call',parentId:'input',type:'message',timestamp,message:{role:'assistant',content:[{type:'toolCall',id:'receipt',name:'fixture',arguments:{sourceEnvironment:'test',targetEnvironment:'production'}}]}},
+  result('receipt','call','verified report result'),
+  result('edited','receipt','removed result'),
+  {id:'keep',parentId:'edited',type:'message',timestamp,message:{role:'user',content:'later question'}},
+  {id:'compaction',parentId:'keep',type:'compaction',firstKeptEntryId:'keep',timestamp,summary:'prior work summarized',tokensBefore:12000},
+  {id:'edit',parentId:'compaction',type:'context_edit',targetId:'edited',replacement:null,timestamp},
+ ]
+ const projection=buildSessionProjection(entries,'edit')
+ assert.ok(!projection.entries.some(row=>row.sourceEntry.id==='receipt'))
+ const persistence={stat:async()=>true,readNative:async()=>({entries,audit:[{domain:'task',kind:'identity',payload:task}],context:{projection}})}
+ const page=await routerTaskProgress(task,{persistence,history:true,limit:1})
+ assert.equal(page.activities[0].entryId,'receipt')
+ assert.equal(page.activities[0].textPreview,'verified report result')
+ assert.deepEqual(page.activities[0].requestFacts,{sourceEnvironment:'test',targetEnvironment:'production'})
+ const next=await routerTaskProgress(task,{persistence,history:true,limit:3,cursor:page.nextCursor})
+ assert.deepEqual(next.activities.map(row=>row.entryId),['call'])
+ assert.equal(next.nextCursor,null)
 })
