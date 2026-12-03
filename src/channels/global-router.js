@@ -253,8 +253,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const branch=owner.session.sessionManager.getBranch()
     const input=branch.findLast(entry=>entry.customType==='night.business-input')
     const packet=owner.agent.admission.lookupPacket(input?.details?.packetId)
-    const last=branch.findLast(entry=>entry.type==='message'||entry.type==='custom_message')
-    const resumeClaim=last?.customType==='night.router-resume-claim'&&branch.at(-1)?.customType==='night.commit'&&branch.at(-1).parentId===last.id
+    // Pi can append model settings at startup before the claimed turn begins.
+    // Skip only setting/commit records; tools, audit and newer inputs are not settings.
+    const last=branch.findLast(entry=>entry.type!=='model_change'&&entry.type!=='thinking_level_change'
+      &&!(entry.type==='custom'&&entry.customType==='night.commit'))
+    const resumeClaim=last?.type==='custom_message'&&last.customType==='night.router-resume-claim'
+      &&branch.at(-1)?.type==='custom'&&branch.at(-1).customType==='night.commit'
       &&last.details?.packetId===packet?.id?last.details:undefined
     const tail=branch.findLast(entry=>entry.type==='message'||entry.customType==='night.business-input')
     if(!packet||packet.source.kind!=='conversation-router'||owner.agent.admission.status(packet.id)!=='admitted'

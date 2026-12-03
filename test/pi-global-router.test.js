@@ -1973,7 +1973,8 @@ test('daily review uses a recorded completion even when the task was reopened be
  assert.deepEqual(seen,[{id:old.completion.commandId,run:old.runSequence}])
 })
 
-for(const turnStarted of [false,true])test('cold Router recovery after a durable resume '+(turnStarted?'turn does not replay it':'claim continues it once'),{timeout:nativeTestTimeout(45000)},async t=>{
+for(const boundary of ['claim','claim with settings','turn'])test('cold Router recovery after a durable resume '+(boundary==='turn'?'turn does not replay it':boundary+' continues it once'),{timeout:nativeTestTimeout(45000)},async t=>{
+ const turnStarted=boundary==='turn'
  let initialSteps=0,recovering=false,continued=0,holdWrites=0
  const h=await residentRouterHost(t,body=>{
   const input=requestEnvelope(body,'Router 请求：')
@@ -2005,14 +2006,33 @@ for(const turnStarted of [false,true])test('cold Router recovery after a durable
  const lines=(await readFile(path,'utf8')).trimEnd().split('\n')
  const entries=lines.slice(1).map(line=>JSON.parse(line))
  const boundaryType=turnStarted?'night.router-resume-turn':'night.router-resume-claim'
- const boundary=entries.findIndex(entry=>entry.customType===boundaryType&&entry.details.packetId===proposal.packetId)
- const cut=entries.findIndex((entry,i)=>i>boundary&&entry.customType==='night.commit')
- assert.ok(boundary>=0&&cut>boundary)
+ const boundaryIndex=entries.findIndex(entry=>entry.customType===boundaryType&&entry.details.packetId===proposal.packetId)
+ const cut=entries.findIndex((entry,i)=>i>boundaryIndex&&entry.customType==='night.commit')
+ assert.ok(boundaryIndex>=0&&cut>boundaryIndex)
  const bytes=Buffer.from(lines.slice(0,cut+2).join('\n')+'\n')
  const cold=decodePiJournal(bytes,GLOBAL_ROUTER_SESSION,{requireComplete:true})
  assert.equal(cold.entries.filter(entry=>entry.customType==='night.router-resume-claim').length,1)
  assert.equal(cold.entries.some(entry=>entry.customType==='night.router-resume-turn'),turnStarted)
  await writeFile(path,bytes)
+ if(boundary==='claim with settings'){
+  const {Context}=await import('@deepseek-ai/cordis')
+  const {default:PiPersistence}=await import('../src/pi-session-persistence.js')
+  const {dirname}=await import('node:path')
+  const Authority=await import('../src/pi-authority.js')
+  const ctx=new Context()
+  try{
+   await ctx.plugin(Authority)
+   const backend=new PiPersistence(ctx,{root:dirname(path)})
+   const writer=await backend.openNative(GLOBAL_ROUTER_SESSION)
+   writer.manager.appendModelChange('fixture','fixture-model')
+   writer.manager.appendThinkingLevelChange('high')
+   await writer.close()
+   const saved=await backend.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
+   assert.deepEqual(saved.entries.slice(-3,-1).map(entry=>entry.type),['model_change','thinking_level_change'])
+   assert.equal(saved.entries.filter(row=>row.customType==='night.router-resume-claim').length,1)
+   assert.equal(saved.entries.filter(row=>row.customType==='night.router-resume-turn').length,0)
+  }finally{await ctx.fiber.dispose()}
+ }
  recovering=true
  await h.restart({restoreIdleRouters:true,waitForRouter:true});await h.service.whenIdle()
  const [event]=await h.query('router.batch-events',{conversationId,eventIds})
