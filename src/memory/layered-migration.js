@@ -3,7 +3,7 @@ import {resolve,join,dirname} from 'node:path'
 import {hash} from './format.js'
 import {readLegacySnapshot,readV3Snapshot} from './store.js'
 import {buildLayeredWrites,decodeRootIndex,LAYOUT_VERSION} from './layered-format.js'
-import {atomicWrite,readRegular,acquireLock,failure} from '../runtime/files.js'
+import {atomicWrite,readRegular,acquireLock,failure,isLockStagingName} from '../runtime/files.js'
 
 const scope={kind:'bot',id:hash('bot:shared')}
 const journalName='layout-migration.pending.json',receiptName='layout-migration.json'
@@ -19,6 +19,7 @@ async function safePath(path){
 async function tree(directory,prefix=''){
   const files=new Map();if(!await safePath(directory))return files
   for(const name of (await readdir(directory)).sort()){
+    if(isLockStagingName(name))continue
     const path=join(directory,name),info=await safePath(path),key=prefix+name
     if(info.isDirectory())for(const [name,text]of await tree(path,key+'/'))files.set(name,text)
     else files.set(key,await readRegular(path))
@@ -29,7 +30,7 @@ async function inspectRoot(directory){
   await safePath(directory)
   for(const name of await readdir(directory)){
     if(name==='pending.json')fail('RECOVERY_REQUIRED')
-    if(!known.has(name))fail('UNKNOWN_FILE')
+    if(!known.has(name)&&!isLockStagingName(name))fail('UNKNOWN_FILE')
   }
   await tree(directory)
 }
@@ -169,7 +170,7 @@ export async function applyMemoryMigration(installRoot,{afterWrite,backup=true}=
   if(before.report.status==='absent')return before.report
   const releaseHost=await acquireLock(paths.hostLock,{timeoutMs:0})
   try{
-    const releaseMemory=await acquireLock(join(paths.directory,'.lock'),{timeoutMs:0})
+    const releaseMemory=await acquireLock(join(paths.directory,'.lock'),{timeoutMs:0,atomicOwner:true})
     try{
       const checked=await preparation(installRoot,{locked:true,backup})
       if(!checked.planned)return checked.report
