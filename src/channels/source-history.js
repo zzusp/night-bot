@@ -87,13 +87,40 @@ function withCurrentQuote(db,source){
 }
 
 /** Exact known scope, keyset pages, latest revisions only. The transport revalidates ingress identities before projection. */
-export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,accountKey=null,author,after,before,keyword,cursor,limit=10,sourceId,messageVersion,excludeSourceIds=[],includeReceipts=false}){
+export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,accountKey=null,requestConversationId,author,after,before,keyword,cursor,limit=10,sourceId,messageVersion,excludeSourceIds=[],includeReceipts=false}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>20||cursor!==undefined&&(!Number.isSafeInteger(cursor)||cursor<1))fail()
  const scope="json_extract(s.body,'$.groupId')=? AND json_extract(s.body,'$.channel') IN ('im','chat','chat-room')"
  const newest="NOT EXISTS(SELECT 1 FROM dynamic_sources n WHERE json_extract(n.body,'$.groupId')=json_extract(s.body,'$.groupId') AND json_extract(n.body,'$.messageId')=json_extract(s.body,'$.messageId') AND json_extract(n.body,'$.version')>json_extract(s.body,'$.version'))"
  const tasks=(row)=>db.prepare(`SELECT DISTINCT json_extract(body,'$.taskId') AS taskId FROM dynamic_source_links
   WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.sourceId')=? AND json_extract(body,'$.messageVersion')=? ORDER BY taskId LIMIT 20`)
   .all(row.groupId,row.sourceId,row.version).map(link=>link.taskId)
+ // Only give the asking scope progress for work it independently subscribed
+ // to at these exact revisions. A receipt does not create an audience grant.
+ const shareableProgress=row=>{
+  if(!requestConversationId||!accountKey)return []
+  const ids=tasks(row)
+  if(!ids.length)return []
+  return db.prepare(`SELECT DISTINCT t.id AS taskId,json_extract(t.body,'$.status') AS status,
+    json_extract(t.body,'$.control') AS control,json_extract(t.body,'$.updatedAt') AS observedAt
+   FROM json_each(?) x JOIN dynamic_tasks t ON t.id=x.value
+   JOIN dynamic_reuse_audiences a ON json_extract(a.body,'$.taskId')=t.id
+   JOIN dynamic_sources b ON b.id=json_extract(a.body,'$.sourceId')
+   WHERE json_extract(a.body,'$.conversationId')=? AND json_extract(b.body,'$.groupId')=?
+    AND json_extract(b.body,'$.inboxAccountKey')=? AND json_extract(b.body,'$.routed')=1
+    AND json_extract(b.body,'$.actorId')=json_extract(a.body,'$.actorId')
+    AND json_extract(b.body,'$.version')=json_extract(a.body,'$.messageVersion')
+    AND json_extract(a.body,'$.requirementRevision')=json_extract(t.body,'$.requirementRevision')
+    AND json_extract(a.body,'$.contextRevision')=coalesce(json_extract(t.body,'$.contextRevision'),0)
+    AND json_extract(t.body,'$.archivedAt') IS NULL AND coalesce(json_extract(t.body,'$.archiveRestoreHold'),0)=0
+    AND coalesce(json_extract(t.body,'$.archiveRestore.reviewRequired'),0)=0
+    AND json_extract(b.body,'$.channel') IN ('im','chat','chat-room')
+    AND coalesce(json_extract(b.body,'$.retracted'),0)=0 AND coalesce(json_extract(b.body,'$.authorizationRevoked'),0)=0
+    AND coalesce(json_extract(b.body,'$.triageHold'),0)=0 AND coalesce(json_extract(b.body,'$.archiveRestoreHold'),0)=0
+    AND NOT EXISTS(SELECT 1 FROM dynamic_sources n WHERE json_extract(n.body,'$.groupId')=json_extract(b.body,'$.groupId')
+      AND json_extract(n.body,'$.messageId')=json_extract(b.body,'$.messageId')
+      AND json_extract(n.body,'$.version')>json_extract(b.body,'$.version'))
+    ORDER BY t.id`).all(JSON.stringify(ids),requestConversationId,requestConversationId,accountKey)
+ }
  const received=(row)=>row.routed===true||row.retracted===true
  const canReadBody=row=>scopes||actorId===undefined||actorId===row.actorId
  const receiptRow=({sourceId,messageId,version,groupId,actorId,senderName,timestamp,retracted,authorizationRevoked,triageHold,archiveRestoreHold})=>
@@ -106,7 +133,7 @@ export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,accountKey=nu
   const {messageId,actorId:sourceActor,version}=row
   if(row.retracted)return {status:'retracted',identity:{messageId,actorId:sourceActor,version}}
   if(row.authorizationRevoked||row.triageHold||row.archiveRestoreHold)return {status:'unavailable'}
-  if(!canReadBody(row))return {status:'found',source:receiptRow(row),bodyAvailable:false}
+  if(!canReadBody(row))return {status:'found',source:receiptRow(row),bodyAvailable:false,shareableProgress:shareableProgress(row)}
   return {status:'found',source:row,bodyAvailable:true,taskIds:tasks(row)}
  }
  const from=scopes?'json_each(?) AS permitted JOIN dynamic_sources s INDEXED BY dynamic_source_history_conversation ON json_extract(s.body,\'$.groupId\')=json_extract(permitted.value,\'$.scopeId\')':'dynamic_sources s INDEXED BY dynamic_source_history_conversation'

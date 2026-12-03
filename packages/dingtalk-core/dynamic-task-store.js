@@ -2483,6 +2483,17 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         if (previous) {
           if (previous.digest !== requestDigest) fail('DYNAMIC_COMMAND_ID_CONFLICT')
           const recorded=JSON.parse(previous.body),priorNotification=recorded.result?.notification
+          // Exact authenticated re-observation may fill missing account proof
+          // after the original command was already committed. This only stamps
+          // the existing source; it never routes or executes the message again.
+          if(kind==='source.record-direct'&&typeof args.inboxAccountKey==='string'&&args.inboxAccountKey){
+            const source=args.source&&get('dynamic_sources',args.source.sourceId)
+            if(source&&!source.inboxAccountKey&&!source.retracted&&recorded.result?.source?.sourceId===source.sourceId
+              &&source.actorId===args.source.actorId&&source.groupId===args.source.groupId&&source.messageId===args.source.messageId
+              &&source.version===args.source.version&&source.text===args.source.text){
+              put('dynamic_sources',{...source,inboxAccountKey:args.inboxAccountKey})
+            }
+          }
           if(kind==='notification.start'&&recorded.dispatchEligible===false&&priorNotification?.id===args.notificationId&&priorNotification.payload?.afterNotificationId) {
             const current=get('dynamic_notifications',args.notificationId)
             const neverGranted=row=>row?.state==='prepared'&&(row.sendAttemptCount??0)===0&&!row.sendPermit&&!row.dispatchToken&&!row.sendStartedAt&&!row.ack&&!row.receipt

@@ -51,7 +51,7 @@ export async function readRouterInbox({channels,query,conversationId,requester,a
  const scopes=!specific?[...authorities.values()].filter(item=>item.actorId!==null&&item.ready()).map(({scopeId,actorId,accountKey})=>({scopeId,actorId:actorId??null,accountKey})):undefined
  if(!specific&&!scopes.length)return unavailableResult()
  const {scopeId,actorId,accountKey}=specific||{}
- const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,includeReceipts:!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
+ const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,requestConversationId:conversationId,includeReceipts:!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
   ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion}:{excludeSourceIds}})
  if(specific&&!specific.ready())return unavailableResult()
  if(sourceId){
@@ -59,7 +59,7 @@ export async function readRouterInbox({channels,query,conversationId,requester,a
   if(result.status==='retracted')return {status:'retracted'}
   if(result.status!=='found')return result
   if(!result.bodyAvailable&&textOffset)return unavailableResult()
-  return {status:'found',source:result.bodyAvailable?visibleSource(result.source,result.taskIds,4000,textOffset):receiptSource(result.source),backgroundOnly:true}
+  return {status:'found',source:result.bodyAvailable?visibleSource(result.source,result.taskIds,4000,textOffset):receiptSource(result.source),...result.shareableProgress?.length?{shareableProgress:result.shareableProgress}:{},backgroundOnly:true}
  }
  const {rows,nextCursor,restricted}=result
  const sources=[]

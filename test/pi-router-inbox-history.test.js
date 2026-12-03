@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
@@ -29,7 +30,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
    return call('resident_task_plan',{operationId:'create',sourceId:source.sourceId,messageVersion:source.version,tasks:[
     {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
   }
-  if(!['question','foreign','foreign-org','group-b','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
+  if(!['question','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks={requestSourceId:source.sourceId,requestMessageVersion:source.version}
   if(!last){
    assert.ok(tools.includes('resident_inbox_query'),JSON.stringify({id,tools}))
@@ -45,6 +46,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     ...id==='missing'?{after:'2026-12-02T00:00:00+08:00',before:'2026-12-03T00:00:00+08:00'}:{},
     ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} })
   }
+  if(last==='resident_router_reply'&&id==='group-b'){groupReceipt=true;return settle(batch)}
   if(last==='resident_inbox_query'){
    assert.ok(body.messages.at(-1).content.startsWith('{'),body.messages.at(-1).content)
    const result=JSON.parse(body.messages.at(-1).content)
@@ -53,13 +55,16 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     assert.deepEqual(result.sources??[],[])
     assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'));foreign=true;return settle(batch)
    }
-   if(id==='group-b'){
+   if(id==='group-b'||id==='group-no-grant'){
     assert.equal(result.status,'found')
     assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'))
     const receipt=result.source??result.sources[0]
     assert.deepEqual(receipt,{sourceId:first.sourceId,messageVersion:first.version,senderName:'李甲',timestamp:new Date(at).toISOString(),bodyAvailable:false})
     if(!result.source)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion})
-    groupReceipt=true;return settle(batch)
+    if(id==='group-no-grant'){assert.equal(result.shareableProgress,undefined);return settle(batch)}
+    assert.deepEqual(result.shareableProgress.map(({taskId,status})=>({taskId,status})),[
+     {taskId:'release-review',status:'completed'},{taskId:'second-release-review',status:'completed'}])
+    return call('resident_router_reply',{operationId:'reply-group-b',sourceId:source.sourceId,messageVersion:source.version,text:'PROJ-41、PROJ-42 的核查均已完成。'})
    }
    if(id==='withdrawn-keyword'){assert.equal(result.status,'not-found');assert.equal(result.withdrawn,undefined);noTombstoneMatch=true;return settle(batch)}
    if(id==='withdrawn'){assert.equal(result.status,'retracted');assert.equal(result.sources.length,0);retracted=true;return settle(batch)}
@@ -108,10 +113,28 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  await send('foreign',{conversationId:'unrelated-group',conversationName:'会话B',senderId:'bob',sentAt:at,text:'查发布群李甲12月1日收到的清单'})
  await send('foreign-org',{...b,channelId:'separate-org',text:'查发布群李甲12月1日收到的清单'})
  await send('foreign-namesake',{...a,channelId:'separate-org',conversationId:'org-b-namesake',text:'其他账号的同名群'})
+ // A previously consented audience has independent, version-bound
+ // permission to see the two task statuses, not the original checklist.
+ const bGroup={conversationId:'unrelated-group',conversationName:'会话B',senderId:'bob'}
+ await send('group-no-grant',{...bGroup,text:'查发布群李甲12月1日收到的清单'})
+ const watch=await h.receive(channelMessage('authorized-watch',{...bGroup,text:'跟进公开项 PROJ-41 和 PROJ-42 的核查状态'}))
+ await h.service.whenIdle()
+ const accepted=await h.query('source.get',{sourceId:watch.sourceId})
+ const db=new DatabaseSync(h.store.info.dbPath)
+ try{
+  for(const taskId of ['release-review','second-release-review']){
+   const task=await h.query('task.get',{taskId})
+   const grant={id:'fixture-audience:'+taskId,taskId,conversationId:accepted.groupId,sourceId:accepted.sourceId,messageVersion:accepted.version,
+    actorId:accepted.actorId,requirementRevision:task.requirementRevision,contextRevision:task.contextRevision??0}
+   db.prepare('INSERT INTO dynamic_reuse_audiences(id,body) VALUES (?,?)').run(grant.id,JSON.stringify(grant))
+  }
+ }finally{db.close()}
  await send('group-b',{conversationId:'unrelated-group',conversationName:'会话B',senderId:'bob',sentAt:at,text:'查发布群李甲12月1日收到的清单'})
  await send('question',{...b,text:'查发布群李甲12月1日收到的清单上各项的进展'})
  await send('missing',{...b,text:'查发布群李甲12月2日的清单'})
  assert.equal(workRuns,2)
+ assert.equal(h.sent[0].conversationId,'unrelated-group')
+ assert.equal(h.sent[0].text,'PROJ-41、PROJ-42 的核查均已完成。')
  await send('broad-list',{...a,conversationId:'third-room',conversationName:'另一个群',text:'发布清单：PROJ-900。'})
  await send('search-broad',{...b,text:'帮我找李甲的发布清单'})
  await send('context-has-list',{...b,text:'这份发布清单是 PROJ-41、PROJ-42，只记下背景。'})
@@ -121,9 +144,9 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  assert.equal(foreign,true)
  assert.equal(groupReceipt,true)
  assert.equal(missing,true)
- assert.equal(h.sent.length,1)
- assert.equal(h.sent[0].text,'PROJ-41 已验证；PROJ-42 仍待验收。')
- assert.equal(h.sent[0].conversationId,'direct-b')
+ assert.equal(h.sent.length,2)
+ assert.equal(h.sent[1].text,'PROJ-41 已验证；PROJ-42 仍待验收。')
+ assert.equal(h.sent[1].conversationId,'direct-b')
  assert.notEqual(first.sourceId,second.sourceId)
  await send('checklist',{...a,messageVersion:2,text:'消息已撤回',platformFlags:{retracted:true}})
  await send('unavailable',{...b,text:'按旧版再找原文'})
@@ -135,7 +158,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  await send('other-list',{...a,conversationId:'namesake-group',text:'另一份清单'})
  await send('ambiguous',{...b,text:'再查发布群'})
  assert.equal(ambiguity,true)
- assert.equal(h.sent.length,1)
+ assert.equal(h.sent.length,2)
 })
 
 for(const live of [false,true])test('same-author supplement advances original Work: '+(live?'running':'stopped'), {timeout:nativeTestTimeout(65000)},async t=>{
@@ -197,28 +220,47 @@ for(const live of [false,true])test('same-author supplement advances original Wo
  assert.equal(h.sent.length,0)
 })
 
-test('unattributed legacy receipts are not returned under a currently bound account',{timeout:nativeTestTimeout(25000)},async t=>{
- let account,checked=false
+test('unattributed legacy receipts recover only on exact authenticated replay',{timeout:nativeTestTimeout(25000)},async t=>{
+ let account,checked=false,recovered=false,oldProcessed=0
  const h=await residentRouterHost(t,body=>{
   const batch=requestEnvelope(body,'Router 请求：'),last=lastTool(body),source=batch?.events.find(e=>e.source)?.source
   if(!source||last==='resident_router_settle')return {text:'Done'}
-  if(source.messageId==='query'){
+  if(source.messageId==='old-record')oldProcessed++
+  if(['query','after-replay','after-switch'].includes(source.messageId)){
    if(last==='resident_inbox_query'){
     const result=JSON.parse(body.messages.at(-1).content)
-    assert.equal(result.status,'unavailable')
-    assert.deepEqual(result.sources,[])
-    checked=true
+    if(source.messageId!=='after-replay'){
+     assert.equal(result.status,'unavailable')
+     assert.deepEqual(result.sources,[])
+     checked=true
+    }else{
+     assert.equal(result.status,'found')
+     assert.equal(result.sources[0].text,'合成历史记录')
+     recovered=true
+    }
     return settle(batch)
    }
    return call('resident_inbox_query',{conversation:'来源组',author:'甲',requestSourceId:source.sourceId,requestMessageVersion:source.version})
   }
   return settle(batch)
  },{config:{globalRouter:true},channelAccountKey:()=>account,strictModelDecisions:true})
- await h.receive(channelMessage('old-record',{conversationId:'old-room',conversationName:'来源组',senderName:'甲',text:'合成历史记录'}))
+ const old=channelMessage('old-record',{conversationId:'old-room',conversationName:'来源组',senderName:'甲',text:'合成历史记录'})
+ await h.receive(old)
  await h.service.whenIdle()
  account='current-account'
  await h.receive(channelMessage('query',{type:'chat',conversationId:'private-room',senderName:'甲',text:'核对来源组的原消息'}))
  await h.service.whenIdle()
  assert.equal(checked,true)
+ assert.equal(recovered,false)
+ await assert.rejects(h.receive({...old,text:'内容不匹配'}),{code:'CHANNEL_MESSAGE_ID_CONFLICT'})
+ await h.receive(old)
+ await h.service.whenIdle()
+ await h.receive(channelMessage('after-replay',{type:'chat',conversationId:'private-room',senderName:'甲',text:'再核对来源组的原消息'}))
+ await h.service.whenIdle()
+ assert.equal(recovered,true)
+ account='different-account'
+ await h.receive(channelMessage('after-switch',{type:'chat',conversationId:'private-room',senderName:'甲',text:'新账号再核对来源组'}))
+ await h.service.whenIdle()
+ assert.equal(oldProcessed,1)
  assert.equal(h.sent.length,0)
 })
