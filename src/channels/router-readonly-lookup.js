@@ -25,10 +25,10 @@ const ledgerSummary=tasks=>tasks.map(task=>{
 }).join('\n')
 function progressView(progress,{evidencePage,focused}){
  const activities=progress.activities.map(row=>({
-  at:row.at,kind:row.kind,textPreview:focused?row.textPreview.slice(0,512):row.textPreview,
-  verification:row.verification,truncated:row.truncated||Boolean(focused&&row.textPreview.length>512),
+  at:row.at,kind:row.kind,textPreview:row.textPreview,
+  verification:row.verification,truncated:row.truncated,
   ...evidencePage?{entryId:row.entryId,textOffset:row.textOffset}
-   :focused?{entryId:row.entryId,toolName:row.toolName,toolCallId:row.toolCallId,isError:row.isError,toolCalls:row.toolCalls?.slice(0,12),run:row.run,...row.requestFacts?{requestFacts:row.requestFacts}:{}}:{},
+   :focused?{entryId:row.entryId,textOffset:row.textOffset,toolName:row.toolName,toolCallId:row.toolCallId,isError:row.isError,toolCalls:row.toolCalls?.slice(0,12),run:row.run,...row.requestFacts?{requestFacts:row.requestFacts}:{}}:{},
  }))
  // Keep metadata and text inside the existing per-task inference budget,
  // including JSON escaping and non-ASCII text. Partial evidence is explicit.

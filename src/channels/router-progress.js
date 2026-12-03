@@ -7,6 +7,7 @@ const fail=code=>{throw Object.assign(new Error(code),{code})}
 const sameRun=(binding,task)=>binding?.taskId===task.taskId&&binding.sessionId===task.sessionId&&binding.requirementRevision===task.requirementRevision&&binding.controlRevision===task.controlRevision&&binding.leaseEpoch===task.leaseEpoch
 const text=content=>typeof content==='string'?content:(content??[]).filter(part=>part.type==='text').map(part=>part.text).join('\n')
 const previewLength=1200
+const historyPreviewLength=512
 const shellTools=new Set(['bash','pwsh'])
 function successfulOutput(message){
  const receipt=message.details?.nativeResult,value=receipt?.value
@@ -50,29 +51,35 @@ function activity({sourceEntry,messages},textPreview,truncated){
  const message=messages.at(-1),calls=Array.isArray(message?.content)?message.content.filter(part=>part.type==='toolCall').map(part=>({callId:part.id,name:part.name})):[]
  return {entryId:sourceEntry.id,at:sourceEntry.timestamp,kind:message.role,...Object.fromEntries(['toolName','toolCallId','isError'].filter(key=>message[key]!==undefined).map(key=>[key,message[key]])),textPreview,truncated,toolCalls:calls,verification:message.role==='toolResult'?'recorded-tool-result':'model-statement-not-independent-evidence'}
 }
+function evidenceCursor(cursor){
+ if(!cursor.startsWith('['))return [cursor,0]
+ let position
+ try{position=JSON.parse(cursor)}catch{fail('ROUTER_PROGRESS_CURSOR_STALE')}
+ if(!Array.isArray(position)||position.length!==2||typeof position[0]!=='string'||!Number.isSafeInteger(position[1])||position[1]<1)fail('ROUTER_PROGRESS_CURSOR_STALE')
+ return position
+}
+function evidenceWindow(body,offset,width){
+ if(offset&&offset>=body.length)fail('ROUTER_PROGRESS_CURSOR_STALE')
+ let end=Math.min(body.length,offset+width)
+ if(end<body.length&&/[\uD800-\uDBFF]/.test(body[end-1])&&/[\uDC00-\uDFFF]/.test(body[end]))end--
+ return end
+}
+const entryContinuation=(entry,end)=>JSON.stringify([entry.sourceEntry.id,end])
 function evidenceSlice(entries,cursor){
  let index=entries.length-1,offset=0
  if(cursor!==undefined){
-  let id=cursor
-  if(cursor.startsWith('[')){
-   let position
-   try{position=JSON.parse(cursor)}catch{fail('ROUTER_PROGRESS_CURSOR_STALE')}
-   if(!Array.isArray(position)||position.length!==2||typeof position[0]!=='string'||!Number.isSafeInteger(position[1])||position[1]<1)fail('ROUTER_PROGRESS_CURSOR_STALE')
-   ;[id,offset]=position
-  }
+  let id
+  ;[id,offset]=evidenceCursor(cursor)
   index=entries.findIndex(entry=>entry.sourceEntry.id===id)
   if(index<0)fail('ROUTER_PROGRESS_CURSOR_STALE')
   if(!offset)index--
  }
  if(index<0)return {activities:[],hasMore:false,nextCursor:null}
  const entry=entries[index],body=text(entry.messages.at(-1)?.content)
- if(offset&&offset>=body.length)fail('ROUTER_PROGRESS_CURSOR_STALE')
  // Check the whole recorded entry before splitting, so a chunk boundary cannot bypass redaction.
  if(containsSecret(body))fail('ROUTER_SELF_CHECK_INPUT_SENSITIVE')
- let end=Math.min(body.length,offset+previewLength)
- if(end<body.length&&/[\uD800-\uDBFF]/.test(body[end-1])&&/[\uDC00-\uDFFF]/.test(body[end]))end--
- const moreInEntry=end<body.length
- const nextCursor=moreInEntry?JSON.stringify([entry.sourceEntry.id,end]):index>0?entry.sourceEntry.id:null
+ const end=evidenceWindow(body,offset,previewLength),moreInEntry=end<body.length
+ const nextCursor=moreInEntry?entryContinuation(entry,end):index>0?entry.sourceEntry.id:null
  return {activities:[{...activity(entry,body.slice(offset,end),moreInEntry),textOffset:offset}],
   hasMore:nextCursor!==null,nextCursor}
 }
@@ -128,14 +135,28 @@ export async function routerTaskProgress(task,{persistence,cursor,limit=10,evide
  const entries=history?historicalActivities(native,task,acceptTimestamp):projection.entries.filter(entry=>positions.get(entry.sourceEntry.id)>=boundary&&entry.sourceEntry.type==='message'&&['assistant','toolResult'].includes(entry.sourceEntry.message.role)&&entry.messages.length&&acceptTimestamp(entry.sourceEntry.timestamp))
  if(!entries)return {...base,coverage:'unavailable',reason:'TASK_HISTORY_UNAVAILABLE',activities:[]}
  if(evidencePage)return {...base,coverage:'committed-current-run',...evidenceSlice(entries,cursor)}
- let before=entries.length
- if(cursor!==undefined){before=entries.findIndex(entry=>entry.sourceEntry.id===cursor);if(before<0)fail('ROUTER_PROGRESS_CURSOR_STALE')}
- const selected=entries.slice(Math.max(0,before-limit),before).reverse(),activities=selected.map(entry=>{
-  const body=text(entry.messages.at(-1)?.content)
+ let before=entries.length,offset=0
+ if(cursor!==undefined){
+  const [id,start]=history?evidenceCursor(cursor):[cursor,0]
+  const index=entries.findIndex(entry=>entry.sourceEntry.id===id)
+  if(index<0)fail('ROUTER_PROGRESS_CURSOR_STALE')
+  before=index+(start?1:0)
+  offset=start
+ }
+ const selected=[],activities=[]
+ let nextCursor=null
+ for(let i=before-1;i>=0&&selected.length<limit;i--){
+  const entry=entries[i],body=text(entry.messages.at(-1)?.content)
   const sensitive=history&&containsSecret(body)
-  return {...activity(entry,sensitive?'[敏感回执正文已省略]':body.slice(0,previewLength),sensitive||body.length>previewLength),
-    ...entry.run?{run:entry.run}:{},...entry.requestFacts?{requestFacts:entry.requestFacts}:{}}
- })
- return {...base,coverage:history?'committed-task-history':'committed-current-run',activities,hasMore:before>limit,nextCursor:before>limit?selected.at(-1).sourceEntry.id:null,
+  const end=sensitive?0:evidenceWindow(body,offset,history?historyPreviewLength:previewLength)
+  const truncated=sensitive||end<body.length
+  selected.push(entry)
+  activities.push({...activity(entry,sensitive?'[敏感回执正文已省略]':body.slice(offset,end),truncated),
+    ...history?{textOffset:offset}:{},...entry.run?{run:entry.run}:{},...entry.requestFacts?{requestFacts:entry.requestFacts}:{}})
+  if(history&&!sensitive&&truncated){nextCursor=entryContinuation(entry,end);break}
+  nextCursor=i>0?entry.sourceEntry.id:null
+  offset=0
+ }
+ return {...base,coverage:history?'committed-task-history':'committed-current-run',activities,hasMore:nextCursor!==null,nextCursor,
   ...linkEvidence?recordedLinks(history?selected:entries,task.taskId):{}}
 }

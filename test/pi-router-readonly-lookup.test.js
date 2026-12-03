@@ -806,7 +806,8 @@ test('one ordinary lookup covers all requested task IDs across bounded model pag
  assert.equal((await h.query('execution.list')).length,0)
 })
 
-for(const previous of [false,true])test('Router corrects an unquoted historical question without replay: '+(previous?'earlier round':'recent'),{timeout:nativeTestTimeout(45000)},async t=>{
+for(const scenario of ['recent','earlier round','end of a long receipt'])test('Router corrects an unquoted historical question without replay: '+scenario,{timeout:nativeTestTimeout(45000)},async t=>{
+ const previous=scenario==='earlier round',long=scenario==='end of a long receipt',paginated=previous||long
  const taskId='prior-synthetic-report', original='之前是怎么从测试环境查到正式环境的报表的？',
   correction='我问的是从测试环境查正式环境', focus=original+' '+correction+'；查对应的已记录调用与结果。',
   answer='当时从测试环境发起，查的是正式环境的报表。'
@@ -823,11 +824,12 @@ for(const previous of [false,true])test('Router corrects an unquoted historical 
    lookupPages++
    const output=activities.find(row=>row.kind==='toolResult'&&row.toolName==='bash'&&row.textPreview.includes('report-fixture'))
    if(!output){
-    assert.equal(previous,true)
+    assert.equal(paginated,true)
     return {text:JSON.stringify({summary:'这页没有对应的查询回执。',limitations:[]})}
    }
    assert.match(output.textPreview,/source=test target=production result=report-fixture/)
    assert.equal(output.run.requirementRevision,1)
+   if(long)assert.ok(output.textOffset>=1024)
    return {text:JSON.stringify({summary:answer,limitations:[]})}
   }
   if(tools.includes('task_result')){
@@ -840,14 +842,14 @@ for(const previous of [false,true])test('Router corrects an unquoted historical 
    }
    if(last==='bash')return call('task_result',{decision:{action:'complete',summary:'已记录报表结果。',evidence:[],limitations:[]}})
    workRuns++
-   return call('bash',{description:'输出合成回执',command:"printf '%s\\n' 'source=test target=production result=report-fixture'"})
+   return call('bash',{description:'输出合成回执',command:`printf '%s\\n' '${long?'x'.repeat(1100)+' ':''}source=test target=production result=report-fixture'`})
   }
   if(!tools.includes('resident_router_settle')||done(body))return {text:'Done'}
   const packet=input(body),e=packet.events[0],id=e.source?.messageId
   const settle=(extra={})=>call('resident_router_settle',{operationId:'settle:'+e.id,eventIds:[e.id],...extra})
   if(e.lookupResult){
    lookupResult=e.lookupResult
-   if(previous&&e.lookupResult.summary!==answer){
+   if(paginated&&e.lookupResult.summary!==answer){
     assert.deepEqual(e.lookupResult.olderEvidenceTaskIds,[taskId])
     if(last==='resident_task_lookup_async'&&body.messages.at(-1)?.role==='tool'){
      assert.equal(JSON.parse(body.messages.at(-1).content).readOnly,true,body.messages.at(-1).content)
@@ -904,7 +906,7 @@ for(const previous of [false,true])test('Router corrects an unquoted historical 
  assert.equal(lookupResult.state,'completed')
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(workRuns,previous?2:1)
- assert.equal(lookupPages>=2,previous)
+ assert.equal(lookupPages>=2,paginated)
  assert.equal(h.sent.filter(row=>row.text===answer).length,1)
  assert.equal(h.sent.filter(row=>row.text==='以为你问的是测试报表。').length,1)
 })
@@ -927,4 +929,31 @@ test('historical evidence pairs safe structured request facts with the recorded 
  assert.deepEqual(earlier.activities[0].requestFacts,{sourceEnvironment:'test',targetEnvironment:'production',requestId:'R-170'})
  assert.doesNotMatch(JSON.stringify(earlier.activities),/do-not-copy/)
  assert.equal(earlier.nextCursor,null)
+})
+
+test('a focused history cursor reads every part of an entry before older receipts',async()=>{
+ const {routerTaskProgress}=await import('../src/channels/router-progress.js')
+ const task={taskId:'receipt-test',sessionId:'receipt-session',requirementRevision:1,controlRevision:1,leaseEpoch:1}
+ const body='x'.repeat(511)+'🔎'+'z'.repeat(700)+' target=production'
+ const result=(id,text)=>({id,type:'message',message:{role:'toolResult',toolName:'bash',content:[{type:'text',text}]}})
+ const entries=[{id:'input',type:'custom_message',customType:'night.business-input',details:{source:{kind:'task-input',taskSession:task}}},
+  result('older','older result'),result('long',body)]
+ const persistence={stat:async()=>true,readNative:async()=>({entries,audit:[{domain:'task',kind:'identity',payload:task}],
+  context:{projection:{entries:entries.filter(item=>item.type==='message').map(sourceEntry=>({sourceEntry,messages:[sourceEntry.message]}))}}})}
+ let cursor,seen=[],parts=[]
+ do{
+  const page=await routerTaskProgress(task,{persistence,history:true,limit:2,cursor})
+  for(const row of page.activities){
+   if(row.entryId==='long'){
+    assert.equal(row.textOffset,parts.join('').length)
+    parts.push(row.textPreview)
+   }
+   seen.push(row.entryId)
+  }
+  cursor=page.nextCursor
+ }while(cursor&&seen.length<5)
+ assert.deepEqual(seen,['long','long','long','older'])
+ assert.equal(parts[0].length,511)
+ assert.equal(parts.join(''),body)
+ assert.equal(cursor,null)
 })
