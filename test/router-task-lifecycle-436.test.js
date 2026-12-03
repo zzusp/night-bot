@@ -247,3 +247,76 @@ test('Router fills the person from existing task information and closes a case w
  assert.match(closed.closeReason,/没有可以确认的执行人/)
  assert.equal(h.sent.length,0)
 })
+
+test('a late reply quoting a delivered question locates and reopens the same closed task only by Router decision',{timeout:45000},async t=>{
+ const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText}=await import('./fixtures/resident-router-host.js')
+ let origin,runs=0,sessionId,lateSource
+ const question='请补验收记录。'
+ const h=await residentRouterHost(t,async body=>{
+  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  if(requestTools(body).includes('task_result')){
+   if(last==='task_result')return {text:'已登记'}
+   const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
+   assert.equal(input.task.taskId,'late-work')
+   sessionId??=input.task.sessionId
+   assert.equal(input.task.sessionId,sessionId)
+   if(++runs===2)assert.ok(requestText(body).some(text=>text.includes('验收记录 R-7')))
+   return {tool:'task_result',args:{decision:{action:'complete',summary:runs===1?'缺验收记录':'已核对验收记录 R-7',evidence:[],limitations:[]}}}
+  }
+  const batch=requestEnvelope(body,'Router 请求：')
+  if(!batch||last==='resident_router_settle')return {text:'已处理'}
+  const event=batch.events.find(row=>row.source)??batch.events[0]
+  const s=event.source
+  const settle=extra=>({tool:'resident_router_settle',args:{operationId:'settle-late-'+event.id,eventIds:batch.events.map(row=>row.id),...extra}})
+  if(s?.messageId==='start-late'){
+   origin=s
+   return last==='resident_task_plan'?settle():{tool:'resident_task_plan',args:{operationId:'plan-late',sourceId:s.sourceId,messageVersion:s.version,dependencies:[],
+    tasks:[{taskId:'late-work',title:'核对记录',objective:'核对验收记录',requirements:[],handoff:'按原目标核对验收记录。'}]}}
+  }
+  if(event.kind==='task.completed'&&runs===1&&!last)return {tool:'resident_router_reply',args:{operationId:'late-question',sourceId:origin.sourceId,messageVersion:origin.version,
+   outcomeEventId:event.taskEventId,replyPurpose:'task-update',text:question}}
+  if(s&&['late-status','late-evidence'].includes(s.messageId)){
+   if(last==='resident_task_action')return settle()
+   const context=JSON.parse(requestText(body).flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
+   assert.ok(context.taskMatches.some(match=>match.sourceId===s.sourceId&&match.status==='matched'&&match.taskIds.includes('late-work')))
+   const {task}=context.taskHandoffs.find(item=>item.task?.taskId==='late-work')
+   assert.equal(task.status,'closed')
+   if(s.messageId==='late-status')return settle({noTaskDispositions:[{eventId:event.id,sourceQuote:s.text,outcome:'context-only',reason:'仅为进度追问。'}]})
+   lateSource=s
+   return {tool:'resident_task_action',args:{kind:'reopen',sameGoal:true,operationId:'reopen-late',taskId:task.taskId,
+    expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
+    sourceId:s.sourceId,messageVersion:s.version,handoff:'根据这次补上的验收记录 R-7 复核原目标。'}}
+  }
+  return settle({noReplyOutcomeEventIds:batch.events.filter(row=>row.trackOutcome).map(row=>row.id)})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const original=channelMessage('start-late',{text:'核对验收记录。'})
+ await h.receive(original);await h.service.whenIdle()
+ assert.equal(runs,1)
+ assert.equal(h.sent[0]?.text,question,JSON.stringify(h.results.filter(row=>row.result.isError).slice(-8)))
+ const notice=(await h.query('notification.by-message-id',{messageId:'visible-1'}))[0]
+ assert.equal(notice?.state,'delivered')
+ // Close via the actual current self-check tool command, not by mutating the task row.
+ const conversationId=h.host.ctx.channels.identity(original).sessionId, cmd=(id,kind,args)=>h.store.command({id,kind,args})
+ const scope={conversationId,generation:1}, now=Date.now()
+ await cmd('late-clock-init','router.self-check.tick',{now})
+ await cmd('late-clock-review','router.self-check.tick',{now:now+3600000})
+ const round=(await h.query('router.inbox',{conversationId})).find(row=>row.kind==='router.self-check')
+ await cmd('late-page','router.self-check.page',{...scope,eventId:round.id,offset:0})
+ const old=await h.query('task.get',{taskId:'late-work'})
+ await cmd('late-close','router.task-close',{...scope,eventId:round.id,taskId:old.taskId,operationId:'late-close',
+  taskVersion:[old.requirementRevision,old.controlRevision,old.contextRevision??0],reason:'目前缺验收记录，没有可行的下一步。'})
+ await cmd('late-close-settle','router.settle',{...scope,eventIds:[round.id],operationId:'late-close-settle'})
+ const quotedMessage={messageId:'visible-1',text:question}
+ await h.receive(channelMessage('late-status',{text:'这单进度？',quotedMessage}));await h.service.whenIdle()
+ assert.equal((await h.query('task.get',{taskId:old.taskId})).status,'closed')
+ assert.equal(runs,1)
+ await h.receive(channelMessage('late-evidence',{text:'验收记录是 R-7。',quotedMessage}));await h.service.whenIdle()
+ const current=await h.query('task.get',{taskId:old.taskId})
+ assert.equal(runs,2)
+ assert.equal(current.sessionId,old.sessionId)
+ assert.equal(current.status,'completed')
+ assert.equal(current.closeReason,undefined)
+ assert.ok(current.sourceRefs.includes(lateSource.sourceId))
+ assert.equal((await h.query('source.get',{sourceId:lateSource.sourceId})).text,'验收记录是 R-7。')
+ assert.equal(h.sent.length,1)
+})

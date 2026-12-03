@@ -71,6 +71,8 @@ CREATE INDEX IF NOT EXISTS dynamic_router_schedule_source
  ON dynamic_sources(${scheduleSourceId()},${scheduleOccurrence()} DESC,id) WHERE ${scheduleSourceId()} IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_inbox
  ON dynamic_router_inbox(json_extract(body,'$.schedule.scheduleId')) WHERE json_extract(body,'$.kind')='router.schedule';
+CREATE INDEX IF NOT EXISTS dynamic_delivered_task_quote ON dynamic_notifications(json_extract(body,'$.payload.conversationId'),json_extract(body,'$.receipt.messageId'))
+ WHERE json_extract(body,'$.state')='delivered';
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_reply_event
  ON dynamic_notifications(json_extract(body,'$.payload.scheduleEventId')) WHERE json_extract(body,'$.kind')='schedule-reply';
 CREATE INDEX IF NOT EXISTS dynamic_router_schedule_task_origin
@@ -1819,11 +1821,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const conversation=conversationOf(a),source=sourceOf(a)
       const task=read('tasks',required(a.taskId),true),scope=taskScope(task),origin=read('sources',required(a.originalSourceId),true)
       const event=sourceMessageEvent(source)
+      const closedByRouter=task?.status==='closed'&&task.closeKind==='not-pursuing'
       if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION||scope===a.conversationId
         ||!task||!origin||!activeChannelSource(source,a.conversationId)||event?.state!=='pending'||event.sharedHold||event.deliveryHold
         ||!activeChannelSource(origin,scope)||origin.version!==a.originalMessageVersion||!task.sourceRefs?.includes(origin.sourceId)
         ||!sourceLinks.all(scope,origin.sourceId,origin.version).some(row=>JSON.parse(row.body).taskId===task.taskId)||origin.actorId!==a.verifiedOriginActorId||task.ownerActorId!==origin.actorId
-        ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.control==='cancelled'
+        ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.control==='cancelled'&&!closedByRouter
         ||!['reference','supplement','reopen'].includes(a.relation))fail('ROUTER_INBOX_LINK_SCOPE')
       const existing=sourceLinks.all(a.conversationId,source.sourceId,source.version).map(row=>JSON.parse(row.body))
       const relation='inbox-'+a.relation
@@ -1834,8 +1837,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ...task.drained&&task.completion?.result?.summary?{summary:evidenceText(task.completion.result.summary,1200)}:{}})
       }
       const reopening=a.relation==='reopen'
-      if(!a.handoff||reopening&&!task.drained||task.status!==(reopening?'completed':'active')||task.control!=='active'||source.resources?.length
-        ||reopening&&blockers(task.taskId).operations.length
+      const validState=reopening?closedByRouter||task.status==='completed'&&task.control==='active':task.status==='active'&&task.control==='active'
+      if(!a.handoff||!validState||source.resources?.length
+        ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length)
         ||a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
       const text=normalizeRouterHandoff(a.handoff)
@@ -2206,7 +2210,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.cross-channel-source-current')return crossChannelSourceCurrent(q.request,q.fileSelection)
     if(q.kind==='router.cross-channel-request')return crossChannelRequest(q.conversationId,q.eventId,q.destinationSourceId)
     if(q.kind==='router.source-latest'){const source=read('sources',q.sourceId,true);return !!source&&source.groupId===q.conversationId&&source.version===q.messageVersion&&latest(source)}
-    if(q.kind==='router.source-current')return queryCurrentSource(db,q)
+    if(q.kind==='router.source-current')return queryCurrentSource(db,{...q,includeClosedTaskQuote:true})
     if(q.kind==='triage.pending')return rows('triage').filter(row=>row.state==='pending'&&(!q.conversationId||row.conversationId===q.conversationId)).map(row=>read('sources',row.sourceId)).filter(row=>!row.routed&&!row.authorizationRevoked&&!row.triageHold&&!row.archiveRestoreHold&&latest(row)).slice(0,bounded(q.limit))
     if(q.kind==='router.upgrade-held')return {sources:rows('sources').filter(row=>row.triageHold&&(!q.conversationId||row.groupId===q.conversationId)),audit:rows('router_upgrade_audit').filter(row=>!q.conversationId||row.conversationId===q.conversationId)}
     if(q.kind==='router.source-status')return {triage:read('triage',`triage:${q.sourceId}`,true),event:rows('router_inbox').find(row=>row.sourceId===q.sourceId)??null}
