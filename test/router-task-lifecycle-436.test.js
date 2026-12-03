@@ -63,6 +63,33 @@ test('a planned next step waits for its date and can be rescheduled or brought f
  assert.deepEqual((await f.page(changed)).tasks.map(task=>task.taskId),['waiting'])
 })
 
+test('only expired reply waits enter review; external waits re-enter every round despite unchanged ledger',async t=>{
+ const f=await fixture(t),now=Date.now(),hour=3600000,due=new Date(now+2*hour).toISOString()
+ for(const [id,kind] of [['reply','reply'],['external','external-progress']]){
+  await f.task(id)
+  await f.command('router.external-progress.follow-up',{...f.scope,taskId:id,taskVersion:[1,1,0],
+   nextStep:{action:'Check the acceptance record',owner:'Router',expectedAt:due,estimated:true,waitKind:kind,waitingFor:'Acceptance record'}})
+ }
+ await f.tick(now)
+ const early=await f.tick(now+hour)
+ assert.deepEqual((await f.page(early)).tasks.map(row=>row.taskId),['external'])
+ await f.settle(early)
+ const round=await f.tick(now+2*hour)
+ const tasks=(await f.page(round)).tasks
+ assert.deepEqual(tasks.map(row=>row.taskId).sort(),['external','reply'])
+ assert.equal(tasks.find(row=>row.taskId==='external').reassessAt,due)
+ assert.equal((await f.query('task.get',{taskId:'reply'})).status,'active','Host supplies the trigger, Router decides closure')
+ await f.command('router.task-close',{...f.scope,taskId:'reply',eventId:round.id,operationId:'expired-reply',
+  taskVersion:[1,1,0],reason:'到约定复核时间仍没有收到验收记录。'})
+ await f.settle(round)
+ const next=await f.tick(now+3*hour)
+ const [external]= (await f.page(next)).tasks
+ assert.deepEqual(next.selfCheck.taskIds,['external'])
+ assert.equal(external.reassessAt,new Date(now+3*hour).toISOString())
+ assert.equal((await f.query('task.get',{taskId:'reply'})).status,'closed')
+ assert.equal((await f.query('task.get',{taskId:'external'})).status,'active')
+})
+
 test('a delivery deadline brings a task into review before a later next step',async t=>{
  const f=await fixture(t),now=Date.now(),hour=3600000,deliveryAt=new Date(now+2*hour).toISOString()
  await f.task('urgent')
