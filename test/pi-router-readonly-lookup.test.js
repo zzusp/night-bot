@@ -805,3 +805,77 @@ test('one ordinary lookup covers all requested task IDs across bounded model pag
  assert.deepEqual(lookup.result.snapshots.map(snapshot=>snapshot.taskId),taskIds)
  assert.equal((await h.query('execution.list')).length,0)
 })
+
+test('Router can correct an unquoted historical question using a scoped prior execution lookup without replay',{timeout:nativeTestTimeout(45000)},async t=>{
+ const taskId='prior-synthetic-report', original='之前是怎么从测试环境查到正式环境的报表的？',
+  correction='我问的是从测试环境查正式环境', focus=original+' '+correction+'；查对应的已记录调用与结果。',
+  answer='当时从测试环境发起，查的是正式环境的报表。'
+ let h,workRuns=0,lookupResult
+ const steps=new Map()
+ h=await residentRouterHost(t,body=>{
+  const tools=requestTools(body),last=body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name
+  if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
+   assert.deepEqual(tools,[])
+   const data=JSON.parse(body.messages.at(-1).content)
+   assert.equal(data.lookupFocus,focus)
+   assert.deepEqual(data.tasks.map(task=>task.taskId),[taskId])
+   const activities=data.tasks[0].progress.activities
+   const output=activities.find(row=>row.kind==='toolResult'&&row.toolName==='bash')
+   assert.match(output.textPreview,/source=test target=production result=report-fixture/)
+   assert.ok(activities.some(row=>row.toolCalls.some(c=>c.callId===output.toolCallId)))
+   return {text:JSON.stringify({summary:answer,limitations:[]})}
+  }
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   if(last==='bash')return call('task_result',{decision:{action:'complete',summary:'已记录报表结果。',evidence:[],limitations:[]}})
+   workRuns++
+   return call('bash',{description:'输出合成回执',command:"printf '%s\\n' 'source=test target=production result=report-fixture'"})
+  }
+  if(!tools.includes('resident_router_settle')||done(body))return {text:'Done'}
+  const packet=input(body),e=packet.events[0],id=e.source?.messageId
+  const settle=(extra={})=>call('resident_router_settle',{operationId:'settle:'+e.id,eventIds:[e.id],...extra})
+  if(e.lookupResult){
+   lookupResult=e.lookupResult
+   if(last!=='resident_router_reply')return call('resident_router_reply',{operationId:'correction-reply',sourceId:e.lookupResult.sourceId,messageVersion:e.lookupResult.messageVersion,text:e.lookupResult.summary})
+   return settle()
+  }
+  const step=steps.get(e.id)??0;steps.set(e.id,step+1)
+  if(id==='report-fixture-seed'&&step===0)return call('resident_task_plan',{operationId:'report-fixture',sourceId:e.sourceId,messageVersion:e.messageVersion,tasks:[{taskId,title:'报表只读样本',objective:'核对从测试入口读取正式报表的样本',requirements:[],handoff:'使用 printf 生成样本回执。'}],dependencies:[]})
+  if(id==='report-fixture-original'){
+   if(step===0)return call('resident_router_reply',{operationId:'original-reply',sourceId:e.sourceId,messageVersion:e.messageVersion,text:'以为你问的是测试报表。'})
+   return settle({noTaskDispositions:[{eventId:e.id,outcome:'handled-inline',sourceQuote:e.source.text,reason:'Direct answer.'}]})
+  }
+  if(id==='report-fixture-correction'){
+   if(step===0){
+    assert.match(system(body),/即使没有引用，也先从当前对话找回原问题/)
+    assert.equal(e.source.text,correction)
+    return call('resident_source_query',{keyword:'之前是怎么'})
+   }
+   if(step===1){
+    assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_source_query').result.value),/之前是怎么从测试环境查到正式环境/)
+    return call('resident_task_lookup_context',{kind:'search',keywords:['正式报表']})
+   }
+   if(step===2){
+    assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value),new RegExp(taskId))
+    return call('resident_task_lookup_async',{operationId:'lookup-corrected-report',sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId],lookupFocus:focus})
+   }
+   const receipt=h.results.findLast(row=>row.name==='resident_task_lookup_async').result
+   assert.equal(receipt.isError,false)
+   return settle({noTaskDispositions:[{eventId:e.id,outcome:'async-query',lookupId:receipt.value.lookupId,sourceQuote:e.source.text,reason:'核对更正后的历史问题'}]})
+  }
+  return settle()
+ })
+ t.after(()=>{if(!lookupResult)t.diagnostic(JSON.stringify(h.results.map(row=>[row.name,row.result.isError,row.result.error])))})
+ await h.receive(channelMessage('report-fixture-seed',{text:'读取报表样本'}));await h.service.whenIdle()
+ const task=await h.query('task.get',{taskId})
+ assert.equal(task.status,'completed')
+ await h.receive(channelMessage('report-fixture-original',{text:original}));await h.service.whenIdle()
+ await h.receive(channelMessage('report-fixture-correction',{text:correction}))
+ await eventually(()=>h.sent.some(row=>row.text===answer),'corrected answer is delivered')
+ await h.service.whenIdle()
+ assert.equal(lookupResult.state,'completed')
+ assert.deepEqual(await h.query('task.get',{taskId}),task)
+ assert.equal(workRuns,1)
+ assert.equal(h.sent.filter(row=>row.text===answer).length,1)
+ assert.equal(h.sent.filter(row=>row.text==='以为你问的是测试报表。').length,1)
+})
