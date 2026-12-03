@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
@@ -27,7 +27,7 @@ test('Router finds the original release checklist from a private query and does 
    if(last==='resident_task_plan')return settle(batch)
    first=source
    return call('resident_task_plan',{operationId:'create',sourceId:source.sourceId,messageVersion:source.version,tasks:[
-    {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}],dependencies:[]})
+    {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
   }
   if(!['question','foreign','foreign-org','withdrawn','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks={requestSourceId:source.sourceId,requestMessageVersion:source.version}
@@ -68,7 +68,7 @@ test('Router finds the original release checklist from a private query and does 
     assert.equal(result.sources.length,1)
     knownRef=result.sources[0]
     assert.equal(knownRef.text,text)
-    assert.deepEqual(knownRef.taskIds,['release-review'])
+    assert.deepEqual(knownRef.taskIds,['release-review','second-release-review'])
     return call('resident_inbox_query',{...asks,...filters,sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion})
    }
    assert.equal(result.source.text,text)
@@ -77,8 +77,14 @@ test('Router finds the original release checklist from a private query and does 
     originalSourceId:result.source.sourceId,originalMessageVersion:result.source.messageVersion,taskId:'release-review',relation:'reference'})
   }
   if(last==='resident_inbox_link_task'){
-   linked=JSON.parse(body.messages.at(-1).content)
-   assert.equal(linked.status,'linked')
+   const receipt=JSON.parse(body.messages.at(-1).content)
+   assert.equal(receipt.status,'linked')
+   if(!linked){
+    linked=receipt
+    return call('resident_inbox_link_task',{operationId:'link-second',sourceId:source.sourceId,messageVersion:source.version,
+     originalSourceId:knownRef.sourceId,originalMessageVersion:knownRef.messageVersion,taskId:'second-release-review',relation:'reference'})
+   }
+   assert.equal(receipt.taskId,'second-release-review')
    return call('resident_router_reply',{operationId:'release-progress',sourceId:source.sourceId,messageVersion:source.version,text:linked.summary})
   }
   if(last==='resident_router_reply'){positive=true;return settle(batch)}
@@ -92,7 +98,7 @@ test('Router finds the original release checklist from a private query and does 
  await send('foreign-org',{...b,channelId:'separate-org',text:'查发布群李甲12月1日收到的清单'})
  await send('question',{...b,text:'查发布群李甲12月1日收到的清单上各项的进展'})
  await send('missing',{...b,text:'查发布群李甲12月2日的清单'})
- assert.equal(workRuns,1)
+ assert.equal(workRuns,2)
  await send('broad-list',{...a,conversationId:'third-room',conversationName:'另一个群',text:'发布清单：PROJ-900。'})
  await send('search-broad',{...b,text:'帮我找李甲的发布清单'})
  await send('context-has-list',{...b,text:'这份发布清单是 PROJ-41、PROJ-42，只记下背景。'})
@@ -116,8 +122,9 @@ test('Router finds the original release checklist from a private query and does 
  assert.equal(h.sent.length,1)
 })
 
-test('same-author supplement from another conversation advances the original Work once', {timeout:nativeTestTimeout(65000)},async t=>{
- let rounds=0, sessionId, origin, linked
+for(const live of [false,true])test('same-author supplement advances original Work: '+(live?'running':'stopped'), {timeout:nativeTestTimeout(65000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve())
+ let rounds=0, sessionId, origin, linked, firstLease
  const h=await residentRouterHost(t,async body=>{
   const names=requestTools(body),last=lastTool(body)
   if(names.includes('task_result')){
@@ -127,7 +134,11 @@ test('same-author supplement from another conversation advances the original Wor
    sessionId??=input.task.sessionId
    assert.equal(input.task.sessionId,sessionId)
    rounds++
-   if(rounds===1)return call('task_result',{decision:{action:'wait',summary:'缺验收记录',evidence:[],limitations:[]}})
+   if(rounds===1){
+    if(!live)return call('task_result',{decision:{action:'wait',summary:'缺验收记录',evidence:[],limitations:[]}})
+    entered.resolve();await release.promise
+    return call('read',{path:'work/synthetic-fixture.txt'})
+   }
    assert.ok(requestText(body).some(text=>text.includes('核对记录 R-7')))
    return call('task_result',{decision:{action:'complete',summary:'已经核对 R-7',evidence:[],limitations:[]}})
   }
@@ -143,19 +154,55 @@ test('same-author supplement from another conversation advances the original Wor
   }
   if(last==='resident_inbox_link_task'){assert.ok(body.messages.at(-1).content.startsWith('{'),body.messages.at(-1).content);linked=JSON.parse(body.messages.at(-1).content);return settle(batch)}
   const task=await h.query('task.get',{taskId:'work-a'})
-  assert.equal(task.drained,true)
+  assert.equal(task.drained,!live)
   return call('resident_inbox_link_task',{operationId:'new-record',sourceId:s.sourceId,messageVersion:s.version,
    originalSourceId:origin.sourceId,originalMessageVersion:origin.version,taskId:'work-a',relation:task.status==='completed'?'reopen':'supplement',handoff:'核对记录 R-7。',
    expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,expectedContextRevision:task.contextRevision??0})
- },{config:{globalRouter:true},strictModelDecisions:true})
- await h.receive(channelMessage('start',{conversationId:'room-a',conversationName:'发布群'}));await h.service.whenIdle()
+ },{config:{globalRouter:true},channelAccountKey:()=> 'test-account',strictModelDecisions:true})
+ await h.receive(channelMessage('start',{conversationId:'room-a',conversationName:'发布群'}))
+ if(live)await entered.promise
+ else await h.service.whenIdle()
+ firstLease=(await h.query('task.get',{taskId:'work-a'})).leaseEpoch
  assert.equal(rounds,1)
- await h.receive(channelMessage('supplement',{type:'chat',conversationId:'direct-b',text:'发布群的任务继续，验收记录是 R-7。'}));await h.service.whenIdle()
+ await h.receive(channelMessage('supplement',{type:'chat',conversationId:'direct-b',text:'发布群的任务继续，验收记录是 R-7。'}))
+ if(live){
+  await eventually(async()=> (await h.query('task.get',{taskId:'work-a'})).contextRevision===1,'supplement committed before live inference returns')
+  await eventually(()=>linked,'Router received the durable supplement receipt')
+  release.resolve()
+ }
+ await h.service.whenIdle()
  assert.ok(['reopened','supplemented'].includes(linked.status))
  assert.equal(rounds,2)
  const task=await h.query('task.get',{taskId:'work-a'})
  assert.equal(task.status,'completed')
  assert.equal(task.sourceRefs.length,1,'the supplement does not become attachment or reply authority in the original group')
  assert.equal(task.metadata.routerHandoffs.length,2)
+ if(live){assert.equal(task.leaseEpoch,firstLease);assert.equal(task.liveSupplements?.[0]?.state,'admitted')}
+ assert.equal(h.sent.length,0)
+})
+
+test('unattributed legacy receipts are not returned under a currently bound account',{timeout:nativeTestTimeout(25000)},async t=>{
+ let account,checked=false
+ const h=await residentRouterHost(t,body=>{
+  const batch=requestEnvelope(body,'Router 请求：'),last=lastTool(body),source=batch?.events.find(e=>e.source)?.source
+  if(!source||last==='resident_router_settle')return {text:'Done'}
+  if(source.messageId==='query'){
+   if(last==='resident_inbox_query'){
+    const result=JSON.parse(body.messages.at(-1).content)
+    assert.equal(result.status,'unavailable')
+    assert.deepEqual(result.sources,[])
+    checked=true
+    return settle(batch)
+   }
+   return call('resident_inbox_query',{conversation:'来源组',author:'甲',requestSourceId:source.sourceId,requestMessageVersion:source.version})
+  }
+  return settle(batch)
+ },{config:{globalRouter:true},channelAccountKey:()=>account,strictModelDecisions:true})
+ await h.receive(channelMessage('old-record',{conversationId:'old-room',conversationName:'来源组',senderName:'甲',text:'合成历史记录'}))
+ await h.service.whenIdle()
+ account='current-account'
+ await h.receive(channelMessage('query',{type:'chat',conversationId:'private-room',senderName:'甲',text:'核对来源组的原消息'}))
+ await h.service.whenIdle()
+ assert.equal(checked,true)
  assert.equal(h.sent.length,0)
 })

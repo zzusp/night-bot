@@ -87,7 +87,7 @@ function withCurrentQuote(db,source){
 }
 
 /** Exact known scope, keyset pages, latest revisions only. The transport revalidates ingress identities before projection. */
-export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,author,after,before,keyword,cursor,limit=10,sourceId,messageVersion,excludeSourceIds=[]}){
+export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,accountKey=null,author,after,before,keyword,cursor,limit=10,sourceId,messageVersion,excludeSourceIds=[]}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>20||cursor!==undefined&&(!Number.isSafeInteger(cursor)||cursor<1))fail()
  const scope="json_extract(s.body,'$.groupId')=? AND json_extract(s.body,'$.channel') IN ('im','chat','chat-room')"
  const newest="NOT EXISTS(SELECT 1 FROM dynamic_sources n WHERE json_extract(n.body,'$.groupId')=json_extract(s.body,'$.groupId') AND json_extract(n.body,'$.messageId')=json_extract(s.body,'$.messageId') AND json_extract(n.body,'$.version')>json_extract(s.body,'$.version'))"
@@ -99,14 +99,15 @@ export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,author,after,
   const record=db.prepare(`SELECT s.body FROM dynamic_sources s WHERE s.id=? AND ${scope} AND ${newest}`).get(sourceId,scopeId)
   if(!record)return {status:'unavailable'}
   const row=JSON.parse(record.body)
-  if(!received(row)||row.version!==messageVersion||actorId!==undefined&&actorId!==row.actorId)return {status:'unavailable'}
+  if(!received(row)||row.version!==messageVersion||(row.inboxAccountKey??null)!==accountKey||actorId!==undefined&&actorId!==row.actorId)return {status:'unavailable'}
   const {messageId,actorId:sourceActor,version}=row
   if(row.retracted)return {status:'retracted',identity:{messageId,actorId:sourceActor,version}}
   if(row.authorizationRevoked||row.triageHold||row.archiveRestoreHold)return {status:'unavailable'}
   return {status:'found',source:row,taskIds:tasks(row)}
  }
  const from=scopes?'json_each(?) AS permitted JOIN dynamic_sources s INDEXED BY dynamic_source_history_conversation ON json_extract(s.body,\'$.groupId\')=json_extract(permitted.value,\'$.scopeId\')':'dynamic_sources s INDEXED BY dynamic_source_history_conversation'
- const access=scopes?"json_extract(s.body,'$.channel') IN ('im','chat','chat-room') AND (json_extract(permitted.value,'$.actorId') IS NULL OR json_extract(s.body,'$.actorId')=json_extract(permitted.value,'$.actorId'))":scope
+ const account="json_extract(s.body,'$.inboxAccountKey')"
+ const access=scopes?"json_extract(s.body,'$.channel') IN ('im','chat','chat-room') AND (json_extract(permitted.value,'$.actorId') IS NULL OR json_extract(s.body,'$.actorId')=json_extract(permitted.value,'$.actorId')) AND "+account+" IS json_extract(permitted.value,'$.accountKey')":scope
  const clauses=[access,newest,"(json_extract(s.body,'$.routed')=1 OR json_extract(s.body,'$.retracted')=1)"],values=[scopes?JSON.stringify(scopes):scopeId]
  if(author){clauses.push("(lower(coalesce(json_extract(s.body,'$.senderName'),''))=lower(?) OR json_extract(s.body,'$.actorId')=?)");values.push(author,author)}
  for(const [key,op] of [[after,'>='],[before,'<']])if(key!==undefined){
@@ -118,7 +119,8 @@ export function queryRouterInboxHistory(db,{scopeId,scopes,actorId,author,after,
  if(excludeSourceIds.length){clauses.push('s.id NOT IN (SELECT value FROM json_each(?))');values.push(JSON.stringify(excludeSourceIds))}
  const select=(where,fields='s.rowid,s.body')=>`SELECT ${fields} FROM ${from} WHERE ${where.join(' AND ')}`
  // Never use protected text in a keyword oracle or count its matches.
- const restricted=actorId!==undefined&&!!db.prepare(select([...clauses,"json_extract(s.body,'$.actorId') IS NOT ?"],'1')+' LIMIT 1').get(...values,actorId)
+ const restricted=!scopes&&!!db.prepare(select([...clauses,actorId===undefined?account+" IS NOT ?":"("+account+" IS NOT ? OR json_extract(s.body,'$.actorId') IS NOT ?)"],'1')+' LIMIT 1').get(...values,accountKey,...actorId===undefined?[]:[actorId])
+ if(!scopes){clauses.push(account+" IS ?");values.push(accountKey)}
  if(actorId!==undefined){clauses.push("json_extract(s.body,'$.actorId')=?");values.push(actorId)}
  if(keyword){clauses.push("(json_extract(s.body,'$.retracted')=1 OR json_extract(s.body,'$.authorizationRevoked')=1 OR json_extract(s.body,'$.triageHold')=1 OR json_extract(s.body,'$.archiveRestoreHold')=1 OR instr(lower(coalesce(json_extract(s.body,'$.text'),'')),lower(?))>0)");values.push(keyword)}
  const raw=db.prepare(select(clauses)+' ORDER BY s.rowid DESC LIMIT ?').all(...values,limit+1),page=raw.slice(0,limit)

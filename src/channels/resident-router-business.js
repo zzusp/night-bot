@@ -35,7 +35,7 @@ const ordinaryCompletionRule='Work 的 complete 只表示这一轮执行结束�
 const scheduleModes='主动跟进和只读回报二选一：自己醒来推进用 router_follow_up（本渠道 local，明确要求各渠道时 authorized），不传 stopWhen 或 report_every_occurrence；只读回报省略 router_follow_up，只有要求持续核查指定任务直到完成时才用 stopWhen:{taskIds:[...]}，明确要每轮回报才设 report_every_occurrence=true。主动跟进不支持按任务完成自动停止；如果用户同时要求主动推进和自动停止，说明这个限制，不伪称已安排自动停止，也不把主动推进替换成只读回报。只在用户要后台核查、不指定或明确不要回报时，使用 delivery_mode=silent，内部结清而不发送；需要回原会话时使用 origin（默认）。'
 const selfCheckOwnership='你是任务负责人，负责推进任务直到交付。自检不是查状态或给建议。有可执行的下一步，就当轮用工具安排：该开发的派开发，该测试的派测试，该验收的按标准验收，达到交付条件的登记已交付并按原要求反馈或交付产物。能自己验证就验证，缺证据就自己补，不在渠道抛出能自行解决的问题。先复用现有执行会话或协作成员，缺能力才补派。确实需要同事协助时，核实谁能解决，按用户自定义提示词和适用的 Skill 选择通知方式，直接通知对应人员，说清请对方做什么、需要回什么；不要只在原群丢一个问题，不猜收件人。需要跨会话协调时，使用已配置且适用的通知 Skill，不把自检回执当成内置跨会话发送工具的来源。确实联系不到对应人员（找不到有效联系方式、没有适用 Skill 或发送失败）时，才在任务原渠道说明需要谁协助、具体需要什么，作为兜底，不把原渠道回复当成已通知到人。没有原渠道时记录具体卡点，不猜目标。取得确认已发出的回执才记为已通知；发出不等于对方已读或已答复。记下等谁回什么、何时跟进；继续推进不依赖该答复的工作。收到答复就续办，到约定时间没回就跟进，必要时找替代人员或升级。找了人不算推进完。不发例行状态，只有确需用户拍板或协助、有值得告知的结果，或按要求交付时才回复；保留用户要求的阶段通知。不固定阶段，不扩大原目标；长活异步交给执行会话，不等它完成。只有仍在正常推进、确实无可执行的下一步、仍有有效暂停，或已经有动作回执时，才不重复发起动作。结清的是这一轮自检，不是任务。'
 
-export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,submitMaterials,prepareReply:freezeReply,correctMessage,forwardShared,importShared,publishShared,maintainShared,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
+export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,forwardShared,importShared,publishShared,maintainShared,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
   const {conversationId,generation}=binding
   const prepareReply=async(args,exec)=>{
     const backgroundSelfCheck=binding.global&&(await currentEvents(exec.agent)).some(selfCheckEvent)
@@ -417,7 +417,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         await learningSource({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
         return result
       }}]:[],
-    ...binding.global?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把当前来源及版本关联到从 Bot 收件记录核实的原任务。reference 只记录关联并返回可用进展，不派活。supplement 给当前已停在等待的活动任务补充具体内容；确需续办已完成的同一目标，用 reopen。两者必须有同一真实发起人和当前修订号。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
+    ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把当前来源及版本关联到从 Bot 收件记录核实的原任务。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充给原活动任务，正在运行时通过已有输入通道送入，不能立即送达时保留待处理。确需续办已完成的同一目标，用 reopen。两者必须有同一真实发起人和当前修订号。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
       parameters:{type:'object',additionalProperties:false,required:['operationId','sourceId','messageVersion','originalSourceId','originalMessageVersion','taskId','relation'],
         properties:{...identity,originalSourceId:string,originalMessageVersion:integer,taskId:string,relation:{enum:['reference','supplement','reopen']},handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0}}},
       execute:async(args,exec)=>{
@@ -429,8 +429,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           args:{conversation:prior.groupId,sourceId:args.originalSourceId,messageVersion:args.originalMessageVersion}})
         if(verified?.status!=='found')fail('ROUTER_INBOX_LINK_SCOPE')
         await current(exec)
-        const receipt=await command('router.inbox-link',{...args,verifiedOriginActorId:verified.source.actorId,conversationId,generation,operationId:residentOperationId(conversationId,'inbox:'+args.relation+':'+args.taskId+':'+args.sourceId)})
-        if(['supplemented','reopened'].includes(receipt.result.status))await applyTaskAction({kind:'materialize',tasks:[{taskId:args.taskId}]})
+        const receipt=await linkInbox({...args,verifiedOriginActorId:verified.source.actorId,conversationId,generation,operationId:residentOperationId(conversationId,'inbox:'+args.relation+':'+args.taskId+':'+args.sourceId)})
         return receipt.result
       }}]:[],
     {name:'resident_source_query',isConcurrencySafe:()=>true,description:'只读查询本conversation历史消息，包括旧分诊无需处理的历史消息。默认最新10条，按接收顺序倒序，支持关键词、时间和游标向前翻页；返回文本是限长预览，完整原文及附件引用用sourceId回查。历史仅作为当前任务的背景，不是新交办，不重放回复/任务。',parameters:{type:'object',additionalProperties:false,properties:{keyword:{type:'string',maxLength:200},before:string,after:string,cursor:{type:'integer',minimum:1},anchorSourceId:string,limit:{type:'integer',minimum:1,maximum:20}}},execute:async(args,exec)=>{const result=await query('router.source-history',{...args,conversationId});await current(exec);return result}},

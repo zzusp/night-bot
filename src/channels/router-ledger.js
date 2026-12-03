@@ -1421,6 +1421,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const result = reduce('source.record',input,commandId)
       const source = result.result.source
       if (!source) return result
+      if(!source.inboxAccountKey&&a.inboxAccountKey){source.inboxAccountKey=a.inboxAccountKey;write('sources',source)}
       // 新消息版本要求 Router 重新判断既有安排，不把原作者变成 Router 的调度许可人。
       if(!prior)for(const row of rows('dependencies')){
         const original=read('sources',row.authorizationSourceId)
@@ -1675,21 +1676,20 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||!['reference','supplement','reopen'].includes(a.relation))fail('ROUTER_INBOX_LINK_SCOPE')
       const existing=sourceLinks.all(a.conversationId,source.sourceId,source.version).map(row=>JSON.parse(row.body))
       const relation='inbox-'+a.relation
-      if(existing.some(row=>row.taskId!==task.taskId))fail('ROUTER_INBOX_LINK_CONFLICT')
-      if(existing.some(row=>row.relation===relation))return changed({status:'already-linked',taskId:task.taskId})
+      if(existing.some(row=>row.taskId===task.taskId&&row.relation===relation))return changed({status:'already-linked',taskId:task.taskId})
       if(a.relation==='reference'){
         link(task,source,relation)
         return changed({status:'linked',taskId:task.taskId,taskStatus:task.status,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0,drained:task.drained===true,
           ...task.drained&&task.completion?.result?.summary?{summary:evidenceText(task.completion.result.summary,1200)}:{}})
       }
       const reopening=a.relation==='reopen'
-      if(!a.handoff||!task.drained||task.status!==(reopening?'completed':'active')||task.control!=='active'||source.resources?.length
+      if(!a.handoff||reopening&&!task.drained||task.status!==(reopening?'completed':'active')||task.control!=='active'||source.resources?.length
         ||reopening&&blockers(task.taskId).operations.length
         ||a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
       const text=normalizeRouterHandoff(a.handoff)
       const result=reduce(reopening?'task.reopen':'task.supplement',{taskId:task.taskId,messageId:a.operationId,operationId:a.operationId,text,
-        ...reopening?{sameGoal:true}:{},expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,routerInputPolicy:ROUTER_HANDOFF_POLICY,
+        ...reopening?{sameGoal:true}:{},...a.hostLiveBinding?{liveBinding:a.hostLiveBinding}:{},expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,routerInputPolicy:ROUTER_HANDOFF_POLICY,
         currentInput:{id:a.operationId,text,sourceId:source.sourceId,messageVersion:source.version}},commandId,{routerScheduling:true})
       recordRouterHandoff(result.result.task,source,a.operationId,text)
       link(result.result.task,source,relation)

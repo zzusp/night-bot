@@ -2317,7 +2317,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if (epochGated && !eventTimestamp) return changed({ ignored: true, reason: 'invalid-ingress-timestamp', source: null })
       if (epochGated && Date.parse(eventTimestamp) < Date.parse(boundIngressEpoch)) return changed({ ignored: true, reason: 'before-ingress-epoch', source: null })
       if (prior) {
-        const { routed: _routed, routedAt: _routedAt, receivedAt: _receivedAt, routeReceipt: _receipt, routeDecision: _decision, routePreparedAt: _prepared, processingCompleted: _processing, processingHistory: _history, processingPending: _pending, activeUnitRefs: _activeRefs, stages: _stages, triageHold:_triageHold, routingUpgrade:_routingUpgrade, archiveRestoreHold:_archiveRestoreHold, authorizationRevoked:_authorizationRevoked, coordinationRetirement:_coordinationRetirement, ...previous } = prior
+        const { routed: _routed, routedAt: _routedAt, receivedAt: _receivedAt, routeReceipt: _receipt, routeDecision: _decision, routePreparedAt: _prepared, processingCompleted: _processing, processingHistory: _history, processingPending: _pending, activeUnitRefs: _activeRefs, stages: _stages, triageHold:_triageHold, routingUpgrade:_routingUpgrade, archiveRestoreHold:_archiveRestoreHold, authorizationRevoked:_authorizationRevoked, coordinationRetirement:_coordinationRetirement, inboxAccountKey:_inboxAccountKey, ...previous } = prior
         const { receivedAt: _incomingReceivedAt, ...incoming } = source
         if (digest(previous) !== digest(incoming)) fail('DYNAMIC_SOURCE_CONFLICT')
         return changed({ source: prior })
@@ -2475,7 +2475,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
     async command(command) {
       record(command); const id = text(command.id, 'id'), kind = text(command.kind, 'kind'), args = record(command.args ?? {})
       if (kind.startsWith('coordination.') || kind.startsWith('task.coordination.')) fail('INDEPENDENT_COORDINATION_RETIRED')
-      const businessArgs=['router.plan','router.task-action','router.inbox-link','router.evaluate','router.settle'].includes(kind)?Object.fromEntries(Object.entries(args).filter(([key])=>!['generation','sessionId','agent','hostLiveBinding','livePrinciplesVersion'].includes(key))):args
+      const businessArgs=kind==='source.record-direct'?Object.fromEntries(Object.entries(args).filter(([key])=>key!=='inboxAccountKey')):['router.plan','router.task-action','router.inbox-link','router.evaluate','router.settle'].includes(kind)?Object.fromEntries(Object.entries(args).filter(([key])=>!['generation','sessionId','agent','hostLiveBinding','livePrinciplesVersion'].includes(key))):args
       const requestDigest = digest({ kind, args:businessArgs })
       return clone(transaction(() => {
         const previous = readReceiptRow(db, id)
