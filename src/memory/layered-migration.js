@@ -16,10 +16,10 @@ async function safePath(path){
   if(info&&(info.isSymbolicLink()||!info.isFile()&&!info.isDirectory()||info.isFile()&&info.nlink!==1))fail('UNSAFE_PATH')
   return info
 }
-async function tree(directory,prefix=''){
+async function tree(directory,prefix='',{skipRootLease=false}={}){
   const files=new Map();if(!await safePath(directory))return files
   for(const name of (await readdir(directory)).sort()){
-    if(isLockStagingName(name))continue
+    if(isLockStagingName(name)||skipRootLease&&name==='.lock')continue
     const path=join(directory,name),info=await safePath(path),key=prefix+name
     if(info.isDirectory())for(const [name,text]of await tree(path,key+'/'))files.set(name,text)
     else files.set(key,await readRegular(path))
@@ -32,7 +32,9 @@ async function inspectRoot(directory){
     if(name==='pending.json')fail('RECOVERY_REQUIRED')
     if(!known.has(name)&&!isLockStagingName(name))fail('UNKNOWN_FILE')
   }
-  await tree(directory)
+  // The scope lease is not memory content. The apply path validates/reaps it
+  // through acquireLock under the Host lease; read-only checks refuse any lease.
+  await tree(directory,'',{skipRootLease:true})
 }
 const digest=files=>hash(JSON.stringify([...files].sort(([a],[b])=>a.localeCompare(b))))
 async function originals(directory){
