@@ -1,0 +1,78 @@
+import {normalizeDeliveryDestination} from './router-task-context.js'
+
+const matches=(actual,input)=>!!actual&&normalizeDeliveryDestination(actual)===normalizeDeliveryDestination(input)
+
+function inboxAuthority(channels,scopeId,conversationId,requester){
+ const target=channels.groupContext(conversationId),origin=channels.groupContext(scopeId)
+ const originTransport=channels.transports.get(origin?.channelId),targetTransport=channels.transports.get(target?.channelId)
+ const originAccount=originTransport?.outboundAccountKey?.(),targetAccount=targetTransport?.outboundAccountKey?.()
+ const sameAccount=origin?.channelId===target?.channelId||!!originAccount&&originAccount===targetAccount
+ const ready=()=>{
+  if(!sameAccount||!origin||!target||!originTransport||!targetTransport||channels.transports.get(origin.channelId)!==originTransport
+    ||channels.transports.get(target.channelId)!==targetTransport
+    ||originTransport.outboundAccountKey&&(!originAccount||originTransport.outboundAccountKey()!==originAccount)
+    ||targetTransport.outboundAccountKey&&(!targetAccount||targetTransport.outboundAccountKey()!==targetAccount))return false
+  const fact=channels.groupContext(conversationId)?.messageFacts?.[requester.messageId]
+  if(!fact||fact.retracted||fact.actorId!==requester.actorId||fact.version!==requester.version||fact.inboxAccountKey&&fact.inboxAccountKey!==targetAccount)return false
+  try{channels.assertGroupTarget(scopeId);channels.assertGroupTarget(conversationId);return true}catch{return false}
+ }
+ // Observed members do not prove an entire audience has access. Besides the
+ // original scope, only a verified one-to-one peer can see their own messages.
+ const peer=target?.type==='chat'&&channels.privateScopeActor(target,conversationId)===requester.actorId
+   ?target.participants?.[requester.actorId]:undefined
+ const authorActor=origin&&peer&&sameAccount?channels.identity({type:origin.type,channelId:origin.channelId,
+  conversationId:origin.conversationId,senderId:peer,messageId:'inbox-identity',text:'identify'}).principal:null
+ return {scopeId,origin,actorId:scopeId===conversationId?undefined:authorActor??null,ready,proof:(row,allowRetracted=false)=>{
+  const fact=channels.groupContext(scopeId)?.messageFacts?.[row.messageId]
+  return fact&&(!fact.inboxAccountKey||fact.inboxAccountKey===originAccount)&&fact.actorId===row.actorId&&fact.version===row.version&&(allowRetracted||!fact.retracted)
+ }}
+}
+
+export async function readRouterInbox({channels,query,conversationId,requester,args,excludeSourceIds=[]}){
+ const {conversation,channel,author,after,before,keyword,cursor,limit,sourceId,messageVersion,textOffset=0}=args
+ const options=[...channels.contexts.keys()].map(id=>channels.routerOrigin(id)).filter(row=>
+   (!conversation||matches(row.conversationName,conversation)||row.scopeId===conversation||row.conversationId===conversation)
+   &&(!channel||row.channelId===channel||matches(row.channelName,channel)))
+ if(conversation&&options.length!==1)return {status:options.length?'ambiguous-conversation':'conversation-not-found',
+   ...options.length?{conversations:options.slice(0,10).map(conversationView)}:{}}
+ const authorities=new Map(options.map(({scopeId})=>[scopeId,inboxAuthority(channels,scopeId,conversationId,requester)]))
+ const specific=conversation&&authorities.values().next().value
+ const unavailableResult=()=>sourceId?{status:'unavailable'}:{status:'unavailable',sources:[],nextCursor:null,backgroundOnly:true}
+ if(specific&&!specific.ready())return unavailableResult()
+ const scopes=!specific?[...authorities.values()].filter(item=>item.actorId!==null&&item.ready()).map(({scopeId,actorId})=>({scopeId,actorId:actorId??null})):undefined
+ if(!specific&&!scopes.length)return unavailableResult()
+ const {scopeId,actorId}=specific||{}
+ const result=await query('router.inbox-history',{...specific?{scopeId,actorId}:{scopes},...author?{author}:{},...after?{after}:{},
+  ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion}:{excludeSourceIds}})
+ if(specific&&!specific.ready())return unavailableResult()
+ if(sourceId){
+  if(result.status==='retracted'&&!specific.proof(result.identity,true)||result.status==='found'&&!specific.proof(result.source))return unavailableResult()
+  if(result.status==='retracted')return {status:'retracted'}
+  if(result.status!=='found')return result
+  return {status:'found',source:visibleSource(result.source,result.taskIds,4000,textOffset),backgroundOnly:true}
+ }
+ const {rows,nextCursor,restricted}=result
+ const sources=[]
+ let withdrawn=0,unavailable=false
+ for(const row of rows){
+  const authority=authorities.get(row.groupId)
+  if(!authority?.ready()){unavailable=true;continue}
+  if(row.retracted&&authority.proof(row,true)){withdrawn++;continue}
+  if(!authority.proof(row)||row.authorizationRevoked||row.triageHold||row.archiveRestoreHold){unavailable=true;continue}
+  sources.push({...visibleSource(row,row.taskIds,500),...!specific?{conversation:conversationView(channels.routerOrigin(row.groupId))}:{}})
+ }
+ return {status:sources.length?'found':restricted||unavailable?'unavailable':withdrawn?'retracted':nextCursor!==null?'more':'not-found',
+  sources,nextCursor,...!specific?{readableOnly:true}:{},...restricted||unavailable?{unavailable:true}:{},...withdrawn?{withdrawn}:{},backgroundOnly:true}
+}
+
+function conversationView({scopeId,channelName,conversationName}){
+ return {scopeId,channelName,...conversationName?{conversationName}:{}}
+}
+
+function visibleSource(row,taskIds,length,offset=0){
+ let end=Math.min(offset+length,row.text.length)
+ if(end>offset&&end<row.text.length&&/[\uD800-\uDBFF]/u.test(row.text[end-1]))end--
+ const nextTextOffset=end<row.text.length?end:null
+ return {sourceId:row.sourceId,messageVersion:row.version,messageId:row.messageId,actorId:row.actorId,senderName:row.senderName??'',
+  timestamp:row.timestamp,text:row.text.slice(offset,end),truncated:nextTextOffset!==null,nextTextOffset,hasAttachments:!!row.resources?.length,taskIds}
+}
