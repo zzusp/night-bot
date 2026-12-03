@@ -1,7 +1,7 @@
 import {attachmentSizeNotice} from './group-notification.js'
 import {sourceTraceStageSchema,listExecutionTrace,executionHistoryTiming} from '../../src/runtime/performance-trace.js'
 import { setImmediate as yieldToBusiness } from 'node:timers/promises'
-import { openPerformanceStore } from '../../src/runtime/performance-sqlite.js'
+import { openPerformanceStore, PERFORMANCE_RESIDENT_ARCHIVE, isLegacyResidentPerformanceRow } from '../../src/runtime/performance-sqlite.js'
 import {agentObservationSchema} from '../../src/runtime/pi-agent-observation.js'
 import { ObserverMemoryPages } from './observer-memory-pages.js'
 import { stableTaskResourceIdentity, mergeTaskResources } from './task-message-projections.js'
@@ -449,7 +449,9 @@ function taskTiming(task, activities, now = Date.now()) {
 }
 
 export async function openResidentStore(storageDomain) {
-  const domain = await storageDomain.open(residentDomainSpec)
+  const domain = await storageDomain.open(residentDomainSpec, { archiveRows: {
+    table: 'scheduler', name: PERFORMANCE_RESIDENT_ARCHIVE, matches: isLegacyResidentPerformanceRow,
+  } })
   const groupTable = domain.table('groups')
   const groupCommitted = new Set()
   const fixedTopicPages = createFixedTopicPages(groupId => findGroupEntry(groupId)?.[1])
@@ -519,7 +521,8 @@ export async function openResidentStore(storageDomain) {
   // 诊断库损坏不能阻断业务；只读回退不接纳新观测，也不冒充完整统计。
   let performanceStore, performanceFailure, performanceWriteFailure
   const performanceImport = new AbortController()
-  const performanceReady = openPerformanceStore(storageDomain.root, scheduler, residentDomainSpec, performanceImport.signal)
+  const performanceReady = openPerformanceStore(storageDomain.root, { name: residentDomainSpec.name, version: residentDomainSpec.version,
+    archivePresent: domain.archivePresent, count: domain.archivedRows }, performanceImport.signal)
     .then(store => { performanceStore = store }, error => { performanceFailure = error })
   const readPerformance = (read, fallback) => {
     if (performanceStore && !performanceFailure) try { return read(performanceStore) } catch (error) { performanceFailure = error }

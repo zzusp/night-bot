@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {mkdtemp,open,rm,readFile,stat,writeFile} from 'node:fs/promises'
+import {mkdtemp,open,rm,readFile,stat,writeFile,mkdir} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {openPerformanceStore,PERFORMANCE_SQLITE_FILE,PERFORMANCE_LEGACY_FILE} from '../src/runtime/performance-sqlite.js'
+import {openPerformanceStore,PERFORMANCE_SQLITE_FILE,PERFORMANCE_LEGACY_FILE,PERFORMANCE_RESIDENT_ARCHIVE} from '../src/runtime/performance-sqlite.js'
 import {createServer} from 'node:http'
 import {openNativeDomains} from '../src/native-domain.js'
 import {openResidentStore,residentDomainSpec} from '../packages/dingtalk-core/store.js'
@@ -89,8 +89,9 @@ test('resident-only migration lets business continue against an atomically repla
  t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
  const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
  const performanceProjection=projectAgentObservation(undefined,{observation}).projection
- const file=join(root,residentDomainSpec.name+'.json')
- await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection}}}}))
+ const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
+ const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection},'performance:mixed':{tasks:[],timezone:'Asia/Shanghai',performanceProjection}}}})
+ await writeFile(file,legacy)
  domains=await openNativeDomains({root});store=await openResidentStore(domains)
  assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-migrating')
  await store.subscribe({groupId:'room',responsibility:'concurrent business write'})
@@ -99,7 +100,9 @@ test('resident-only migration lets business continue against an atomically repla
  assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
  const data=JSON.parse(await readFile(file,'utf8'))
  assert.equal(data.tables.groups.room.responsibility,'concurrent business write')
- assert.deepEqual(data.tables.scheduler['performance:session'].performanceProjection,performanceProjection)
+ assert.equal(data.tables.scheduler['performance:session'],undefined)
+ assert.deepEqual(data.tables.scheduler['performance:mixed'],{tasks:[],timezone:'Asia/Shanghai',performanceProjection})
+ assert.equal(await readFile(archive,'utf8'),legacy)
 })
 test('a mismatched resident snapshot does not publish its partial import',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-resident-mismatch-'))
@@ -107,17 +110,86 @@ test('a mismatched resident snapshot does not publish its partial import',async 
  const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
  const performanceProjection=projectAgentObservation(undefined,{observation}).projection
  const entry={tasks:[],performanceProjection}
- const file=join(root,residentDomainSpec.name+'.json')
+ const file=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
  const snapshot=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{'performance:session':entry}}})
  await writeFile(file,snapshot)
- const scheduler=new Map([['performance:session',entry],['performance:missing',entry]])
- await assert.rejects(openPerformanceStore(root,scheduler,residentDomainSpec,new AbortController().signal),/performance_import_process_failed/)
+ await assert.rejects(openPerformanceStore(root,{...residentDomainSpec,archivePresent:true,count:2},new AbortController().signal),/performance_import_process_failed/)
  const db=new DatabaseSync(join(root,PERFORMANCE_SQLITE_FILE),{readOnly:true})
  try {
   assert.equal(db.prepare('SELECT count(*) AS n FROM partitions').get().n,0)
   assert.deepEqual(db.prepare('SELECT source FROM migration_receipts ORDER BY source').all().map(row=>row.source),['diagnostics-json'])
  } finally { db.close() }
  assert.equal(await readFile(file,'utf8'),snapshot)
+})
+test('compaction leaves rollback evidence and retries import after restart and a business write',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-resident-retry-'));let domains,store
+ t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
+ const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json'), diagnostic=join(root,PERFORMANCE_LEGACY_FILE)
+ const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection}}}})
+ await writeFile(file,legacy);await writeFile(diagnostic,'corrupt')
+ domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ // Compaction is durable even if migration has not finished and no write is made.
+ assert.equal(JSON.parse(await readFile(file,'utf8')).tables.scheduler['performance:session'],undefined)
+ await store.whenPerformanceReady();assert.equal(store.listPerformance().diagnostics.available,false)
+ await store.subscribe({groupId:'room',responsibility:'write after failed migration'})
+ assert.equal(await readFile(archive,'utf8'),legacy)
+ await store.close();await domains.closeAll();await rm(diagnostic)
+ domains=await openNativeDomains({root});store=await openResidentStore(domains);await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.available,true)
+ assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
+ assert.equal(JSON.parse(await readFile(file,'utf8')).tables.groups.room.responsibility,'write after failed migration')
+ await store.close();await domains.closeAll()
+ await writeFile(join(root,PERFORMANCE_SQLITE_FILE),'corrupt sqlite after import')
+ domains=await openNativeDomains({root});store=await openResidentStore(domains);await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.available,false)
+ await store.subscribe({groupId:'second-room',responsibility:'write despite corrupt sqlite'})
+ assert.equal(await readFile(archive,'utf8'),legacy)
+ assert.equal(JSON.parse(await readFile(file,'utf8')).tables.groups['second-room'].responsibility,'write despite corrupt sqlite')
+})
+test('an interrupted compact write retries using the exact already linked archive',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-resident-interrupted-'));let domains,store
+ t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
+ const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
+ const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection}}}})
+ await writeFile(file,legacy)
+ domains=await openNativeDomains({root,beforeCommit:({change})=>{if(change.operation==='archive-rows')throw new Error('compaction interrupted')}})
+ await assert.rejects(openResidentStore(domains),/compaction interrupted/)
+ assert.equal(await readFile(file,'utf8'),legacy);assert.equal(await readFile(archive,'utf8'),legacy)
+ await domains.closeAll();domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.available,true)
+ assert.equal(JSON.parse(await readFile(file,'utf8')).tables.scheduler['performance:session'],undefined)
+ assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
+})
+test('an invalid archive path does not block already compacted business state',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-invalid-archive-'));let domains,store
+ t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
+ const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
+ await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]}}}}))
+ await mkdir(archive)
+ domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.available,false)
+ await store.subscribe({groupId:'room',responsibility:'write despite invalid archive'})
+ assert.equal(JSON.parse(await readFile(file,'utf8')).tables.groups.room.responsibility,'write despite invalid archive')
+ assert.equal((await stat(archive)).isDirectory(),true)
+})
+test('an unrelated existing archive does not overwrite a legacy business snapshot',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-resident-conflict-'));let domains
+ t.after(async()=>{await domains?.closeAll();await rm(root,{recursive:true,force:true})})
+ const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
+ const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection}}}})
+ await writeFile(file,legacy);await writeFile(archive,legacy)
+ domains=await openNativeDomains({root})
+ await assert.rejects(openResidentStore(domains),{code:'archive-conflict'})
+ assert.equal(await readFile(file,'utf8'),legacy)
+ assert.equal(await readFile(archive,'utf8'),legacy)
 })
 test('corrupt diagnostics do not block business or overwrite evidence',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-corrupt-')),path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,'corrupt');const domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});await store.subscribe({groupId:'room',responsibility:'test'});await store.whenPerformanceReady();await assert.rejects(store.recordSourceTraceStage(stage()));assert.equal(store.listExecutionTrace({groupId:'room'}).diagnostics.available,false);assert.equal(await readFile(path,'utf8'),'corrupt')
