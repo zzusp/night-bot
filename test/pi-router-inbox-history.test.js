@@ -7,10 +7,10 @@ const call=(tool,args)=>({tool,args})
 const lastTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
 const settle=(batch,extra)=>call('resident_router_settle',{eventIds:batch.events.map(e=>e.id),operationId:'settle:'+batch.events.map(e=>e.id).join(','),noTaskDispositions:batch.events.filter(e=>e.source).map(e=>({eventId:e.id,outcome:'context-only',sourceQuote:e.source.text,reason:'Synthetic fixture observation'})),...extra})
 
-test('Router finds the original release checklist from a private query and does not expose it to a different group', {timeout:nativeTestTimeout(65000)},async t=>{
+test('Router distinguishes a cross-group receipt from body access and resolves names within the account', {timeout:nativeTestTimeout(65000)},async t=>{
  const text='发布清单：PROJ-41、PROJ-42（内部备注 PRIVATE_RELEASE_MARKER）。'
  const at='2026-12-01T08:00:00+08:00', filters={conversation:'发布群',author:'李甲',after:'2026-12-01T00:00:00+08:00',before:'2026-12-02T00:00:00+08:00'}
- let first, second, workRuns=0, knownRef, positive=false, foreign=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked
+ let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
   if(tools.includes('task_result')){
@@ -29,7 +29,7 @@ test('Router finds the original release checklist from a private query and does 
    return call('resident_task_plan',{operationId:'create',sourceId:source.sourceId,messageVersion:source.version,tasks:[
     {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
   }
-  if(!['question','foreign','foreign-org','withdrawn','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
+  if(!['question','foreign','foreign-org','group-b','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks={requestSourceId:source.sourceId,requestMessageVersion:source.version}
   if(!last){
    assert.ok(tools.includes('resident_inbox_query'),JSON.stringify({id,tools}))
@@ -41,6 +41,7 @@ test('Router finds the original release checklist from a private query and does 
    }
    if(id==='search-broad')return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:1})
    return call('resident_inbox_query',{...asks,...filters,...id.startsWith('foreign')?{keyword:'PRIVATE_RELEASE_MARKER'}:{},
+    ...id==='withdrawn-keyword'?{keyword:'unrelated-keyword'}:{},
     ...id==='missing'?{after:'2026-12-02T00:00:00+08:00',before:'2026-12-03T00:00:00+08:00'}:{},
     ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} })
   }
@@ -48,9 +49,19 @@ test('Router finds the original release checklist from a private query and does 
    assert.ok(body.messages.at(-1).content.startsWith('{'),body.messages.at(-1).content)
    const result=JSON.parse(body.messages.at(-1).content)
    if(id.startsWith('foreign')){
-    assert.equal(result.status,'unavailable');assert.deepEqual(result.sources,[])
+    assert.equal(result.status,id==='foreign-org'?'conversation-not-found':'not-found')
+    assert.deepEqual(result.sources??[],[])
     assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'));foreign=true;return settle(batch)
    }
+   if(id==='group-b'){
+    assert.equal(result.status,'found')
+    assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'))
+    const receipt=result.source??result.sources[0]
+    assert.deepEqual(receipt,{sourceId:first.sourceId,messageVersion:first.version,senderName:'李甲',timestamp:new Date(at).toISOString(),bodyAvailable:false})
+    if(!result.source)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion})
+    groupReceipt=true;return settle(batch)
+   }
+   if(id==='withdrawn-keyword'){assert.equal(result.status,'not-found');assert.equal(result.withdrawn,undefined);noTombstoneMatch=true;return settle(batch)}
    if(id==='withdrawn'){assert.equal(result.status,'retracted');assert.equal(result.sources.length,0);retracted=true;return settle(batch)}
    if(id==='missing'){assert.equal(result.status,'not-found');missing=true;return settle(batch)}
    if(id==='search-broad'){
@@ -61,7 +72,7 @@ test('Router finds the original release checklist from a private query and does 
     assert.deepEqual(broadRows,['另一个群','发布群'])
     broad=true;return settle(batch)
    }
-   if(id==='ambiguous'){assert.equal(result.status,'ambiguous-conversation');assert.equal(result.conversations.length,2);ambiguity=true;return settle(batch)}
+   if(id==='ambiguous'){assert.equal(result.status,'ambiguous-conversation');assert.equal(result.conversations.length,2);assert.ok(!JSON.stringify(result).includes('org-b-namesake'));ambiguity=true;return settle(batch)}
    if(id==='unavailable'){assert.equal(result.status,'unavailable');assert.ok(!requestText(body).some(value=>value.includes('PRIVATE_RELEASE_MARKER')));unavailable=true;return settle(batch)}
    assert.equal(result.status,'found')
    if(result.sources){
@@ -96,6 +107,8 @@ test('Router finds the original release checklist from a private query and does 
  await send('checklist',{...a,text})
  await send('foreign',{conversationId:'unrelated-group',conversationName:'会话B',senderId:'bob',sentAt:at,text:'查发布群李甲12月1日收到的清单'})
  await send('foreign-org',{...b,channelId:'separate-org',text:'查发布群李甲12月1日收到的清单'})
+ await send('foreign-namesake',{...a,channelId:'separate-org',conversationId:'org-b-namesake',text:'其他账号的同名群'})
+ await send('group-b',{conversationId:'unrelated-group',conversationName:'会话B',senderId:'bob',sentAt:at,text:'查发布群李甲12月1日收到的清单'})
  await send('question',{...b,text:'查发布群李甲12月1日收到的清单上各项的进展'})
  await send('missing',{...b,text:'查发布群李甲12月2日的清单'})
  assert.equal(workRuns,2)
@@ -106,6 +119,7 @@ test('Router finds the original release checklist from a private query and does 
  assert.equal(broad,true)
  assert.equal(contextOnly,true)
  assert.equal(foreign,true)
+ assert.equal(groupReceipt,true)
  assert.equal(missing,true)
  assert.equal(h.sent.length,1)
  assert.equal(h.sent[0].text,'PROJ-41 已验证；PROJ-42 仍待验收。')
@@ -114,6 +128,8 @@ test('Router finds the original release checklist from a private query and does 
  await send('checklist',{...a,messageVersion:2,text:'消息已撤回',platformFlags:{retracted:true}})
  await send('unavailable',{...b,text:'按旧版再找原文'})
  await send('withdrawn',{...b,text:'查当前版本'})
+ await send('withdrawn-keyword',{...b,text:'关键词不匹配已撤回消息'})
+ assert.equal(noTombstoneMatch,true)
  assert.equal(unavailable,true)
  assert.equal(retracted,true)
  await send('other-list',{...a,conversationId:'namesake-group',text:'另一份清单'})

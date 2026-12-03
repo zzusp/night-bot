@@ -18,13 +18,14 @@ function inboxAuthority(channels,scopeId,conversationId,requester){
   if(!fact||fact.retracted||fact.actorId!==requester.actorId||fact.version!==requester.version||!accountMatches(fact,targetTransport,targetAccount))return false
   try{channels.assertGroupTarget(scopeId);channels.assertGroupTarget(conversationId);return true}catch{return false}
  }
- // Observed members do not prove an entire audience has access. Besides the
- // original scope, only a verified one-to-one peer can see their own messages.
+ // Separate proof of receipt from permission to project the original body.
+ // A verified private peer can read their own messages; other same-account
+ // audiences can get a receipt without the body or linked task details.
  const peer=target?.type==='chat'&&channels.privateScopeActor(target,conversationId)===requester.actorId
    ?target.participants?.[requester.actorId]:undefined
  const authorActor=origin&&peer&&sameAccount?channels.identity({type:origin.type,channelId:origin.channelId,
   conversationId:origin.conversationId,senderId:peer,messageId:'inbox-identity',text:'identify'}).principal:null
- return {scopeId,accountKey:originAccount??null,origin,actorId:scopeId===conversationId?undefined:authorActor??null,ready,proof:(row,allowRetracted=false)=>{
+ return {scopeId,accountKey:originAccount??null,actorId:scopeId===conversationId?undefined:authorActor??null,ready,proof:(row,allowRetracted=false)=>{
   const fact=channels.groupContext(scopeId)?.messageFacts?.[row.messageId]
   return fact&&accountMatches(fact,originTransport,originAccount)&&fact.actorId===row.actorId&&fact.version===row.version&&(allowRetracted||!fact.retracted)
  }}
@@ -32,26 +33,33 @@ function inboxAuthority(channels,scopeId,conversationId,requester){
 
 export async function readRouterInbox({channels,query,conversationId,requester,args,excludeSourceIds=[]}){
  const {conversation,channel,author,after,before,keyword,cursor,limit,sourceId,messageVersion,textOffset=0}=args
- const options=[...channels.contexts.keys()].map(id=>channels.routerOrigin(id)).filter(row=>
-   (!conversation||matches(row.conversationName,conversation)||row.scopeId===conversation||row.conversationId===conversation)
-   &&(!channel||row.channelId===channel||matches(row.channelName,channel)))
+ const authorities=new Map()
+ const options=[]
+ for(const scopeId of channels.contexts.keys()){
+  const authority=inboxAuthority(channels,scopeId,conversationId,requester)
+  if(!authority.ready())continue
+  const row=channels.routerOrigin(scopeId)
+  if((conversation&&!matches(row.conversationName,conversation)&&row.scopeId!==conversation&&row.conversationId!==conversation)
+    ||(channel&&row.channelId!==channel&&!matches(row.channelName,channel)))continue
+  authorities.set(scopeId,authority);options.push(row)
+ }
  if(conversation&&options.length!==1)return {status:options.length?'ambiguous-conversation':'conversation-not-found',
    ...options.length?{conversations:options.slice(0,10).map(conversationView)}:{}}
- const authorities=new Map(options.map(({scopeId})=>[scopeId,inboxAuthority(channels,scopeId,conversationId,requester)]))
  const specific=conversation&&authorities.values().next().value
  const unavailableResult=()=>sourceId?{status:'unavailable'}:{status:'unavailable',sources:[],nextCursor:null,backgroundOnly:true}
  if(specific&&!specific.ready())return unavailableResult()
  const scopes=!specific?[...authorities.values()].filter(item=>item.actorId!==null&&item.ready()).map(({scopeId,actorId,accountKey})=>({scopeId,actorId:actorId??null,accountKey})):undefined
  if(!specific&&!scopes.length)return unavailableResult()
  const {scopeId,actorId,accountKey}=specific||{}
- const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey}:{scopes},...author?{author}:{},...after?{after}:{},
+ const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,includeReceipts:!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
   ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion}:{excludeSourceIds}})
  if(specific&&!specific.ready())return unavailableResult()
  if(sourceId){
   if(result.status==='retracted'&&!specific.proof(result.identity,true)||result.status==='found'&&!specific.proof(result.source))return unavailableResult()
   if(result.status==='retracted')return {status:'retracted'}
   if(result.status!=='found')return result
-  return {status:'found',source:visibleSource(result.source,result.taskIds,4000,textOffset),backgroundOnly:true}
+  if(!result.bodyAvailable&&textOffset)return unavailableResult()
+  return {status:'found',source:result.bodyAvailable?visibleSource(result.source,result.taskIds,4000,textOffset):receiptSource(result.source),backgroundOnly:true}
  }
  const {rows,nextCursor,restricted}=result
  const sources=[]
@@ -61,14 +69,18 @@ export async function readRouterInbox({channels,query,conversationId,requester,a
   if(!authority?.ready()){unavailable=true;continue}
   if(row.retracted&&authority.proof(row,true)){withdrawn++;continue}
   if(!authority.proof(row)||row.authorizationRevoked||row.triageHold||row.archiveRestoreHold){unavailable=true;continue}
-  sources.push({...visibleSource(row,row.taskIds,500),...!specific?{conversation:conversationView(channels.routerOrigin(row.groupId))}:{}})
+  sources.push({...row.bodyAvailable?visibleSource(row,row.taskIds,500):receiptSource(row),...!specific?{conversation:conversationView(channels.routerOrigin(row.groupId))}:{}})
  }
  return {status:sources.length?'found':restricted||unavailable?'unavailable':withdrawn?'retracted':nextCursor!==null?'more':'not-found',
-  sources,nextCursor,...!specific?{readableOnly:true}:{},...restricted||unavailable?{unavailable:true}:{},...withdrawn?{withdrawn}:{},backgroundOnly:true}
+  sources,nextCursor,...keyword?{readableOnly:true}:{},...restricted||unavailable?{unavailable:true}:{},...withdrawn?{withdrawn}:{},backgroundOnly:true}
 }
 
 function conversationView({scopeId,channelName,conversationName}){
  return {scopeId,channelName,...conversationName?{conversationName}:{}}
+}
+
+function receiptSource({sourceId,version,senderName,timestamp}){
+ return {sourceId,messageVersion:version,senderName:senderName??'',timestamp,bodyAvailable:false}
 }
 
 function visibleSource(row,taskIds,length,offset=0){
