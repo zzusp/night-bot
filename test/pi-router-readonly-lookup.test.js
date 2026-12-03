@@ -13,12 +13,17 @@ const input=body=>requestEnvelope(body,'Router 请求：')
 const system=body=>body.messages.filter(row=>['system','developer'].includes(row.role)).map(row=>row.content).join('\n')
 const done=body=>body.messages.at(-1)?.role==='tool'&&body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle'
 
-test('real readonly lookup returns asynchronously to same Router after second message; no task execution or direct subagent send',{timeout:nativeTestTimeout(45000)},async t=>{
- const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());let h,requested=false,lookupCalls=0,secondHandled=false,completion,lookupId
+for(const globalRouter of [false,true])test('real readonly lookup returns asynchronously to same Router; global='+globalRouter,{timeout:nativeTestTimeout(45000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();const checkStarted=Promise.withResolvers(),releaseCheck=Promise.withResolvers()
+ t.after(()=>{release.resolve();releaseCheck.resolve()});let checks=0,h,requested=false,lookupCalls=0,secondHandled=false,completion,lookupId
  h=await residentRouterHost(t,async body=>{
   if(requestText(body).some(text=>text.includes('NIGHT_ROUTER_TASK_LOOKUP'))){lookupCalls++;assert.match(system(body),/快照没有原始依据时，不写成已确认的门槛/);assert.deepEqual(requestTools(body),[]);assert.doesNotMatch(JSON.stringify(body),/PRIVATE_OTHER_ROOM|PRIVATE_USER_SOURCE/);entered.resolve();await release.promise;return {text:JSON.stringify({summary:'The retained task is paused; no execution was started.',limitations:[]})}}
   if(!requestTools(body).includes('resident_router_settle'))return {text:'No work'}
   const packet=input(body);if(done(body))return {text:'Settled'}
+  if(packet.events.some(event=>event.kind==='router.self-check')){
+   if(++checks===1){checkStarted.resolve();await releaseCheck.promise}
+   return call('resident_router_settle',{operationId:'settle-self-check',eventIds:packet.events.map(event=>event.id)})
+  }
   const result=packet.events.find(event=>event.kind==='router.lookup.completed')
   if(result&&!completion){
    const prompt=body.messages.filter(row=>['system','developer'].includes(row.role)).map(row=>row.content).join('\n')
@@ -33,7 +38,7 @@ test('real readonly lookup returns asynchronously to same Router after second me
   }
   if(event?.source.messageId==='second')secondHandled=true
   return call('resident_router_settle',{operationId:'settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)})
- })
+ },{config:{globalRouter}})
  await h.receive(channelMessage('register'));await h.service.whenIdle()
  const conversationId=h.host.ctx.channels.identity(channelMessage('register')).sessionId
  await h.store.command({id:'seed-existing',kind:'task.create',args:{taskId:'existing-task',groupId:conversationId,conversationId,ownerActorId:'alice',request:'Retained task'}})
@@ -43,8 +48,16 @@ test('real readonly lookup returns asynchronously to same Router after second me
  await h.receive(channelMessage('lookup',{text:'Please read the existing task status. PRIVATE_USER_SOURCE'}));await entered.promise
  await h.service.whenIdle();assert.equal(lookupCalls,1);assert.equal(h.sent.length,0)
  await h.receive(channelMessage('second',{text:'Unrelated background while the slow lookup is pending.'}));await h.service.whenIdle();assert.equal(secondHandled,true)
+ if(globalRouter){
+  await h.service.routerSelfCheck(Date.now())
+  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+  await checkStarted.promise
+ }
  assert.equal(completion,undefined);release.resolve()
- await eventually(()=>completion,'durable lookup result returned without new input');await h.service.whenIdle()
+ await eventually(()=>h.sent.length,'durable lookup result sent without new input while self-check is stalled')
+ releaseCheck.resolve()
+ await h.service.whenIdle()
+ if(globalRouter)assert.equal(checks,2,'preempted self-check resumes')
  assert.equal(completion.lookupResult.state,'completed');assert.match(completion.lookupResult.summary,/paused/);assert.equal(completion.lookupResult.snapshots,undefined);const stored=await h.query('router.action',{conversationId,operationId:(await import('../src/channels/resident-router-business.js')).residentOperationId(conversationId,'lookup-existing')});assert.equal(stored.result.lookup.result.snapshots[0].leaseEpoch,before.leaseEpoch)
  assert.equal((await h.query('task.list')).length,1);assert.equal((await h.query('execution.list')).length,executions);assert.deepEqual(await h.query('task.get',{taskId:'existing-task'}),before);assert.equal(h.sent.length,1);assert.equal(h.results.filter(row=>row.name==='resident_router_reply'&&!row.result.isError).length,1)
  const count=h.requests.length;await h.restart();await h.service.whenIdle();assert.equal(h.requests.length,count);assert.equal(lookupCalls,1)
