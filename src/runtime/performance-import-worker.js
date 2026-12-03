@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { performanceProjectionSchema } from '../../packages/dingtalk-core/performance.js'
-import { openPerformanceDatabase, PERFORMANCE_LEGACY_FILE, PERFORMANCE_RESIDENT_ARCHIVE, isLegacyResidentPerformanceRow, regularPerformanceFile } from './performance-sqlite.js'
+import { openPerformanceDatabase, PERFORMANCE_LEGACY_FILE, PERFORMANCE_RESIDENT_ARCHIVE, PERFORMANCE_RESIDENT_SOURCE, isLegacyResidentPerformanceRow, regularPerformanceFile } from './performance-sqlite.js'
 
 const documentSchema = (name, version) => z.object({
   unit: z.object({ name: z.literal(name), version: z.literal(version) }),
@@ -61,6 +61,6 @@ try {
   }
   if (residentName) {
     const { tables } = documentSchema(residentName, Number(residentVersion)).parse(readLegacy(join(root, PERFORMANCE_RESIDENT_ARCHIVE + '.json')))
-    store.importLegacy('resident-json', residentProjections(tables.scheduler, Number(residentCount)))
+    store.importLegacy(PERFORMANCE_RESIDENT_SOURCE, residentProjections(tables.scheduler, Number(residentCount)))
   }
 } finally { store.close() }

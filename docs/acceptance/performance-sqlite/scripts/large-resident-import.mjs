@@ -8,9 +8,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { openNativeDomains } from '../../../../src/native-domain.js'
 import { makeAgentObservation } from '../../../../src/runtime/pi-agent-observation.js'
 import { openResidentStore, residentDomainSpec } from '../../../../packages/dingtalk-core/store.js'
-import { PERFORMANCE_SQLITE_FILE, PERFORMANCE_RESIDENT_ARCHIVE } from '../../../../src/runtime/performance-sqlite.js'
+import { PERFORMANCE_SQLITE_FILE, PERFORMANCE_RESIDENT_ARCHIVE, PERFORMANCE_RESIDENT_SOURCE } from '../../../../src/runtime/performance-sqlite.js'
 
 const count = Number(process.argv[2] ?? 1_000_000)
+const mixed = process.argv[3] === '--mixed'
 assert.ok(Number.isSafeInteger(count) && count >= 10_000)
 const root = await mkdtemp(join(tmpdir(), 'night-perf-resident-'))
 const file = join(root, residentDomainSpec.name + '.json')
@@ -26,7 +27,7 @@ try {
   const fd = await open(file, 'wx', 0o600)
   try {
     const header = JSON.stringify({ unit: { name: residentDomainSpec.name, version: residentDomainSpec.version }, global: null })
-    await fd.writeFile(header.slice(0, -1) + ',"tables":{"scheduler":{"runtime":{"tasks":[]},"performance:bench":{"tasks":[],"performanceProjection":{"observedSince":"2026-11-12T02:00:00.000Z","buckets":{},"sessions":{},"nativeSessions":{"bench":{"models":{},"tools":{},"seen":[')
+    await fd.writeFile(header.slice(0, -1) + ',"tables":{"scheduler":{"runtime":{"tasks":[]},"performance:bench":{"tasks":[]' + (mixed ? ',"timezone":"UTC"' : '') + ',"performanceProjection":{"observedSince":"2026-11-12T02:00:00.000Z","buckets":{},"sessions":{},"nativeSessions":{"bench":{"models":{},"tools":{},"seen":[')
     for (let offset = 0; offset < count; offset += 10000) {
       const lines = Array.from({ length: Math.min(10000, count - offset) }, (_, i) =>
         JSON.stringify(offset+i===0?observation.eventId:(offset + i).toString(16).padStart(64, '0')))
@@ -58,7 +59,7 @@ try {
   try {
     assert.equal(db.prepare('SELECT count(*) AS n FROM observations').get().n, count)
     assert.deepEqual(db.prepare('SELECT source FROM migration_receipts ORDER BY source').all().map(row => row.source),
-      ['diagnostics-json', 'resident-json'])
+      ['diagnostics-json', PERFORMANCE_RESIDENT_SOURCE])
   } finally { db.close() }
   assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
   const writeStarted = performance.now()
@@ -67,7 +68,7 @@ try {
   const current=JSON.parse(await readFile(file,'utf8'))
   assert.equal(current.tables.groups['ordinary-group'].responsibility,'ordinary write after import')
   assert.equal(current.tables.groups.room.responsibility,'business write before migration finished')
-  assert.equal(current.tables.scheduler['performance:bench'],undefined)
+  assert.deepEqual(current.tables.scheduler['performance:bench'], mixed ? {tasks:[],timezone:'UTC'} : undefined)
   assert.equal(await digest(archive), before)
   await store.close()
   await domains.closeAll()

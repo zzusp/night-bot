@@ -49,8 +49,8 @@ export async function openNativeDomains({ root, onChange = () => {}, onObserverE
       if (document.unit.version !== spec.version) throw new DomainError('version-mismatch', 'Domain version mismatch: ' + spec.name)
       let archivedRows = 0, archivePresent = false
       if (archiveRows) {
-        const { table, name, matches } = archiveRows
-        if (!Object.hasOwn(spec.tables,table) || !unitName(name) || name === spec.name || typeof matches !== 'function')
+        const { table, name, matches, remainder } = archiveRows
+        if (!Object.hasOwn(spec.tables,table) || !unitName(name) || name === spec.name || typeof matches !== 'function' || remainder !== undefined && typeof remainder !== 'function')
           throw new TypeError('NATIVE_DOMAIN_ARCHIVE_INVALID')
         const saved = document.tables[table] ?? {}
         if (!record(saved)) throw new DomainError('invalid-record', 'Invalid domain table: ' + table)
@@ -73,7 +73,11 @@ export async function openNativeDomains({ root, onChange = () => {}, onObserverE
           const archiveError = await withCleanup(archiveFailure, [() => archiveHandle.close()])
           if (archiveError) throw archiveError
           await syncDirectory()
-          for (const key of keys) delete saved[key]
+          for (const key of keys) {
+            const remaining = remainder?.(saved[key])
+            if (remaining === undefined) delete saved[key]
+            else saved[key] = remaining
+          }
           archivedRows = keys.length
         }
         archivePresent = Boolean(archive)

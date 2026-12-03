@@ -9,10 +9,14 @@ import { TRACE_GLOBAL_LIMIT, evictTraceEntries, projectSourceTraceStage, traceEn
 export const PERFORMANCE_SQLITE_FILE = 'night_performance.sqlite'
 export const PERFORMANCE_LEGACY_FILE = 'night_performance.json'
 export const PERFORMANCE_RESIDENT_ARCHIVE = 'night_performance-resident-backup'
+export const PERFORMANCE_RESIDENT_SOURCE = 'resident-json-v2'
 export const isLegacyResidentPerformanceRow = (key, row) => key.startsWith('performance:') && row != null
-  && Array.isArray(row.tasks) && row.tasks.length === 0 && row.performanceProjection !== undefined
-  && Object.keys(row).every(name => name === 'tasks' || name === 'performanceProjection')
+  && Array.isArray(row.tasks) && row.performanceProjection !== undefined
 
+export function residentPerformanceRemainder(row) {
+  const { performanceProjection, ...business } = row
+  if (business.tasks.length || Object.keys(business).some(name => name !== 'tasks')) return business
+}
 
 export function regularPerformanceFile(file) {
   const entry = lstatSync(file, { throwIfNoEntry: false })
@@ -197,7 +201,7 @@ export async function openPerformanceStore(root, resident, signal) {
   const store = openPerformanceDatabase(root)
   try {
     const needsDiagnostics = !store.migrated('diagnostics-json')
-    const needsResident = !store.migrated('resident-json')
+    const needsResident = !store.migrated(PERFORMANCE_RESIDENT_SOURCE)
     const diagnostics = needsDiagnostics && regularPerformanceFile(join(root, PERFORMANCE_LEGACY_FILE))
     const archived = needsResident && resident.archivePresent
     if (needsDiagnostics && !diagnostics) store.importLegacy('diagnostics-json', [])
@@ -206,11 +210,11 @@ export async function openPerformanceStore(root, resident, signal) {
       // may not have committed; its immutable archive remains the input.
       await importLegacyJson(root, signal, diagnostics, archived ? resident : undefined)
       signal.throwIfAborted()
-      if (diagnostics && !store.migrated('diagnostics-json') || archived && !store.migrated('resident-json')) {
+      if (diagnostics && !store.migrated('diagnostics-json') || archived && !store.migrated(PERFORMANCE_RESIDENT_SOURCE)) {
         throw new Error('performance_import_receipt_missing')
       }
     }
-    if (needsResident && !archived) store.importLegacy('resident-json', [])
+    if (needsResident && !archived) store.importLegacy(PERFORMANCE_RESIDENT_SOURCE, [])
     return store
   } catch (error) {
     store.close()

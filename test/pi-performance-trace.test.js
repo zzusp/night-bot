@@ -76,7 +76,7 @@ test('diagnostic partitions override legacy metrics once without rewriting busin
  const file=join(root,residentDomainSpec.name+'.json'),diagnosticFile=join(root,PERFORMANCE_LEGACY_FILE)
  const stale=structuredClone(projection);Object.values(stale.buckets)[0].phaseMs.skills.sum=999
  const fallback=structuredClone(projection);Object.values(fallback.buckets)[0].sessionId='fallback'
- await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection:stale},'performance:fallback':{tasks:[],performanceProjection:fallback}}}}))
+ await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],timezone:'UTC',performanceProjection:stale},'performance:fallback':{tasks:[],performanceProjection:fallback}}}}))
  const legacy=JSON.stringify({unit:{name:'night_performance',version:1},global:null,tables:{scheduler:{'performance:session':{tasks:[],performanceProjection:projection}}}})
  await writeFile(diagnosticFile,legacy)
  domains=await openNativeDomains({root});store=await openResidentStore(domains);await store.whenPerformanceReady();const before=await readFile(file,'utf8');assert.equal((await store.recordAgentObservation({taskId:'task',observation})).created,false);await store.recordAgentObservation({taskId:'task',observation:event('phase-completed',20,'new',{phase:'skills',elapsedMs:3,outcome:'completed'})});assert.equal(await readFile(file,'utf8'),before);assert.equal(await readFile(diagnosticFile,'utf8'),legacy)
@@ -84,25 +84,35 @@ test('diagnostic partitions override legacy metrics once without rewriting busin
  assert.equal(store.listPerformance({sessionId:'fallback'}).rows[0].phaseMs.skills.sum,2)
  const expected=store.listPerformance().rows;await store.close();await domains.closeAll();domains=await openNativeDomains({root});store=await openResidentStore(domains);assert.deepEqual(store.listPerformance().rows,expected)
 })
-test('resident-only migration lets business continue against an atomically replaced snapshot',async t=>{
+for (const withPure of [false, true]) test('resident migration preserves mixed row business data' + (withPure ? ' alongside pure rows' : ' without pure rows'),async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-resident-'));let domains,store
  t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
- const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const observation=event('phase-completed',10,'mixed',{phase:'skills',elapsedMs:2,outcome:'completed'},{ownerId:'mixed'})
  const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const pure=event('phase-completed',20,'pure',{phase:'skills',elapsedMs:3,outcome:'completed'})
  const file=join(root,residentDomainSpec.name+'.json'), archive=join(root,PERFORMANCE_RESIDENT_ARCHIVE+'.json')
- const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection},'performance:mixed':{tasks:[],timezone:'Asia/Shanghai',performanceProjection}}}})
+ const business={tasks:[],timezone:'Asia/Shanghai',agentNames:['Router']}
+ const legacy=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},...withPure&&{'performance:session':{tasks:[],performanceProjection:projectAgentObservation(undefined,{observation:pure}).projection}},'performance:mixed':{...business,performanceProjection}}}})
  await writeFile(file,legacy)
  domains=await openNativeDomains({root});store=await openResidentStore(domains)
  assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-migrating')
  await store.subscribe({groupId:'room',responsibility:'concurrent business write'})
  await store.whenPerformanceReady()
  assert.equal(store.listPerformance().diagnostics.available,true)
+ assert.equal(store.listPerformance({sessionId:'mixed'}).rows[0].phaseMs.skills.sum,2)
  assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
+ if (withPure) assert.deepEqual(await store.recordAgentObservation({observation:pure}),{created:false})
  const data=JSON.parse(await readFile(file,'utf8'))
  assert.equal(data.tables.groups.room.responsibility,'concurrent business write')
  assert.equal(data.tables.scheduler['performance:session'],undefined)
- assert.deepEqual(data.tables.scheduler['performance:mixed'],{tasks:[],timezone:'Asia/Shanghai',performanceProjection})
+ assert.deepEqual(data.tables.scheduler['performance:mixed'],business)
  assert.equal(await readFile(archive,'utf8'),legacy)
+ await store.close();await domains.closeAll()
+ domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ await store.whenPerformanceReady()
+ assert.deepEqual(domains.get(residentDomainSpec.name).table('scheduler').get('performance:mixed'),business)
+ assert.equal(store.listPerformance({sessionId:'mixed'}).rows[0].phaseMs.skills.sum,2)
+ assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
 })
 test('a mismatched resident snapshot does not publish its partial import',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-resident-mismatch-'))

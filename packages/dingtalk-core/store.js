@@ -1,7 +1,7 @@
 import {attachmentSizeNotice} from './group-notification.js'
 import {sourceTraceStageSchema,listExecutionTrace,executionHistoryTiming} from '../../src/runtime/performance-trace.js'
 import { setImmediate as yieldToBusiness } from 'node:timers/promises'
-import { openPerformanceStore, PERFORMANCE_RESIDENT_ARCHIVE, isLegacyResidentPerformanceRow } from '../../src/runtime/performance-sqlite.js'
+import { openPerformanceStore, PERFORMANCE_RESIDENT_ARCHIVE, isLegacyResidentPerformanceRow, residentPerformanceRemainder } from '../../src/runtime/performance-sqlite.js'
 import {agentObservationSchema} from '../../src/runtime/pi-agent-observation.js'
 import { ObserverMemoryPages } from './observer-memory-pages.js'
 import { stableTaskResourceIdentity, mergeTaskResources } from './task-message-projections.js'
@@ -450,7 +450,7 @@ function taskTiming(task, activities, now = Date.now()) {
 
 export async function openResidentStore(storageDomain) {
   const domain = await storageDomain.open(residentDomainSpec, { archiveRows: {
-    table: 'scheduler', name: PERFORMANCE_RESIDENT_ARCHIVE, matches: isLegacyResidentPerformanceRow,
+    table: 'scheduler', name: PERFORMANCE_RESIDENT_ARCHIVE, matches: isLegacyResidentPerformanceRow, remainder: residentPerformanceRemainder,
   } })
   const groupTable = domain.table('groups')
   const groupCommitted = new Set()
