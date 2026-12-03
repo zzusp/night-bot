@@ -592,9 +592,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   function yieldSelfCheck(){
     // Yield only inference, including between tool batches. Active tools
     // and their receipts drain before the next request may be interrupted.
-    if(closed||!current?.selfCheck||!current.inference||current.preempted||handle?.session.isIdle!==false)return
+    const session=handle?.session
+    // Pi's abort() also cancels foreground/overflow compaction. Keep the
+    // foreground epoch so the next self-check inference still yields.
+    if(closed||!current?.selfCheck||!current.inference||current.preempted||session?.isIdle!==false||session.isCompacting)return
     current.preempted=true
-    void Promise.resolve(handle.session.abort()).catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_SELF_CHECK_PREEMPT_FAILED'))
+    void Promise.resolve(session.abort()).catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_SELF_CHECK_PREEMPT_FAILED'))
   }
   function schedule(id,{foreground=false}={}){
     if(closed)return Promise.reject(fail('ROUTER_CLOSED'))
