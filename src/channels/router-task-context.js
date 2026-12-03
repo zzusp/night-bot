@@ -40,17 +40,23 @@ export function currentOutcomeBinding(task,event,conversationId,scope=task?.grou
 }
 const bounded=(values,max=8)=>({items:(Array.isArray(values)?values:[]).slice(0,max),truncated:Array.isArray(values)&&values.length>max})
 const clip=(value,max=2048)=>typeof value==='string'?value.slice(0,max):''
-// The reply anchor remains stable. Its wording scope follows the exact inputs
-// that were handed to the Work for this revision, not the rewritten handoff.
-export async function outcomeReplyScope(query,conversationId,task,event,original){
- const seen=new Set([original.sourceId]),refs=[]
+// The reply anchor is stable. Compare actual messages from the same goal,
+// including supplements made before a same-goal restart.
+export function outcomeHandoffSources(task,event,originalSourceId){
+ const floor=task.metadata?.routerReplyScopeSince
+ const first=Number.isSafeInteger(floor)&&floor>0&&floor<=event.requirementRevision?floor:event.requirementRevision
+ const seen=new Set([originalSourceId]),refs=[]
  for(const row of (task.metadata?.routerHandoffs??[]).toReversed()){
-  if(row.requirementRevision!==event.requirementRevision||row.contextRevision>(event.contextRevision??task.contextRevision??0)
+  if(row.requirementRevision<first||row.requirementRevision>event.requirementRevision
+    ||row.contextRevision>(event.contextRevision??task.contextRevision??0)
     ||seen.has(row.sourceId)||!task.sourceRefs.includes(row.sourceId))continue
   seen.add(row.sourceId);refs.push(row)
  }
+ return refs.reverse()
+}
+export async function outcomeReplyScope(query,conversationId,task,event,original){
  const updates=[]
- for(const ref of refs.reverse()){
+ for(const ref of outcomeHandoffSources(task,event,original.sourceId)){
   const source=await query('router.source-current',{conversationId,sourceId:ref.sourceId})
   if(source?.sourceId!==ref.sourceId||source.conversationId!==conversationId||source.version!==ref.messageVersion
     ||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||typeof source.text!=='string')continue

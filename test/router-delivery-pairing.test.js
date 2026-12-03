@@ -52,3 +52,17 @@ test('closeout scope only contains current exact sources applied to that complet
  assert.deepEqual(scope,{outcomeEventId:'done',sourceId:'original',messageVersion:1,text:original.text,updates:Object.entries(realUpdates).map(([sourceId,{version,text}])=>({sourceId,messageVersion:version,text}))})
  assert.deepEqual(reads,['reopen','cancelSend','edit','foreign','revoked'])
 })
+
+test('closeout preserves same-goal reporting constraints after repeated continuation and keeps newer wording last',async()=>{
+ const original={sourceId:'origin',version:1,text:'核查可用性。'}
+ const messages={
+  previousGoal:{sourceId:'previousGoal',version:1,text:'已替换目标的内容'},
+  notifyWhenReady:{sourceId:'notifyWhenReady',version:1,text:'准备好或确实需要我介入才说。'},
+  edited:{sourceId:'edited',version:2,text:'改动后尚未接纳'},
+  latest:{sourceId:'latest',version:1,text:'验收后先发文字，不发附件。'},
+ }
+ const rows=[[1,'previousGoal'],[2,'notifyWhenReady'],[3,'edited'],[4,'latest']]
+ const task={sourceRefs:['origin',...Object.keys(messages)],metadata:{routerReplyScopeSince:2,routerHandoffs:rows.map(([requirementRevision,sourceId])=>({requirementRevision,sourceId,messageVersion:1,contextRevision:1}))}}
+ const scope=await outcomeReplyScope(async(_kind,{conversationId,sourceId})=>({...messages[sourceId],conversationId}),'here',task,{id:'done',requirementRevision:4,contextRevision:2},original)
+ assert.deepEqual(scope.updates.map(({sourceId,text})=>[sourceId,text]),[['notifyWhenReady',messages.notifyWhenReady.text],['latest',messages.latest.text]])
+})
