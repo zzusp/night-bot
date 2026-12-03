@@ -2110,7 +2110,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       // Host 派生值只在未命中业务回执后计算，避免跨代重试受当前任务或 actor 变化影响。
       const action={...a.action,sourceRefs:[...new Set([...(task.sourceRefs??[]),source.sourceId])],operationId:a.operationId,sameGoal:a.sameGoal}
-      if(a.continuation!==undefined&&sameWork&&a.kind==='task.reopen')action.routerContinuation=optionalContinuation(a.continuation,source.sourceId)
       const handoff=a.handoff===undefined?undefined:normalizeRouterHandoff(a.handoff)
       if(handoff!==undefined){
         if(a.inputSource===false||!['task.supplement','task.resume','task.revise','task.reopen'].includes(a.kind))fail('ROUTER_HANDOFF_INVALID')
