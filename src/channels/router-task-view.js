@@ -19,7 +19,7 @@ export function routerTaskSummary(task){
     value.completion={...pick(task.completion,['at','goalDeliveredAt','internalSettledAt','commandId','runSequence','requirementRevision','controlRevision','contextRevision','leaseEpoch']),summary:preview(task.completion.summary,'completion.summary'),
       resultAvailable:!!task.completion.result}
   }
-  if(task.lastRouterContinuation?.goalKey===progressGoalKey(task))value.lastRouterContinuation=pick(task.lastRouterContinuation,['key','at','runSequence'])
+  if(task.lastRouterContinuation?.goalKey===progressGoalKey(task))value.lastRouterContinuation=pick(task.lastRouterContinuation,['stepId','at','runSequence'])
   if(task.internalReviewEvidence?.length)value.internalReviewEvidence=task.internalReviewEvidence.slice(-5)
   if(task.lastDecision)value.lastDecision={...pick(task.lastDecision,['action','at','requirementRevision','controlRevision']),summary:preview(task.lastDecision.summary,'lastDecision.summary')}
   if(task.inspection)value.inspection=pick(task.inspection,['pending','reason','at','leaseEpoch','resolvedAt','resolvedOperationId','waitingSince','nextCheckAt','review'])

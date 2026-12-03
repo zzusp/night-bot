@@ -881,29 +881,42 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return endChangedReuse(task)
   }
   const operationRowId=(scope,id)=>`router-action:${hash([scope,required(id)])}`
-  // Router identifies a concrete evidence/step pair. Store only a pointer to
-  // the accepted receipt, in the same transaction as the wake and operation.
-  // Revisions and delivery route are not part of this effect's identity.
-  function continuationReceipt(a,task,fallback){
-    const key=a.continuationKey
-    if(key!==undefined&&(typeof key!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(key)))fail('ROUTER_CONTINUATION_KEY_INVALID')
+  // Only durable source/plan/evidence identities determine this effect.
+  // Neither the ingress path nor Router handoff wording names a new action.
+  function continuationReceipt(a,task,{source,evidence,inspection}={}){
     const goalKey=progressGoalKey(task)
+    const origin=read('sources',outcomeOriginId(task)??task.sourceRefs?.[0],true)
+    const scope=selfScope(task)
+    const step=externalProgress.continuationStep(task,scope)
+    const distinctSource=source&&(source.sourceId!==origin?.sourceId||source.version!==origin?.version)
+    const originBasis=['source',origin?.sourceId,origin?.version]
+    const sourceBasis=distinctSource?['source',source.sourceId,source.version]:originBasis
     const identity=basis=>'router-continuation:'+hash([task.taskId,goalKey,basis])
-    const fallbackId=identity(fallback)
-    const id=key===undefined?fallbackId:identity(['identified',key])
+    const observedBasis=id=>step?['step',step,id]:['external',id]
+    const latest=distinctSource||inspection||evidence?undefined:externalProgress.continuationEvidence(task,scope)
+    // An older lease's evidence can identify an existing receipt, but only
+    // a current reading can identify a new action through a different path.
+    const observation=evidence??(latest&&(latest.leaseEpoch===(task.leaseEpoch??0)
+      ||read('router_actions',identity(observedBasis(latest.id)),true))?latest.id:undefined)
+    const basis=inspection?['inspection',inspection]:distinctSource?sourceBasis
+      :observation?observedBasis(observation):step?['step',step,null]:sourceBasis
+    const id=identity(basis),defaultId=identity(step?['step',step,null]:originBasis)
     const marker=read('router_actions',id,true)
     const prior=marker&&read('router_actions',marker.receiptId)
     return {
       prior:prior&&changed({...prior.result,status:'already-continued'}),
+      planned:!!step,
+      observed:!!observation,
       record(value){
         const receiptId=operationRowId(a.conversationId,a.operationId)
         write('router_actions',{id,receiptId})
-        if(id!==fallbackId&&!read('router_actions',fallbackId,true))write('router_actions',{id:fallbackId,receiptId})
-        if(key!==undefined){
-          const task=value.result.task
-          task.lastRouterContinuation={key,goalKey,at:new Date().toISOString(),runSequence:task.runSequence}
-          saveTask(task)
-        }
+        // If the watch is later removed, losing its observation does not
+        // turn the existing source or step into a fresh action.
+        if(observation&&id!==defaultId&&!read('router_actions',defaultId,true))write('router_actions',{id:defaultId,receiptId})
+        const task=value.result.task
+        task.lastRouterContinuation={goalKey,at:new Date().toISOString(),runSequence:task.runSequence,
+          ...step&&!distinctSource?{stepId:step}:{}}
+        saveTask(task)
         return value
       }
     }
@@ -1357,8 +1370,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!latest(source)||source.retracted||source.authorizationRevoked
           ||source.triageHold||source.archiveRestoreHold))fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(!(a.kind==='resume'&&a.sameGoal===undefined||a.kind==='reopen'&&a.sameGoal===true))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
-        const receipt=continuationReceipt(a,task,external
-          ?['external',evidence.readId??event.id]:incident?['inspection',incident.inspectionKey]:['source',origin.sourceId,origin.version])
+        const receipt=continuationReceipt(a,task,{evidence:external?externalProgress.observationIdentity(evidence)??event.id:undefined,
+          inspection:incident?.inspectionKey})
         if(receipt.prior)return receipt.prior
         if(external&&!evidence.canContinue)fail('ROUTER_PROGRESS_CONTINUATION_SCOPE')
         if(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
@@ -1374,7 +1387,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
         const resumeKey=hash([task.requirementRevision,task.contextRevision??0])
-        if(!inspected&&!external&&a.continuationKey===undefined&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
+        if(!inspected&&!external&&!receipt.planned&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
         if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const continuation=optionalContinuation(a.continuation,event.id)
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
@@ -1643,11 +1656,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const operationId='schedule-continue:'+hash([event.id,required(a.operationId)])
       return operation({...a,operationId},()=>{
         if(!(a.kind==='resume'&&a.sameGoal===undefined||a.kind==='reopen'&&a.sameGoal===true))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
-        const receipt=continuationReceipt({...a,operationId},task,['schedule',event.id])
+        const receipt=continuationReceipt({...a,operationId},task)
         if(receipt.prior)return receipt.prior
         // An occurrence processed on an older version already has a receipt
-        // count. Without a distinct Router key, don't replay that old effect.
-        if(a.continuationKey===undefined&&event.continuations?.count>0)return changed({task,status:'already-continued'})
+        // count. With no recorded step or newer observation, don't replay it.
+        if(!receipt.planned&&!receipt.observed&&event.continuations?.count>0)return changed({task,status:'already-continued'})
         if(a.outcomeEventId!==undefined){
           if(boundOutcomeSchedule(a.outcomeEventId,a.conversationId,a.taskId)!==event.id)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
           const outcome=readEvent(read('router_inbox',a.outcomeEventId).taskEventId)
@@ -2074,7 +2087,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         &&(a.sameGoal===true||a.handoff===undefined||a.handoff===task.request)
         &&['objective','title','requirements','request'].every(key=>a.action[key]===undefined||digest(a.action[key])===digest(task[key])))
         ||a.kind==='task.resume'&&a.action.humanRequestId===undefined||a.kind==='task.control'&&a.action.control==='active'
-      const receipt=sameWork?continuationReceipt(a,task,['source',source.sourceId,source.version]):null
+      const receipt=sameWork?continuationReceipt(a,task,{source}):null
       if(receipt?.prior)return receipt.prior
       if(a.action.expectedRequirementRevision!==task.requirementRevision || a.action.expectedControlRevision!==task.controlRevision)fail('DYNAMIC_TASK_REVISION_STALE')
       const milestoneOnly=a.action.milestone!==undefined&&!['objective','title','request','requirements'].some(key=>a.action[key]!==undefined&&digest(a.action[key])!==digest(task[key]))

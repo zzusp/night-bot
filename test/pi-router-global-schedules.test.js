@@ -221,11 +221,17 @@ test('bound schedules continue the original Work in two channel scopes, includin
         assert.equal(continuations.count,event.id===secondDecisionEvent?1:0)
         if(event.id===secondDecisionEvent)assert.equal(continuations.lastAccepted.kind,'reopen')
         assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[[targetTaskId,'completed']])
-        const [{requirementRevision,controlRevision}]=tasks
-        return call('resident_task_action',{operationId:(event.id===secondDecisionEvent?'again:':'continue:')+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
-          expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision,
-          continuationKey:event.id===secondDecisionEvent?'fixture/verify-new-evidence':'fixture/verify-original',
-          continuation:event.id===secondDecisionEvent?'Verify the independent second fixture case.':nextStep})
+        const [task]=tasks
+        if(event.id===secondDecisionEvent)return call('resident_progress_follow_up',{operationId:'register-second:'+scheduleId,taskId:targetTaskId,
+          taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+          nextStep:{action:'Verify the independent second fixture case.',owner:'Router',expectedAt:'2027-01-01T12:00:00Z',estimated:true}})
+        return call('resident_task_action',{operationId:'continue:'+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
+          expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,continuation:nextStep})
+      }
+      if(last==='resident_progress_follow_up'){
+        const task=await h.query('task.get',{taskId:targetTaskId})
+        return call('resident_task_action',{operationId:'again:'+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
+          expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,continuation:'Verify the independent second fixture case.'})
       }
       assert.equal(last,'resident_task_action')
       assert.doesNotMatch(body.messages.at(-1).content,/ROUTER_|DYNAMIC_TASK_/)
@@ -695,12 +701,15 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
        duplicateContinuation=result()
        return settle(input)
      }
+     if(last==='resident_progress_follow_up')return call('resident_task_action',continuationArgs)
      firstOutcome=event
      assert.match(requestText(body).join(' '),/已完成但未验收的用 reopen/)
      assert.deepEqual(event.taskEvent.result.limitations,['acceptance case not run'])
      continuationArgs={operationId:'after-incomplete-acceptance',taskId,kind:'reopen',sameGoal:true,
-       expectedRequirementRevision:event.taskEvent.requirementRevision,expectedControlRevision:event.taskEvent.controlRevision,continuation:nextAcceptance,continuationKey:'fixture/remaining-acceptance'}
-     return call('resident_task_action',continuationArgs)
+       expectedRequirementRevision:event.taskEvent.requirementRevision,expectedControlRevision:event.taskEvent.controlRevision,continuation:nextAcceptance}
+     return call('resident_progress_follow_up',{operationId:'register-remaining-acceptance',taskId,
+       taskVersion:[event.taskEvent.requirementRevision,event.taskEvent.controlRevision,event.taskEvent.contextRevision??0],
+       nextStep:{action:nextAcceptance,owner:'Router',expectedAt:'2027-01-01T12:00:00Z',estimated:true}})
    }
    return settle(input)
  },{config:{globalRouter:true},...fault?{wrapStore:store=>({...store,command:async input=>{
