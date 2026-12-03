@@ -90,6 +90,36 @@ test('only expired reply waits enter review; external waits re-enter every round
  assert.equal((await f.query('task.get',{taskId:'external'})).status,'active')
 })
 
+test('changing a reply plan invalidates an older expiry review, even if the task version is unchanged',async t=>{
+ const f=await fixture(t),now=Date.now(),hour=3600000,taskId='rescheduled-reply'
+ await f.task(taskId)
+ const plan=expectedAt=>f.command('router.external-progress.follow-up',{...f.scope,taskId,taskVersion:[1,1,0],
+  nextStep:{action:'Wait for acceptance',owner:'Reviewer',expectedAt:new Date(expectedAt).toISOString(),estimated:true,waitKind:'reply',waitingFor:'Acceptance record'}})
+ await plan(now+hour)
+ await f.tick(now)
+ const old=await f.tick(now+hour)
+ assert.deepEqual((await f.page(old)).tasks.map(row=>row.taskId),[taskId])
+ const {result:{lookup}}=await f.command('router.lookup.submit',{...f.scope,selfCheckEventId:old.id,taskIds:[taskId],operationId:'review-old-expiry'})
+ await plan(now+3*hour)
+ const args={...f.scope,taskId,taskVersion:[1,1,0],reason:'No reply at the deadline.'}
+ await assert.rejects(f.command('router.task-close',{...args,eventId:old.id,operationId:'close-old'}),{code:'ROUTER_TASK_CLOSE_STALE'})
+ assert.deepEqual((await f.page(old)).tasks,[])
+ const current=await f.query('task.get',{taskId})
+ const snapshot=Object.fromEntries(['taskId','requirementRevision','controlRevision','status','runSequence','leaseEpoch','contextRevision']
+  .map(field=>[field,current[field]??0]))
+ const {result:{event:receipt}}=await f.command('router.lookup.complete',{...f.scope,lookupId:lookup.id,status:'completed',
+  summary:'Reviewed the original deadline.',limitations:[],snapshots:[snapshot],selfCheckBatchMs:0})
+ assert.equal(receipt.lookupResult.state,'completed')
+ await assert.rejects(f.command('router.task-close',{...args,eventId:receipt.id,operationId:'close-old-async'}),{code:'ROUTER_TASK_CLOSE_STALE'})
+ await f.settle(receipt)
+ await f.settle(old)
+ assert.equal(await f.tick(now+2*hour),undefined)
+ const due=await f.tick(now+3*hour)
+ assert.deepEqual((await f.page(due)).tasks.map(row=>row.taskId),[taskId])
+ const closed=await f.command('router.task-close',{...args,eventId:due.id,operationId:'close-current'})
+ assert.equal(closed.result.task.status,'closed')
+})
+
 test('a delivery deadline brings a task into review before a later next step',async t=>{
  const f=await fixture(t),now=Date.now(),hour=3600000,deliveryAt=new Date(now+2*hour).toISOString()
  await f.task('urgent')
@@ -302,11 +332,15 @@ test('a late reply quoting a delivered question locates and reopens the same clo
   }
   if(event.kind==='task.completed'&&runs===1&&!last)return {tool:'resident_router_reply',args:{operationId:'late-question',sourceId:origin.sourceId,messageVersion:origin.version,
    outcomeEventId:event.taskEventId,replyPurpose:'task-update',text:question}}
-  if(s&&['late-status','late-evidence'].includes(s.messageId)){
+  if(s&&['on-time','late-status','late-evidence'].includes(s.messageId)){
    if(last==='resident_task_action')return settle()
    const context=JSON.parse(requestText(body).flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
    assert.ok(context.taskMatches.some(match=>match.sourceId===s.sourceId&&match.status==='matched'&&match.taskIds.includes('late-work')))
    const {task}=context.taskHandoffs.find(item=>item.task?.taskId==='late-work')
+   if(s.messageId==='on-time'){
+    assert.equal(task.status,'completed','the exact quote match works before closure too')
+    return settle({noTaskDispositions:[{eventId:event.id,sourceQuote:s.text,outcome:'context-only',reason:'收到阶段回复，仍缺验收记录。'}]})
+   }
    assert.equal(task.status,'closed')
    if(s.messageId==='late-status')return settle({noTaskDispositions:[{eventId:event.id,sourceQuote:s.text,outcome:'context-only',reason:'仅为进度追问。'}]})
    lateSource=s
@@ -325,6 +359,16 @@ test('a late reply quoting a delivered question locates and reopens the same clo
  // Close via the actual current self-check tool command, not by mutating the task row.
  const conversationId=h.host.ctx.channels.identity(original).sessionId, cmd=(id,kind,args)=>h.store.command({id,kind,args})
  const scope={conversationId,generation:1}, now=Date.now()
+ const waiting=await h.query('task.get',{taskId:'late-work'})
+ await cmd('plan-late-reply','router.external-progress.follow-up',{...scope,taskId:waiting.taskId,
+  taskVersion:[waiting.requirementRevision,waiting.controlRevision,waiting.contextRevision??0],
+  nextStep:{action:'核对验收记录',owner:'Router',waitKind:'reply',waitingFor:'申请人的验收记录',
+   expectedAt:new Date(now+3600000).toISOString(),estimated:true}})
+ const quotedMessage={messageId:'visible-1',text:question}
+ await h.receive(channelMessage('on-time',{text:'验收记录正在整理。',quotedMessage}));await h.service.whenIdle()
+ const onTime=(await h.query('source.list')).find(row=>row.messageId==='on-time')
+ assert.deepEqual((await h.query('router.source-current',{conversationId,sourceId:onTime.sourceId})).quote.taskIds,['late-work'])
+ assert.equal(runs,1)
  await cmd('late-clock-init','router.self-check.tick',{now})
  await cmd('late-clock-review','router.self-check.tick',{now:now+3600000})
  const round=(await h.query('router.inbox',{conversationId})).find(row=>row.kind==='router.self-check')
@@ -333,7 +377,6 @@ test('a late reply quoting a delivered question locates and reopens the same clo
  await cmd('late-close','router.task-close',{...scope,eventId:round.id,taskId:old.taskId,operationId:'late-close',
   taskVersion:[old.requirementRevision,old.controlRevision,old.contextRevision??0],reason:'目前缺验收记录，没有可行的下一步。'})
  await cmd('late-close-settle','router.settle',{...scope,eventIds:[round.id],operationId:'late-close-settle'})
- const quotedMessage={messageId:'visible-1',text:question}
  await h.receive(channelMessage('late-status',{text:'这单进度？',quotedMessage}));await h.service.whenIdle()
  assert.equal((await h.query('task.get',{taskId:old.taskId})).status,'closed')
  assert.equal(runs,1)
