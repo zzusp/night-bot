@@ -134,7 +134,7 @@ Invoke-RestMethod 'http://127.0.0.1:19198/state/supervisor/alerts?limit=10&type=
 
 ### 性能统计库升级
 
-停掉旧实例并保留 `data/state/storage/`，不要让两个版本同时写同一安装。首次打开 `night_performance.sqlite` 时，新版用隔离线程从原诊断 `night_performance.json` 导入，再用旧业务域的历史行补缺；会多占一份数据库和迁移期间的 WAL 空间。两个来源各自事务提交，均完成后才接纳新观测。无需改配置，不删除或回写原 JSON。迁移中断可在下次启动继续，已提交的来源不会重复导入。
+停掉旧实例并保留 `data/state/storage/`，不要让两个版本同时写同一安装。首次打开 `night_performance.sqlite` 时，新版用独立限额进程从原诊断 `night_performance.json` 导入，再从业务域文件的稳定快照读历史行补缺，业务启动不等待诊断迁移；会多占一份数据库和迁移期间的 WAL 空间。两个来源各自事务提交，均完成后才接纳新观测。无需改配置，不删除或回写原 JSON。迁移中断可在下次启动继续，已提交的来源不会重复导入。
 
 启动后用原 `/state/performance` 核对 `diagnostics.available`、旧统计和新增观测。`available:false` 表示统计不完整或写入失败，业务仍可运行；保留原 JSON、SQLite 和 WAL，先查磁盘、权限和损坏原因，勿删库重置。冷备份按离线一致性保留 SQLite 及其辅助文件。旧代码只能读取旧 JSON；若升级后又降级并继续产生统计，之后回到新版不会自动把这段 JSON 合入已完成迁移的 SQLite。任务账本和 Pi 会话不受此切换影响。
 

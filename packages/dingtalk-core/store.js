@@ -519,7 +519,7 @@ export async function openResidentStore(storageDomain) {
   // 诊断库损坏不能阻断业务；只读回退不接纳新观测，也不冒充完整统计。
   let performanceStore, performanceFailure, performanceWriteFailure
   const performanceImport = new AbortController()
-  const performanceReady = openPerformanceStore(storageDomain.root, scheduler, performanceImport.signal)
+  const performanceReady = openPerformanceStore(storageDomain.root, scheduler, residentDomainSpec, performanceImport.signal)
     .then(store => { performanceStore = store }, error => { performanceFailure = error })
   const readPerformance = (read, fallback) => {
     if (performanceStore && !performanceFailure) try { return read(performanceStore) } catch (error) { performanceFailure = error }

@@ -813,7 +813,7 @@
       "source": "store.js",
       "sourceSha256": "642f453d7baf48c065c8f504028a59e5052d027487b6433d916ab87c522bcfe2",
       "status": "adapted",
-      "sha256": "c6d32828ebe8392bfae85d790670552befa3f322039741c8ee58f72dcc486f7f",
+      "sha256": "0e25b63e9727efbfe37061d0ec463af22a09811ea40fbaf6f8b83ccb68da2d39",
       "adaptation": "Persist typed triage batch membership/session/generation and preliminary reply provenance in existing authoritative domains. Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. 持久平台身份区分直接source与历史unit的互斥结构；保留消息及通知旧记录可读。 增加按群只读枚举现有平台提醒绑定，包含 native 建立前的半提交记录，不增加表或 schema。 执行历史按精确任务或同一 Router 代际读取单一观测分区，不暴露原始埋点或扫描全局历史。 性能观测批处理改用独立 SQLite 事务，保留历史只读与诊断故障隔离。"
     },
     {

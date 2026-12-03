@@ -166,15 +166,12 @@ export function openPerformanceDatabase(root) {
   }
 }
 
-function* residentProjections(scheduler) {
-  for (const [key, value] of scheduler.entries()) if (key.startsWith('performance:') && value.performanceProjection) yield [key, value.performanceProjection]
-}
-
-function importDiagnosticsJson(root, signal) {
+function importLegacyJson(root, signal, diagnostics, resident) {
   return new Promise((resolve, reject) => {
     const { NODE_OPTIONS, NODE_V8_COVERAGE, ...env } = process.env
     const child = spawn(process.execPath, [
       '--max-old-space-size=640', fileURLToPath(new URL('./performance-import-worker.js', import.meta.url)), root,
+      String(diagnostics), resident?.name ?? '', String(resident?.version ?? 0), String(resident?.count ?? 0),
     ], { stdio: 'ignore', windowsHide: true, env })
     const cancel = () => child.kill('SIGKILL')
     const timeout = setTimeout(cancel, 120_000)
@@ -191,17 +188,29 @@ function importDiagnosticsJson(root, signal) {
   })
 }
 
-export async function openPerformanceStore(root, scheduler, signal) {
+export async function openPerformanceStore(root, scheduler, residentUnit, signal) {
   const store = openPerformanceDatabase(root)
   try {
-    if (!store.migrated('diagnostics-json')) {
-      if (regularPerformanceFile(join(root, PERFORMANCE_LEGACY_FILE))) {
-        await importDiagnosticsJson(root, signal)
-        signal.throwIfAborted()
-        if (!store.migrated('diagnostics-json')) throw new Error('performance_import_receipt_missing')
-      } else store.importLegacy('diagnostics-json', [])
+    const needsDiagnostics = !store.migrated('diagnostics-json')
+    const needsResident = !store.migrated('resident-json')
+    const diagnostics = needsDiagnostics && regularPerformanceFile(join(root, PERFORMANCE_LEGACY_FILE))
+    let count = 0
+    if (needsResident) {
+      for (const key of scheduler.keys()) {
+        if (key.startsWith('performance:') && scheduler.get(key)?.performanceProjection) count++
+      }
     }
-    if (!store.migrated('resident-json')) store.importLegacy('resident-json', residentProjections(scheduler))
+    if (needsDiagnostics && !diagnostics) store.importLegacy('diagnostics-json', [])
+    if (diagnostics || count) {
+      // Business writes atomically replace the resident document but never
+      // edit historical performance rows. The importer opens one snapshot.
+      await importLegacyJson(root, signal, diagnostics, count ? { ...residentUnit, count } : undefined)
+      signal.throwIfAborted()
+      if (diagnostics && !store.migrated('diagnostics-json') || count && !store.migrated('resident-json')) {
+        throw new Error('performance_import_receipt_missing')
+      }
+    }
+    if (needsResident && !count) store.importLegacy('resident-json', [])
     return store
   } catch (error) {
     store.close()

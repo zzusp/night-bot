@@ -5,7 +5,7 @@ import {mkdtemp,open,rm,readFile,stat,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {PERFORMANCE_SQLITE_FILE,PERFORMANCE_LEGACY_FILE} from '../src/runtime/performance-sqlite.js'
+import {openPerformanceStore,PERFORMANCE_SQLITE_FILE,PERFORMANCE_LEGACY_FILE} from '../src/runtime/performance-sqlite.js'
 import {createServer} from 'node:http'
 import {openNativeDomains} from '../src/native-domain.js'
 import {openResidentStore,residentDomainSpec} from '../packages/dingtalk-core/store.js'
@@ -83,6 +83,41 @@ test('diagnostic partitions override legacy metrics once without rewriting busin
  assert.equal(store.listPerformance({sessionId:'session'}).rows[0].phaseMs.skills.sum,5)
  assert.equal(store.listPerformance({sessionId:'fallback'}).rows[0].phaseMs.skills.sum,2)
  const expected=store.listPerformance().rows;await store.close();await domains.closeAll();domains=await openNativeDomains({root});store=await openResidentStore(domains);assert.deepEqual(store.listPerformance().rows,expected)
+})
+test('resident-only migration lets business continue against an atomically replaced snapshot',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-resident-'));let domains,store
+ t.after(async()=>{await store?.close();await domains?.closeAll();await rm(root,{recursive:true,force:true})})
+ const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const file=join(root,residentDomainSpec.name+'.json')
+ await writeFile(file,JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{runtime:{tasks:[]},'performance:session':{tasks:[],performanceProjection}}}}))
+ domains=await openNativeDomains({root});store=await openResidentStore(domains)
+ assert.equal(store.listPerformance().diagnostics.reason,'diagnostic-storage-migrating')
+ await store.subscribe({groupId:'room',responsibility:'concurrent business write'})
+ await store.whenPerformanceReady()
+ assert.equal(store.listPerformance().diagnostics.available,true)
+ assert.deepEqual(await store.recordAgentObservation({observation}),{created:false})
+ const data=JSON.parse(await readFile(file,'utf8'))
+ assert.equal(data.tables.groups.room.responsibility,'concurrent business write')
+ assert.deepEqual(data.tables.scheduler['performance:session'].performanceProjection,performanceProjection)
+})
+test('a mismatched resident snapshot does not publish its partial import',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'night-trace-resident-mismatch-'))
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ const observation=event('phase-completed',10,'old',{phase:'skills',elapsedMs:2,outcome:'completed'})
+ const performanceProjection=projectAgentObservation(undefined,{observation}).projection
+ const entry={tasks:[],performanceProjection}
+ const file=join(root,residentDomainSpec.name+'.json')
+ const snapshot=JSON.stringify({unit:{name:residentDomainSpec.name,version:residentDomainSpec.version},global:null,tables:{scheduler:{'performance:session':entry}}})
+ await writeFile(file,snapshot)
+ const scheduler=new Map([['performance:session',entry],['performance:missing',entry]])
+ await assert.rejects(openPerformanceStore(root,scheduler,residentDomainSpec,new AbortController().signal),/performance_import_process_failed/)
+ const db=new DatabaseSync(join(root,PERFORMANCE_SQLITE_FILE),{readOnly:true})
+ try {
+  assert.equal(db.prepare('SELECT count(*) AS n FROM partitions').get().n,0)
+  assert.deepEqual(db.prepare('SELECT source FROM migration_receipts ORDER BY source').all().map(row=>row.source),['diagnostics-json'])
+ } finally { db.close() }
+ assert.equal(await readFile(file,'utf8'),snapshot)
 })
 test('corrupt diagnostics do not block business or overwrite evidence',async t=>{
  const root=await mkdtemp(join(tmpdir(),'night-trace-corrupt-')),path=join(root,PERFORMANCE_LEGACY_FILE);await writeFile(path,'corrupt');const domains=await openNativeDomains({root}),store=await openResidentStore(domains);t.after(async()=>{await store.close();await domains.closeAll();await rm(root,{recursive:true,force:true})});await store.subscribe({groupId:'room',responsibility:'test'});await store.whenPerformanceReady();await assert.rejects(store.recordSourceTraceStage(stage()));assert.equal(store.listExecutionTrace({groupId:'room'}).diagnostics.available,false);assert.equal(await readFile(path,'utf8'),'corrupt')
