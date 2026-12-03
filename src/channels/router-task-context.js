@@ -85,12 +85,13 @@ export async function outcomeReplyScope(query,conversationId,task,event,original
   ...updates.length?{updates}:{},
   ...sample.length<refs.length?{sourceHistory:{totalRefs:refs.length,nextOffset:0}}:{}}
 }
-export async function outcomeReplySourcePage(query,conversationId,task,event,original,{offset=0,limit=8}={}){
+export async function outcomeReplySourcePage(query,conversationId,task,event,original,{offset=0,limit=8,includeOriginal=false}={}){
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>12)
   throw Object.assign(Error('ROUTER_TASK_PAGE_INVALID'),{code:'ROUTER_TASK_PAGE_INVALID'})
  const refs=outcomeHandoffSources(task,event,original.sourceId)
  const next=Math.min(offset+limit,refs.length)
- return {outcomeEventId:event.id,items:await outcomeSourceUpdates(query,conversationId,refs.slice(offset,next),OUTCOME_SOURCE_PREVIEW_BYTES),
+ return {outcomeEventId:event.id,...includeOriginal&&offset===0?{original:{sourceId:original.sourceId,messageVersion:original.version,...outcomeSourceExcerpt(original.text)}}:{},
+  items:await outcomeSourceUpdates(query,conversationId,refs.slice(offset,next),OUTCOME_SOURCE_PREVIEW_BYTES),
   nextOffset:next<refs.length?next:null}
 }
 

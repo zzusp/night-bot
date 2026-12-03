@@ -20,6 +20,8 @@ import {scopeOf} from '../native-scope.js'
 const fail=code=>{throw Object.assign(new Error(code),{code})}
 // Router checks omitted history before it decides to notify; the Host does not gate sends on read receipts.
 const outcomeSourceCoverageRule='准备主动对外回报任务结果（包括通知协作者）前，先核对该 outcomeEventId 的回报约定。sourceHistory 存在就用 resident_task_query(detail=outcome-sources, outcomeEventId, offset) 从 nextOffset 起逐页核对，直到 nextOffset 为 null；不能凭首尾预览认定中间没有约定。遇到 textTruncated，用 resident_source_get 核对同一 sourceId 和版本的原文；消息已被替换时，不把任务未接纳的新版本当成回报约定。以最新仍有效的约定判断是否回报。明确只续办或等待、不对外回报时，不必为了本轮而翻历史。'
+const selfCheckOutcomeRule='自检发现确需对外回报或请人协助时，先用 resident_task_query(detail=outcome-sources, selfCheckEventId, taskId) 核对原任务的回报约定，再决定是否发。原交办在 original，补充按时间顺序返回；从 nextOffset 继续读到 null，任务版本变动则从头核对。textTruncated 用 resident_source_get 回查同一版本原文。对照最新仍有效的约定；继续推进、等待或结清内部任务不必翻查。'
+
 const replyText={type:'string',minLength:1,maxLength:8000,description:`接收者直接看到的正文。先给所问结论。${publicReplyContentRule}\n${defensiveReplyRule}\n${routerOutcomeReplyRule}`}
 const requiresHandoff=value=>value===undefined?fail('ROUTER_HANDOFF_REQUIRED'):normalizeRouterHandoff(value)
 const output={schema:{type:'object'},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]}
@@ -117,14 +119,19 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   const workScope=task=>task?.metadata?.routerOwned?query('router.work-scope',{taskId:task.taskId}):Promise.resolve(task?.groupId)
   const selfScope=async task=>(await workScope(task))??selfCheckTaskScope(task)
   const pendingOutcome=event=>event.state==='pending'&&!event.deliveryHold&&event.trackOutcome===true&&event.suppressChannelOutcome!==true
-  const textOutcomeTarget=async event=>{
-    const task=await query('task.get',{taskId:event.taskId}),outcome=currentOutcomeBinding(task,event.taskEvent,conversationId,await workScope(task))
+  const outcomeOriginal=async task=>{
     const sourceId=outcomeOriginId(task)
-    if(!outcome||!sourceId||!task.sourceRefs.includes(sourceId))return
+    if(!sourceId||!task.sourceRefs.includes(sourceId))return
     const original=await query('source.get',{sourceId})
     if(!isOutcomeChannelSource(original,conversationId)||original.actorId!==task.ownerActorId||original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold
       ||!await query('router.source-latest',{conversationId,sourceId,messageVersion:original.version}))return
-    return {outcome,original,task,event:event.taskEvent}
+    return original
+  }
+  const textOutcomeTarget=async event=>{
+    const task=await query('task.get',{taskId:event.taskId}),outcome=currentOutcomeBinding(task,event.taskEvent,conversationId,await workScope(task))
+    if(!outcome)return
+    const original=await outcomeOriginal(task)
+    if(original)return {outcome,original,task,event:event.taskEvent}
   }
   // A result reply has its own durable identity, not the identity of an earlier reply to this source.
   const boundTextOutcome=async(args,actor,{recoverMissing=false}={})=>{
@@ -207,10 +214,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const reviewAvailability=events.filter(event=>event.kind==='router.self-check.completed').map(selfCheckReviewAvailability)
         return selfCheckOwnership+' 这是每小时自检的只读核查回报，同批各用自身 eventId。下列 reviewAvailability 是每份回报的工具条件，不代表必须再查。只有还缺必要证据才调用 resident_self_check_review：split=true 可省略 mode，拆成更小且不重叠的组；summary=true 可用 mode=summary 看单项账本；evidencePage=first/next 可用 mode=evidence-page 查单项证据。same-position-unavailable 表示证据暂不可读、原位置已保留，有新依据才用同一 mode 再查。evidencePage=null 不调用证据翻页；简查或单页证据不代表已核验全程。若没有可用的复查方式，就根据已有证据判断，保留未证实项。要再查则用当前回报 ID 和它自己的任务范围，接纳后不等异步结果；分组重叠时只重提仍需查且未接纳的任务。'
           +' 先对照原目标、关联工作线最新回执及已有通知：用 resident_task_lookup_context 和 resident_task_query 核实同一会话已登记的相关工作及结果，不只看旧停放摘要。外部条件只阻塞依赖它的部分。核查确认有具体可行的下一步才续跑：活动任务用 resident_task_action(resume)，已完成但未交付的用 reopen、sameGoal=true；都传所采用的 selfCheckEventId 和当前修订。可用 continuation 写明相关已核实证据和具体下一步，交回原 Work，不传新来源或伪造用户 handoff。确有证据达到当前任务目标才用 resident_task_delivered。若缺执行能力且没有可用同行，可用 resident_task_plan.selfCheck 补派原目标的一个成员。已满足的依赖按证据评估；等待条件没变就保留，不重复催促，不重开已交付任务。用 resident_reply_query 核对原任务或原来源送达。首次实质卡点、未送达的有效结果或新进展按已授权范围反馈；此前送达且没变化则不发，未知只核对原通知。确需外发时，resident_router_reply 的 selfCheckEventId 填对应回报。办妥本轮动作或确认无可执行项后，结清已处理的回报。经验复盘和资料整理仍由每日后台流程负责。'+continuation
-          +'\n'+JSON.stringify({reviewAvailability})
+          +'\n'+selfCheckOutcomeRule+'\n'+JSON.stringify({reviewAvailability})
       }
       const activity=await query('router.self-check.activity',{conversationId,eventId:check.id})
-      return selfCheckOwnership+' 每小时复盘 Router 在本会话的整体工作，不只找漏派、错派和漏回。结合工作原则、近期账本样本和会话中的真实反馈，判断对需求的理解、拆分与协作、推进节奏、结果核验、回复质量和上下文开销哪里可以改进；按现场情况看，不逐项打勾。不足以判断时只核对必要的原消息、任务和回执；执行证据的深查交异步复核，不在 Router 展开长线调查。样本不是新交办；无任务链接可能是正常答疑或静默，不能只凭状态下结论。找到有证据、可执行的改进就在当轮应用：例如调整现有任务分工、减少重复工作、补办有依据的漏回，或在处理后续消息时改变判断和回复方式。不重放旧消息、不重复派发、不自动修改用户配置的工作原则；可复用的经验与规则建议留给每日后台复盘。不为复盘本身发例行报告。近期 Router 记录：'+JSON.stringify(activity)+'\n每小时逐项复核本轮未结清候选。按原任务的交付与摸底时间选先查什么；用 resident_external_progress_query 分页取已到期且 current=true 的已知线索，按对象、工具和访问范围安排异步读取。还未登记的旧任务只按账本分批辨认：有明确等待条件才登记，能继续就推进，没有可靠线索也要给未交付的等待任务设置重新摸底时间。不以有没有排期筛掉旧任务。首次发现已需摸底可用本轮 occurrenceAt 登记后立即派发。外部核查 nextAt 和任务 reassessAt 分开：旧对象有评论等动静、读取失败或无变化都不推迟 reassessAt。按已逾期、临近交付、已到摸底时间的顺序处理当前页。缺少具体下一步的未交付任务，根据当前账本补记下一动作、负责人和完成时间；旧任务只按当前版本及已有凭证分流，不补发旧消息。nextStep.expectedAt 已到时复查当前下一步。等待条件不变且复查未到就不做深查。到 reassessAt 不等已知线索回执，用 resident_task_plan.selfCheck(progressReassessment=true) 派一名 investigation、reportsFinal=false 的 Work，按原任务目标重新找当前证据和可推进的一步，允许查旧对象之外的相关、已授权来源；不重做整单、不外发。查证交后台，Router 不等。相同截止点已派出的不重派；收到回报后决定更新线索、推进原任务或另定跟进时间。不按平台名称盲扫，不重复通知没变化。先用 resident_self_check_tasks 从保存位置读账本。当前页判断完才用 nextOffset 继续，翻到末页后才结清整轮；acceptedTaskIds 已有深查回执，不重派。由 Router 判断：有新结果、依赖变化、用户补充、约定时间到或执行失配才深查；等待条件没变且未到跟进时间，不翻日志。准备 resume/reopen 时，先用 resident_self_check_review 异步取得该任务本轮有效回报；初查没有动作所需的回报，不调用 resident_task_action。关联工作已有较新证据时先核对并按需合组复核。未在执行（包括空闲、暂停、中断）、阻塞、等依赖或等回复也要看一次；不因没在执行跳过，不覆盖仍有效的用户暂停。需核查执行证据时，由 Router 按任务关联性和证据量分组；证据多的任务拆小，必要时单独核查。各组同轮并行提交异步只读核查，不固定组大小，不限本轮总任务数量或并发组数；回执若报分组重叠，只重提仍需查且未接纳的任务；不重复派活，不亲自翻日志。所需核查均获接纳后结清本轮，不等结果；已有具体证据且原目标需要而没有可用同行时，用 resident_task_plan.selfCheck 补派。已完成但未交付的也要复核，判断目标已满足、需要续跑或仍在等待；跳过已交付的任务。不重复发送已汇报的结果。不要把闲置或缺日志当成故障，不发收悉。'+(conversationId===STANDALONE_SELF_CHECK_SCOPE?'本次是无渠道的独立任务，只做内部核查和推进，没有原渠道可供外发。':'')
+      return selfCheckOwnership+'\n'+selfCheckOutcomeRule+'\n每小时复盘 Router 在本会话的整体工作，不只找漏派、错派和漏回。结合工作原则、近期账本样本和会话中的真实反馈，判断对需求的理解、拆分与协作、推进节奏、结果核验、回复质量和上下文开销哪里可以改进；按现场情况看，不逐项打勾。不足以判断时只核对必要的原消息、任务和回执；执行证据的深查交异步复核，不在 Router 展开长线调查。样本不是新交办；无任务链接可能是正常答疑或静默，不能只凭状态下结论。找到有证据、可执行的改进就在当轮应用：例如调整现有任务分工、减少重复工作、补办有依据的漏回，或在处理后续消息时改变判断和回复方式。不重放旧消息、不重复派发、不自动修改用户配置的工作原则；可复用的经验与规则建议留给每日后台复盘。不为复盘本身发例行报告。近期 Router 记录：'+JSON.stringify(activity)+'\n每小时逐项复核本轮未结清候选。按原任务的交付与摸底时间选先查什么；用 resident_external_progress_query 分页取已到期且 current=true 的已知线索，按对象、工具和访问范围安排异步读取。还未登记的旧任务只按账本分批辨认：有明确等待条件才登记，能继续就推进，没有可靠线索也要给未交付的等待任务设置重新摸底时间。不以有没有排期筛掉旧任务。首次发现已需摸底可用本轮 occurrenceAt 登记后立即派发。外部核查 nextAt 和任务 reassessAt 分开：旧对象有评论等动静、读取失败或无变化都不推迟 reassessAt。按已逾期、临近交付、已到摸底时间的顺序处理当前页。缺少具体下一步的未交付任务，根据当前账本补记下一动作、负责人和完成时间；旧任务只按当前版本及已有凭证分流，不补发旧消息。nextStep.expectedAt 已到时复查当前下一步。等待条件不变且复查未到就不做深查。到 reassessAt 不等已知线索回执，用 resident_task_plan.selfCheck(progressReassessment=true) 派一名 investigation、reportsFinal=false 的 Work，按原任务目标重新找当前证据和可推进的一步，允许查旧对象之外的相关、已授权来源；不重做整单、不外发。查证交后台，Router 不等。相同截止点已派出的不重派；收到回报后决定更新线索、推进原任务或另定跟进时间。不按平台名称盲扫，不重复通知没变化。先用 resident_self_check_tasks 从保存位置读账本。当前页判断完才用 nextOffset 继续，翻到末页后才结清整轮；acceptedTaskIds 已有深查回执，不重派。由 Router 判断：有新结果、依赖变化、用户补充、约定时间到或执行失配才深查；等待条件没变且未到跟进时间，不翻日志。准备 resume/reopen 时，先用 resident_self_check_review 异步取得该任务本轮有效回报；初查没有动作所需的回报，不调用 resident_task_action。关联工作已有较新证据时先核对并按需合组复核。未在执行（包括空闲、暂停、中断）、阻塞、等依赖或等回复也要看一次；不因没在执行跳过，不覆盖仍有效的用户暂停。需核查执行证据时，由 Router 按任务关联性和证据量分组；证据多的任务拆小，必要时单独核查。各组同轮并行提交异步只读核查，不固定组大小，不限本轮总任务数量或并发组数；回执若报分组重叠，只重提仍需查且未接纳的任务；不重复派活，不亲自翻日志。所需核查均获接纳后结清本轮，不等结果；已有具体证据且原目标需要而没有可用同行时，用 resident_task_plan.selfCheck 补派。已完成但未交付的也要复核，判断目标已满足、需要续跑或仍在等待；跳过已交付的任务。不重复发送已汇报的结果。不要把闲置或缺日志当成故障，不发收悉。'+(conversationId===STANDALONE_SELF_CHECK_SCOPE?'本次是无渠道的独立任务，只做内部核查和推进，没有原渠道可供外发。':'')
     }
     if(conversationId===STANDALONE_SELF_CHECK_SCOPE){
       const incidents=events.filter(event=>event.kind==='task.inspection')
@@ -351,10 +358,22 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         return result
       }},
     {name:'resident_task_lookup_async',description:'渠道消息里的既有任务状态、进展、阻塞、结果以及按日期查任务安排，均异步交给隔离只读会话；Web 操作者批次不使用此工具；同一批有多条独立查询就按各自来源分别提交；已接纳即可继续，不等待执行位或查证结果。Router不自己查。先由 Router 决定查哪个任务，再填准确 taskIds。引用或当前来源有明确绑定，或同会话历史回执能确认是同一件事，直接按 ID 查；历史只作候选，不自动沿用。在 resident_task_lookup_context 读历史回执或用自己选择的搜索词分页；本页没找到不等于没有。多个目标分别核对，歧义未解才向用户确认。问哪天有没有安排过某类任务，传 arrangement，不能同时传 taskIds。day 用 today、yesterday 或 YYYY-MM-DD；绝对日期可加 through（含），用户明确指定时区才传 timezone，否则用会话时区。只请求查询时按async-query结清；原消息也有交办时，可先查后派，也可先派后查；查询不改变原消息的调度属性。线上排查、需查/分析代码仍走正式任务。子查询无写入、外发、唤醒原任务能力，只回短结论。',parameters:{type:'object',additionalProperties:false,required:['operationId','sourceId','messageVersion'],properties:{...identity,alongsideWork:{type:'boolean'},taskIds:{type:'array',minItems:1,uniqueItems:true,items:string},arrangement:{type:'object',additionalProperties:false,required:['day'],properties:{day:string,through:string,timezone:string}}}},execute:async(args,exec)=>{await learningSource(args,exec);if(!args.arrangement&&!args.taskIds?.length)fail('ROUTER_LOOKUP_TASK_IDS_REQUIRED');return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})}},
-    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查且只返回原发起人可跟进的任务；detail=full按taskId查完整单项。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
+    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查且只返回原发起人可跟进的任务；detail=full按taskId查完整单项。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
       if(args.detail==='progress'||args.sourceId!==undefined||args.messageVersion!==undefined||args.cursor!==undefined)fail('ROUTER_PROGRESS_DELEGATE_REQUIRED')
       if(args.detail==='outcome-sources'){
-        const event=(await currentEvents(exec.agent)).find(row=>row.taskEventId===args.outcomeEventId&&pendingOutcome(row))
+        const events=await currentEvents(exec.agent)
+        if(args.selfCheckEventId!==undefined){
+          const check=events.find(row=>row.id===args.selfCheckEventId&&selfCheckEvent(row)&&row.state==='pending'
+            &&row.selfCheck?.taskIds?.includes(args.taskId))
+          if(!check||args.outcomeEventId!==undefined||!args.taskId)fail('ROUTER_TASK_FORBIDDEN')
+          const task=await query('task.get',{taskId:args.taskId})
+          const original=task&&await selfScope(task)===conversationId&&await outcomeOriginal(task)
+          if(!original)fail('ROUTER_TASK_FORBIDDEN')
+          const {items,nextOffset,original:initial}=await outcomeReplySourcePage(query,conversationId,task,task,original,{...args,includeOriginal:true})
+          await current(exec)
+          return {taskId:task.taskId,requirementRevision:task.requirementRevision,contextRevision:task.contextRevision??0,items,nextOffset,...initial?{original:initial}:{}}
+        }
+        const event=events.find(row=>row.taskEventId===args.outcomeEventId&&pendingOutcome(row))
         const target=event&&await textOutcomeTarget(event)
         if(!target||args.taskId!==undefined&&args.taskId!==target.task.taskId)fail('ROUTER_TASK_FORBIDDEN')
         const result=await outcomeReplySourcePage(query,conversationId,target.task,target.event,target.original,args)
