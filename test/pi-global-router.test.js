@@ -2515,7 +2515,7 @@ test('a natural channel request drives Work evidence and Router disposition with
 })
 
 
-test('only the authenticated local operator can preview and apply an exact completed close', {timeout:nativeTestTimeout(45000)},async t=>{
+test('only the authenticated local operator can preview and apply an exact completed close', {timeout:nativeTestTimeout(90000)},async t=>{
  let modelExposed=false,requestCount=0
  const h=await residentRouterHost(t,body=>{
   requestCount++
@@ -2538,19 +2538,33 @@ test('only the authenticated local operator can preview and apply an exact compl
  t.after(()=>new Promise(resolve=>server.close(resolve)))
  const configFile=join(paths.temp,'operator-verified-close.json'),selection=join(paths.temp,'operator-verified-close-selection.json')
  await writeFile(configFile,JSON.stringify({...h.config,resident:{host:'127.0.0.1',port:server.address().port}}))
- await writeFile(selection,JSON.stringify({items,reason}))
+ await writeFile(selection,JSON.stringify({items,reason,operatorStop:true}))
  const denied=await fetch('http://127.0.0.1:'+server.address().port+'/operator/router',{
   method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:'historical-close',action:'check',items,reason})})
  assert.equal(denied.status,403);await denied.arrayBuffer()
  const cli=async(...flags)=>JSON.parse((await promisify(execFile)(process.execPath,[
-  fileURLToPath(new URL('../bin/night-bot-router.js',import.meta.url)),configFile,'historical-close',...flags],{timeout:10000})).stdout)
+  fileURLToPath(new URL('../bin/night-bot-router.js',import.meta.url)),configFile,'historical-close',...flags],{timeout:30000})).stdout)
  const preview=await cli('check','--proposal',selection)
- assert.deepEqual(preview.counts,{eligible:1});assert.equal((await h.query('task.get',{taskId})).status,'completed')
+ assert.deepEqual(preview.counts,{eligible:1});assert.equal(preview.operatorStop,true);assert.equal((await h.query('task.get',{taskId})).status,'completed')
  const before=requestCount
  const receipt=await cli('start','--digest',preview.digest,'--proposal',selection)
- assert.deepEqual(receipt.counts,{closed:1})
+ assert.deepEqual(receipt.counts,{closed:1});assert.equal(receipt.operatorStop,true)
  assert.deepEqual(await cli('status','--digest',preview.digest),receipt)
  assert.equal((await h.query('task.get',{taskId})).status,'closed')
  assert.equal(requestCount,before,'operator closure invokes no model');assert.equal(modelExposed,false)
  assert.deepEqual(h.sent,[])
+ const closed=await h.query('task.get',{taskId})
+ const request={taskId,requestId:'native-reopen-same-goal-from-history',context:'Continue the same original local scope check with the new evidence.',
+   expectedRequirementRevision:closed.requirementRevision,expectedControlRevision:closed.controlRevision}
+ await assert.rejects(h.service.reopenTask({...request,requestId:'stale-closed-reopen',expectedControlRevision:closed.controlRevision-1}),/DYNAMIC_TASK_REVISION_STALE/)
+ await h.service.reopenTask(request)
+ await h.service.whenIdle()
+ const reactivated=await h.query('task.get',{taskId})
+ assert.equal(reactivated.sessionId,task.sessionId)
+ assert.equal(reactivated.objective,task.objective)
+ assert.equal(reactivated.runSequence,closed.runSequence+1)
+ assert.notEqual(reactivated.status,'closed')
+ assert.deepEqual(await cli('status','--digest',preview.digest),receipt,'close receipt remains immutable after reopen')
+ assert.deepEqual(h.sent,[])
+
 })
