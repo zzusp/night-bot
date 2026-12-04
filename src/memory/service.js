@@ -1,7 +1,7 @@
 import {readTemperature,resourceTemperature,memoryTemperatureId,learnedTemperatureId,installedTemperatureId,setResourceTemperature} from './temperature.js'
 import {STANDING_TOPIC,legacyMemorySubjects} from './standing-instructions.js'
 import {renderMemoryIndex} from './tools.js'
-import {relatedMemoryHints} from './recall-hints.js'
+import {exactImportedMemoryLinks,relatedMemoryHints} from './recall-hints.js'
 import {reconcileCompletion,reconcileMemory} from './reconciliation.js'
 import {inspectRouterSkills,maintainInstalledSkill} from './skill-inventory.js'
 import {InstalledSkillPrevious} from './installed-previous.js'
@@ -104,9 +104,12 @@ export default class NativeMemory extends Service {
         const entries=index.entries.filter(row=>resourceTemperature(temperature,memoryTemperatureId(row.id),[row.createdAt],this.store.now())==='hot'&&(!row.instructionScope||row.applicability?.status!=='reference-only')&&(!scopedHints||row.applicability?.status==='matching-subject'))
         // Relevance and personal applicability are separate; do not expose other actors' preferences.
         if(fileMemory){
-          const eligible=catalog.entries.filter(row=>(work||row.topic==='experience')&&!row.subject&&!row.instructionScope&&!explicitCold(row)&&row.migration?.kind!=='instance-knowledge')
+          const clues=work?workClues:subjects.map(source=>source.text)
+          const isReference=row=>!row.subject&&!row.instructionScope&&!explicitCold(row)
+          const imported=exactImportedMemoryLinks(catalog.entries.filter(row=>isReference(row)&&row.migration?.kind==='instance-knowledge'),clues)
+          const eligible=catalog.entries.filter(row=>isReference(row)&&(work||row.topic==='experience')&&row.migration?.kind!=='instance-knowledge')
           entries.splice(4)
-          entries.push(...relatedMemoryHints(eligible,work?workClues:subjects.map(source=>source.text)))
+          entries.push(...imported,...(imported.length===3?[]:relatedMemoryHints(eligible,clues,3-imported.length)))
           indices.push('[记忆总索引](memory/index.md)；有相关直达链接就直接 read，没找到再读总索引到分类。链接是线索，不是结论。\n'+renderMemoryIndex({...index,entries:entries.map(row=>({...row,path:'memory/'+row.path}))}))
         }else indices.push('Memory file links are relative to: '+this.store.directory(scope)+String.fromCharCode(10)+renderMemoryIndex({...index,entries}))
       }
