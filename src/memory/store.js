@@ -219,8 +219,10 @@ export class MarkdownMemoryStore {
     })
   }
   async search(scope,{query,limit=10,mode='index',topic,includeSources=false}={}){
-    if(typeof query!=='string'||!query.trim()||query.length>200||!Number.isSafeInteger(limit)||limit<1||limit>20||!['index','fulltext'].includes(mode)||topic!==undefined&&!label(topic))throw failure('MEMORY_QUERY_INVALID')
+    if(typeof query!=='string'||!query.trim()||query.length>200||!Number.isSafeInteger(limit)||limit<1||limit>20||!['index','relevant-index','fulltext'].includes(mode)||topic!==undefined&&!label(topic))throw failure('MEMORY_QUERY_INVALID')
     const terms=query.toLocaleLowerCase().split(/\s+/).filter(Boolean),matches=text=>terms.every(term=>text.toLocaleLowerCase().includes(term))
+    const relevant=mode==='relevant-index',normalize=value=>String(value??'').normalize('NFKC').toLocaleLowerCase().trim().replace(/\s+/g,' ')
+    const phrase=normalize(query),clues=[...new Set(phrase.split(' '))]
     return this.locked(scope,async(dir,meta)=>{
       const root=await this.rootIndex(dir,scope,meta),entries=[]
       for(const categoryRow of root.topics){
@@ -228,10 +230,22 @@ export class MarkdownMemoryStore {
         const category=await this.categoryIndex(dir,scope,root,categoryRow.topic)
         for(const row of category.entries){
           if(!active(row,this.now()))continue
-          if(mode==='index'){if(matches(row.topic+' '+row.key+' '+row.title+' '+row.summary+' '+(row.subject?.description??'')))entries.push(row)}
+          if(relevant){
+            const title=normalize(row.title),key=normalize(row.key),summary=normalize(row.summary)
+            const descriptor=[title,key,summary,normalize(row.topic),normalize(row.subject?.description)].join(' ')
+            const coverage=clues.filter(clue=>descriptor.includes(clue)).length
+            if(coverage)entries.push({row,coverage,exact:Number(title.includes(phrase)||key.includes(phrase)),titleHits:clues.filter(clue=>title.includes(clue)||key.includes(clue)).length,summaryPhrase:Number(summary.includes(phrase))})
+          }
+          else if(mode==='index'){if(matches(row.topic+' '+row.key+' '+row.title+' '+row.summary+' '+(row.subject?.description??'')))entries.push(row)}
           else{const entry=await this.entry(dir,scope,row,{includeSources}),contextText=includeSources?memoryContextText(entry.context):[entry.context?.subject?.description,entry.context?.interpretation?.scenario,...entry.context?.interpretation?.boundaries??[]].filter(Boolean).join(' ');if(matches(row.topic+' '+entry.key+' '+entry.text+' '+contextText))entries.push({topic:row.topic,...entry})}
-          if(entries.length>=limit)return {revision:root.revision,mode:mode==='index'?'literal-index':'literal-fulltext',entries}
+          if(!relevant&&entries.length>=limit)return {revision:root.revision,mode:mode==='index'?'literal-index':'literal-fulltext',entries}
         }
+      }
+      if(relevant){
+        const exact=entries.filter(hit=>hit.coverage===clues.length)
+        const candidates=exact.length?exact:entries
+        candidates.sort((a,b)=>b.coverage-a.coverage||b.exact-a.exact||b.titleHits-a.titleHits||b.summaryPhrase-a.summaryPhrase)
+        return {revision:root.revision,mode,entries:candidates.slice(0,limit).map(hit=>hit.row)}
       }
       return {revision:root.revision,mode:mode==='index'?'literal-index':'literal-fulltext',entries}
     })
