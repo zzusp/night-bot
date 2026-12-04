@@ -262,12 +262,15 @@ test('a late dependency receives the original silent completion exactly once',as
   const work=(taskId,reportsFinal)=>({taskId,request:`Check ${taskId}`,workRole:'general',reportsFinal})
   await f.plan({tasks:[work('a',false),work('reporter',true)],dependencies:[]})
   const {event}=await f.complete()
+  const originalReceipt=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+  assert.equal(originalReceipt.suppressChannelOutcome,true)
+  await f.command('router.settle',{conversationId:f.conversationId,generation:f.generation,operationId:'review-prerequisite-result',eventIds:[originalReceipt.id]})
   const inbox=()=>f.query('router.inbox',{conversationId:f.conversationId})
   assert.ok(!(await inbox()).some(row=>row.taskEventId===event.id))
   const plan={operationId:'later',tasks:[{taskId:'b',request:'Use the checked evidence'}],dependencies:[{taskId:'b',prerequisiteTaskId:'a',condition:'Use the recorded proof'}]}
   await f.plan(plan)
   const [review]= (await inbox()).filter(row=>row.kind==='router.dependency-recheck')
-  assert.ok(review,'a completion suppressed before the dependency existed still needs an evaluation')
+  assert.ok(review,'a silent completion already reviewed before the dependency existed still needs an evaluation')
   assert.equal(review.dependencyRecheck.completionEventId,event.id)
   assert.equal(review.dependencyRecheck.condition,'Use the recorded proof')
   assert.equal((await f.query('router.evaluations',{taskId:'b'})).length,0)
@@ -288,6 +291,9 @@ test('late dependency pairs two independently authorized owners without widening
   const work=(taskId,reportsFinal)=>({taskId,request:'Work '+taskId,workRole:'general',reportsFinal})
   await f.plan({tasks:[work('a',false),work('reporter',true)],dependencies:[]})
   const {event}=await f.complete()
+  const originalReceipt=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+  assert.equal(originalReceipt.suppressChannelOutcome,true)
+  await f.command('router.settle',{conversationId:f.conversationId,generation:f.generation,operationId:'review-prerequisite-result',eventIds:[originalReceipt.id]})
   const sourceId='source-b'
   await f.command('source.record-direct',{routeDirect:true,source:{sourceId,groupId:f.conversationId,messageId:'new-order',actorId:'bob',version:1,
     channel:'chat-room',text:'Use A when ready'},conversation:{conversationId:f.conversationId}})
@@ -369,6 +375,11 @@ test('operator preview recovers a formerly missed evaluation without replaying a
   const work=(taskId,reportsFinal)=>({taskId,request:`Check ${taskId}`,workRole:'general',reportsFinal})
   await f.plan({tasks:[work('a',false),work('reporter',true)],dependencies:[]})
   const {event}=await f.complete()
+  const originalReceipt=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+  assert.equal(originalReceipt.suppressChannelOutcome,true)
+  // Legacy silent completion had no Router receipt at all.
+  const originalDb=new DatabaseSync(f.dbPath)
+  try{originalDb.prepare('DELETE FROM dynamic_router_inbox WHERE id=?').run(originalReceipt.id)}finally{originalDb.close()}
   await f.plan({operationId:'late-plan',tasks:[{taskId:'b',request:'Use A'}],dependencies:[{taskId:'b',prerequisiteTaskId:'a',condition:'Use proof'}]})
   const inbox=()=>f.query('router.inbox',{conversationId:f.conversationId})
   const initial=await inbox(),arrival=initial.find(row=>row.sourceId===f.sourceId),review=initial.find(row=>row.kind==='router.dependency-recheck')
