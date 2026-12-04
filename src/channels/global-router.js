@@ -266,6 +266,13 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }
   }
 
+  function wakeDeferredReviews(conversationId){
+    for(const id of reviewAfterAdvance)if(id!==conversationId){
+      reviewAfterAdvance.delete(id)
+      void schedule(id).catch(cause=>errors.set(id,cause))
+    }
+  }
+
   async function settleSteered(turn,owner){
     for(let i=0;i<turn.inputs.length;i++){
       const {row,packet,batch}=turn.inputs[i]
@@ -289,6 +296,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         await holdEvents(row.id,packet.id,[event]);errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
       }
     }
+    if(turn.inputs.slice(1).some(input=>owner.agent.admission.status(input.packet.id)==='admitted'))wakeDeferredReviews(turn.inputs[0].row.id)
   }
 
   async function foregroundQueued(epoch){
@@ -620,10 +628,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         throw error??fail('ROUTER_BATCH_UNSETTLED')
       }
     }else if(!error)errors.delete(conversationId)
-    for(const id of reviewAfterAdvance)if(id!==conversationId){
-      reviewAfterAdvance.delete(id)
-      void schedule(id).catch(cause=>errors.set(id,cause))
-    }
+    wakeDeferredReviews(conversationId)
     if(error)ctx.logger?.warn?.(error.code??'GLOBAL_ROUTER_TURN_FAILED')
     return true
   }
