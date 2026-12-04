@@ -38,6 +38,12 @@ test('a self-check queue head never outranks normal work, even when much older',
  assert.equal(selectRouterConversation([oldCheck],now),'check')
 })
 
+function retireSyntheticWorkWake(h,taskId){
+ // These fixtures represent already idle Work, not a fresh task assignment.
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ try{db.prepare("DELETE FROM dynamic_wakes WHERE json_extract(body,'$.taskId')=?").run(taskId)}finally{db.close()}
+}
+
 test('minute task reminder in the actual scheduler reaches one Router and yields to fresh user input',{timeout:nativeTestTimeout(45000)},async t=>{
  const foreground=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
@@ -62,6 +68,7 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  const source=(await h.query('source.list')).find(row=>row.messageId==='reminder-source')
  await h.store.command({id:'reminder-work',kind:'task.create',args:{taskId:'reminder-work',groupId:scope,
   conversationId:scope,ownerActorId:source.actorId,sourceRefs:[source.sourceId],request:'Check due acceptance'}})
+ retireSyntheticWorkWake(h,'reminder-work')
  await h.service.routerSelfCheck(Date.now())
  const {nextAt}=await h.query('router.self-check.clock')
  await scheduleFixtureReview(h,['reminder-work'],nextAt)
@@ -105,10 +112,12 @@ test('a due no-progress reply returns to initiator A after B supplements, not ne
  const act=(id,kind,args)=>h.store.command({id,kind,args})
  await act('assign-id','task.create',{taskId,request:'Verify acceptance record',conversationId,groupId:conversationId,
   ownerActorId:origin.actorId,sourceRefs:[origin.sourceId],metadata:{authorizationSourceId:origin.sourceId}})
+ retireSyntheticWorkWake(h,taskId)
  await h.receive(b);await h.service.whenIdle()
  const support=(await h.query('source.list')).find(source=>source.messageId===b.messageId)
  await act('supplement-id','task.supplement',{taskId,messageId:b.messageId,text:'Additional context',expectedRequirementRevision:1,
   expectedControlRevision:1,sourceRefs:[origin.sourceId,support.sourceId]})
+ retireSyntheticWorkWake(h,taskId)
  const task=await h.query('task.get',{taskId})
  await h.service.routerSelfCheck(Date.now())
  const {nextAt}=await h.query('router.self-check.clock')
