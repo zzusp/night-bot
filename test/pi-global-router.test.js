@@ -1871,6 +1871,9 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
    }
    if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
     assert.match(prompt,/关联工作线最新回执及已有通知/)
+    assert.match(prompt,/能在当前授权内自己验证、补证或完成的，先用现有工具处理/)
+    assert.match(prompt,/启动、发状态或相同阻塞不算/)
+    assert.match(prompt,/不要只按耗时自动停止、重派或追问/)
     resumeAsked=true
     const [snap]=row.lookupResult.snapshots
     return call('resident_task_action',{operationId:'single-audit-wake',kind:status==='active'?'resume':'reopen',...status==='completed'?{sameGoal:true}:{},taskId,selfCheckEventId:row.id,continuation:nextStep,
