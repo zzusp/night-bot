@@ -1022,6 +1022,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function routineReviewDue(task,scope,at,follow){
     // Unclassified completions belong to explicit historical review. A live
     // inspection is a fresh task signal; its existence is not a closure decision.
+    // A committed delivery deadline is itself a clock fact, not a next-step plan.
     const registered=!!(follow?.nextStep||follow?.nextAt||follow?.deliveryAt
       ||task.status==='active'&&(task.inspection?.nextCheckAt||task.lastDecision?.decision?.until))
     if(!registered&&!task.inspection?.pending)return false
@@ -1029,7 +1030,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const times=plannedReviewTimes(task,follow,reviewed?.reviewed_at??'')
     const due=times.findLast(time=>time<=at)
     if(due){
-      if(plannedReceipt(scope,due,plannedReviewKey(task,follow,due)))return false
+      if(plannedReceipt(scope,due,plannedReviewKey(task,follow,due))?.state==='pending')return false
       return true
     }
     if(follow?.nextStep?.waitKind)return false

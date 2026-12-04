@@ -1795,6 +1795,9 @@ test('routine clock selects due plans without importing an unplanned historical 
  const urgent=(await f.query('router.self-check.tasks',{...scope,eventId:planned[0].id})).tasks[0]
  assert.equal(urgent.deliveryAt,at(tick-100))
  assert.equal(urgent.reassessAt,at(tick+100000))
+ const deliveryOnly=(await f.query('router.self-check.tasks',{...scope,eventId:planned[1].id})).tasks[0]
+ assert.equal(deliveryOnly.deliveryAt,at(tick+1000))
+ assert.equal(deliveryOnly.nextStep,undefined,'a delivery reminder does not invent a next-step plan')
  assert.equal(checks.length,planned.length,'unplanned tasks do not create a routine fallback event')
  assert.deepEqual((await f.command('router.self-check.tick',{now:tick+3600000})).result.conversations,[scope.conversationId])
  assert.ok((await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
