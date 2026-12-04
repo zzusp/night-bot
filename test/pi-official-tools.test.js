@@ -108,7 +108,7 @@ test('model sees one actionable error, without replaying or changing the success
 
 test('memory version conflict asks for current entry without losing the structured domain response',async t=>{
  const h=await fixture(t,({ctx})=>{
-  ctx.provide('memory',{mutate:async()=>{throw Object.assign(new Error('MEMORY_REVISION_CONFLICT'),{code:'MEMORY_REVISION_CONFLICT'})}})
+  ctx.provide('memory',{mutate:async(_agent,args)=>{const code=args.key==='old'?'MEMORY_REVISION_CONFLICT':'MEMORY_COMMIT_UNCERTAIN';throw Object.assign(new Error(code),{code,...args.key==='old'?{}:{committed:'uncertain'}})}})
   registerMemoryTools(ctx)
  })
  await h.run([{id:'stale-memory',name:'memory_forget',args:{topic:'experience',key:'old',sourceMessageId:'source',sourceQuote:'old',expectedRevision:2}}])
@@ -118,6 +118,9 @@ test('memory version conflict asks for current entry without losing the structur
  assert.equal(result.structuredContent.code,'MEMORY_REVISION_CONFLICT')
  assert.deepEqual(JSON.parse(result.content[0].text),result.structuredContent)
  assert.match(result.structuredContent.next,/memory_read/)
+ await h.run([{id:'memory-unknown',name:'memory_forget',args:{topic:'experience',key:'pending',sourceMessageId:'source',sourceQuote:'pending'}}])
+ const unknown=h.results.find(entry=>entry.toolCallId==='memory-unknown').result.structuredContent
+ assert.equal(unknown.committed,'uncertain');assert.equal(unknown.executionEffect,'unknown');assert.match(unknown.next,/do not replay blindly/)
 })
 
 test('confirmed effect survives failure to render a finished tool result',async t=>{
