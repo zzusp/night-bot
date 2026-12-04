@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -20,7 +21,17 @@ const timed=async(name,run)=>{
  return result
 }
 try{
- for(let n=0;n<size;n++)await store.remember(scope,item(n,'lookup'+n,'seed-'+n,0))
+ // Seeding is outside the timed workload; use one isolated transaction.
+ const now=new Date().toISOString()
+ await store.transaction(scope,state=>{
+  for(let n=0;n<size;n++){
+   const {topic,key,text,source:from}=item(n,'lookup'+n,'seed-'+n,0)
+   const group=state.topics.get(topic)??{topic,entries:[]}
+   group.entries.push({id:randomUUID(),key,text,revision:1,scope:scope.kind,createdAt:now,updatedAt:now,source:{...from,observedAt:now,actor:scope.actor},origins:[]})
+   state.topics.set(topic,group)
+  }
+  state.mark()
+ })
  console.log(JSON.stringify({stage:'seeded',entries:size}))
  for(let n=0;n<24;n++){
   const id=size-24+n,needle='lookup'+id
@@ -42,7 +53,7 @@ try{
  const check=new MarkdownMemoryStore(root)
  try{
   for(let n=size-8;n<size;n++){
-   const result=await check.search(scope,{query:'corrected '+n,mode:'literal-index'})
+   const result=await check.search(scope,{query:'corrected '+n,mode:'index'})
    assert.equal(result.entries.length,0)
    assert.equal((await check.read(scope,{topic:'topic-'+n%32,key:'entry-'+n})).entries.length,0)
   }
