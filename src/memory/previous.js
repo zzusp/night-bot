@@ -50,7 +50,7 @@ async function checkedParent(path){
   return {path,verify:async()=>{for(const entry of directories){const info=await lstat(entry.path,{bigint:true});if(!safeDirectory(info)||!sameIdentity(info,entry.info))throw failure('EVOLUTION_VERSION_STALE')}},close:async()=>{}}
 }
 
-export async function boundedRead(path,limit=CONTENT_LIMIT,{root}={}){
+export async function boundedRead(path,limit=CONTENT_LIMIT,{root,verifySha256}={}){
   if(typeof path!=='string'||path.includes('\0')||!Number.isSafeInteger(limit)||limit<1)throw forbidden()
   path=resolve(path)
   if(root!==undefined){
@@ -78,7 +78,9 @@ export async function boundedRead(path,limit=CONTENT_LIMIT,{root}={}){
     await parent.verify()
     const final=await lstat(parent.path,{bigint:true})
     if(!final.isFile()||!sameIdentity(final,after))throw failure('EVOLUTION_VERSION_STALE')
-    const text=new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,bytesRead))
+    const bytes=buffer.subarray(0,bytesRead)
+    if(verifySha256!==undefined&&hash(bytes)!==verifySha256)throw failure('EVOLUTION_VERSION_STALE')
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)
     return {text,revision:hash(text),updatedAt:new Date(Number(after.mtimeMs)).toISOString()}
   }catch(error){
     if(error.code==='ENOENT')return null
