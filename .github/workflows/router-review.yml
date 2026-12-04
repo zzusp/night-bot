@@ -36,5 +36,5 @@ jobs:
       - run: node --experimental-test-module-mocks --test test/pi-router-ledger.test.js test/pi-router-model-input.test.js test/router-task-lifecycle-436.test.js
       - run: >-
           node --experimental-test-module-mocks --test
-          --test-name-pattern 'authenticated historical review|hourly self-check persists cadence|interrupted five-task receipt|only delivered standalone work'
+          --test-name-pattern 'authenticated historical review|hourly self-check persists cadence|interrupted five-task receipt|only delivered standalone work|stored follow-up without an hourly tick|hourly background clock stays silent'
           test/pi-global-router.test.js
