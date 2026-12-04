@@ -2251,3 +2251,24 @@ test('explicit successful Work delivers without a second team review; blocked ne
  assert.deepEqual(completionResultView(blocked).nextStep,nextStep)
  assert.equal(isAchievedWorkOutcome({...event,result:{action:'complete'}}),false)
 })
+
+test('a new authenticated reply can reopen an operator-closed original task without making another task',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}); await f.plan({tasks:[{taskId:'a',request:'Verify the published result'}],dependencies:[]}); await f.complete()
+ const router={conversationId:f.conversationId,generation:f.generation}
+ const get=()=>f.query('task.get',{taskId:'a'})
+ const prior=await get()
+ const items=[{taskId:'a',scope:f.conversationId,completionCommandId:prior.completion.commandId,
+  expectedRequirementRevision:prior.requirementRevision,expectedControlRevision:prior.controlRevision,
+  expectedContextRevision:prior.contextRevision??0,expectedRunSequence:prior.runSequence??0,expectedLeaseEpoch:prior.leaseEpoch??0}]
+ const stop={items,reason:'Operator stopped following this historic result.',operatorStop:true}
+ const preview=await f.query('router.historical-close.check',stop)
+ await f.command('router.historical-close.start',{...stop,digest:preview.digest})
+ const closed=await get(); assert.equal(closed.status,'closed')
+ const sourceId='fresh-evidence'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId,groupId:f.conversationId,messageId:'fresh-user-evidence',quotedMessageId:'user-order',actorId:'alice',version:1,channel:'chat-room',text:'The required independent evidence is now available. Please continue the original verification.'},conversation:{conversationId:f.conversationId}})
+ await f.command('router.task-action',{...router,operationId:'same-goal-with-fresh-evidence',kind:'task.reopen',sameGoal:true,sourceId,messageVersion:1,
+   action:{taskId:'a',expectedRequirementRevision:closed.requirementRevision,expectedControlRevision:closed.controlRevision},
+   handoff:'Continue the original verification with newly supplied independent evidence.'})
+ const current=await get(); assert.equal(current.status,'active');assert.equal(current.sessionId,prior.sessionId);assert.ok(current.sourceRefs.includes(sourceId))
+ assert.equal((await f.query('task.list')).length,1)
+})
