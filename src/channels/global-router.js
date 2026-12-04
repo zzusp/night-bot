@@ -640,11 +640,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(!turn?.steerable||turn.finishing||turn.steering||turn.overflow||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
     const worker=handle, lastPacket=turn.inputs.at(-1).packet.id
-    const epoch=inboxEpoch
+    const epoch=inboxEpoch, foregroundAtSelection=foregroundEpoch
     if(turn.steerEpoch===epoch&&turn.steerAfterPacket===lastPacket)return
     const canOffer=()=>current===turn&&!turn.finishing&&!closed&&worker.session.isStreaming
     const operation=Promise.resolve().then(async()=>{
       const seen=new Set(turn.inputs.flatMap(input=>input.packet.source.eventIds))
+      // A run owns one native Agent. Prior entries cannot change independently
+      // of these offers, and the current run's offered events are excluded above.
+      const prior=turn.priorAdmissions??=new Map(worker.session.sessionManager.getEntries()
+        .filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router')
+        .flatMap(entry=>(entry.details.source.eventIds??[]).map(id=>[id,entry.details.packetId])))
       const candidates=[...requests.keys()]
       const heads=await query('router.queue-heads',{conversationIds:candidates})
       const ranked=[]
@@ -671,9 +676,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           if(events.length)break
         }
         if(!events.length||!canOffer())continue
-        const previous=worker.session.sessionManager.getEntries(),prior=new Map()
-        for(const entry of previous)if(entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router'&&entry.details.source.conversationId===conversationId)
-          for(const id of entry.details.source.eventIds??[])prior.set(id,entry.details.packetId)
+
         const eligible=events.filter(event=>!prior.has(event.id)||event.reviewedPacketIds?.includes(prior.get(event.id)))
         if(!eligible.length)continue
         const row=await adopt(conversationId)
@@ -682,10 +685,13 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         const boundary=eligible.findIndex(event=>!sameLane(event))
         const cohort=boundary<0?eligible:eligible.slice(0,boundary)
         const batch=routerModelBatch(row,cohort.slice(0,isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:MAX_STEER_BATCH_SIZE),MAX_STEER_BATCH_SIZE)
+        // A foreground arrival during the ledger read must not be hidden by
+        // the background packet we just selected. Re-rank with the fresh head.
+        if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
         const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
         turn.overflow=cohort.length>MAX_STEER_BATCH_SIZE
         turn.offeringSteer=true
-        turn.inputs.push({row,packet,batch,foregroundEpoch,observation:observeInput(worker,conversationId,packet,batch)})
+        turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
         try{
           await worker.enqueue(packet)
           if(canOffer())await worker.deliver(packet.id,{deliverAs:'steer',onlyWhileStreaming:true})
