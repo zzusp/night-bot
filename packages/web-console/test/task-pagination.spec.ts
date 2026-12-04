@@ -51,7 +51,7 @@ test('numbered task pages keep the status filter and use the backend offset', as
  await expect(pagination.getByRole('button', {name:'第 2 页'})).toHaveAttribute('aria-current','page');
  await expect(page.getByRole('navigation', {name:'任务状态'}).getByRole('link', {name:'待跟进'})).toHaveAttribute('aria-current','page');
  await expect(page.locator('.task-table tbody tr')).toHaveCount(3);
- await expect(page.locator('.task-table')).not.toContainText('已完成');
+ await expect(page.locator('.task-table .task-status .board-badge')).toHaveText(['待跟进', '待跟进', '待跟进']);
  await page.reload();
  await expect(pagination.getByRole('button', {name:'第 2 页'})).toHaveAttribute('aria-current','page');
 });
