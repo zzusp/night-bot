@@ -169,9 +169,9 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
      continuationStep:saved.continuationStep??stepIdentity(saved.nextStep),
      deliveryRequirement:saved.deliveryRequirement===previousRequirementRevision&&saved.deliveryGoal===goal?task.requirementRevision:saved.deliveryRequirement})
   },
-  bindInvestigation(task,scope,{taskId,eventId,occurrenceAt}){
+  bindInvestigation(task,scope,{taskId,eventId,occurrenceAt,plannedAt}){
    const prior=followUp(task,scope)
-   const deadline=prior?.nextStep?.waitKind==='external-progress'?occurrenceAt:prior?.nextAt
+   const deadline=prior?.nextStep?.waitKind==='external-progress'?plannedAt??occurrenceAt:prior?.nextAt
    if(!openTask(task)||!deadline||deadline>occurrenceAt||prior.investigation?.deadline===deadline)fail('ROUTER_PROGRESS_REASSESSMENT_STALE')
    setFollowUp(task.taskId,{...prior,investigation:{taskId,eventId,deadline}})
    return deadline

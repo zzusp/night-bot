@@ -984,7 +984,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const waitReviewVersion=follow=>follow?.nextStep?.waitKind?hash([follow.nextStep,follow.nextAt??null]):null
   function waitReviewAvailable(task,follow,at){
     const step=follow?.nextStep
-    if(step?.waitKind)return task.control==='active'&&step.expectedAt<=at
+    if(step?.waitKind==='reply')return task.control==='active'&&step.expectedAt<=at
+    if(step?.waitKind==='external-progress')return task.control==='active'&&plannedReviewTimes(task,follow,'').some(time=>time<=at)
     return true
   }
   function reviewSnapshot(task,scope){
@@ -993,10 +994,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const lastRoutineReview=taskId=>db.prepare('SELECT evidence_key,reviewed_at FROM dynamic_task_routine_review WHERE task_id=?').get(taskId)
   function plannedReviewTimes(task,follow,reviewedAt){
     const step=follow?.nextStep
-    if(step?.waitKind)return task.control==='active'&&step.expectedAt>reviewedAt?[step.expectedAt]:[]
+    if(step?.waitKind==='reply')return task.control==='active'&&step.expectedAt>reviewedAt?[step.expectedAt]:[]
+    if(step?.waitKind==='external-progress'&&task.control!=='active')return []
     const delivery=Date.parse(follow?.deliveryAt)
     return [...new Set([...(Number.isFinite(delivery)?[new Date(delivery-ROUTER_SELF_CHECK_INTERVAL).toISOString(),follow.deliveryAt]:[]),
-      follow?.nextAt,step?.expectedAt,task.inspection?.nextCheckAt??task.lastDecision?.decision?.until])]
+      follow?.nextAt,step?.expectedAt,...step?.waitKind==='external-progress'?[]:[task.inspection?.nextCheckAt??task.lastDecision?.decision?.until]])]
       .filter(at=>typeof at==='string'&&at>reviewedAt).sort()
   }
   function plannedReviewKey(task,follow,at){
@@ -2130,10 +2132,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!peerRoles.includes(member.workRole)||typeof member.reportsFinal!=='boolean')fail('ROUTER_SELF_CHECK_PLAN_SCOPE')
         if(check.progressReassessment){
           const planned=externalProgress.followUp(task,a.conversationId)
-          if(event.kind!=='router.self-check'||member.workRole!=='investigation'||member.reportsFinal!==false||member.deliveryAt!==undefined||member.followUpAt!==undefined
+          if(event.kind!=='router.self-check'||!currentPlannedReview(event,task,planned)||member.workRole!=='investigation'||member.reportsFinal!==false||member.deliveryAt!==undefined||member.followUpAt!==undefined
             ||planned?.nextStep?.waitKind==='reply'
             ||planned?.investigation&&reassessmentInFlight(planned.investigation.taskId))fail('ROUTER_PROGRESS_REASSESSMENT_STALE')
-          reassessmentDeadline=externalProgress.bindInvestigation(task,a.conversationId,{taskId:member.taskId,eventId:event.id,occurrenceAt:event.selfCheck.occurrenceAt})
+          reassessmentDeadline=externalProgress.bindInvestigation(task,a.conversationId,{taskId:member.taskId,eventId:event.id,occurrenceAt:event.selfCheck.occurrenceAt,plannedAt:event.selfCheck.plannedAt})
         }
         const snap=event.lookupResult?.snapshots?.find(row=>row.taskId===task.taskId)
         if(event.kind==='router.self-check.completed'&&(event.lookupResult?.state!=='completed'||!snap
@@ -2773,7 +2775,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const follow=externalProgress.followUp(task,q.conversationId)
         if(!currentPlannedReview(check,task,follow)||!waitReviewAvailable(task,follow,check.selfCheck.occurrenceAt))return []
         return [{taskId:id,title:task.title?.slice(0,160),...internalReviewWork(task)&&internalResultProcessed(task,q.conversationId)?{internalResultProcessed:true}:{},...task.internalReviewEvidence?.length?{internalReviewEvidence:task.internalReviewEvidence.slice(-5)}:{},
-          ...follow?.nextStep?{nextStep:follow.nextStep}:{},...task.drained&&task.completion?.commandId?{completionCommandId:task.completion.commandId}:{},deliveryAt:follow?.deliveryAt??null,reassessAt:follow?.nextStep?.waitKind==='external-progress'?check.selfCheck.occurrenceAt:follow?.nextAt??null,
+          ...follow?.nextStep?{nextStep:follow.nextStep}:{},...task.drained&&task.completion?.commandId?{completionCommandId:task.completion.commandId}:{},deliveryAt:follow?.deliveryAt??null,reassessAt:follow?.nextStep?.waitKind==='external-progress'?check.selfCheck.plannedAt??check.selfCheck.occurrenceAt:follow?.nextAt??null,
           ...follow?.deliveryAt&&follow.deliveryAtEstimated===true?{deliveryAtEstimated:true}:{},
           reassessmentTaskId:follow?.investigation?.taskId??null,reassessmentFor:follow?.investigation?.deadline??null,
           reassessmentRunning:follow?.investigation?reassessmentInFlight(follow.investigation.taskId):false,status:task.status,control:task.control,running:task.drained===false,

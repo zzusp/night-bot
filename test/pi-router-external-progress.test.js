@@ -159,11 +159,12 @@ const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(
 const workInput=body=>requestText(body).flatMap(text=>{try{const row=JSON.parse(text);return row?.task?.taskId?[row]:[]}catch{return []}}).at(-1)
 
 test('Router registers a generic reader, checks it in the background, and continues only the relevant original task', {timeout:nativeTestTimeout(50000)}, async t=>{
- let source,scope,watchA,watchB,progressEvent,accepted,firstResults=0,watchPage=0,cursor,foreground
+ let source,scope,watchA,watchB,progressEvent,accepted,firstResults=0,watchPage=0,cursor,foreground,watchRound
  const seen=new Set()
  const tmp=await mkdtemp(join(tmpdir(),'night-progress-reader-'))
  t.after(()=>rm(tmp,{recursive:true,force:true}))
  const started=join(tmp,'started'),released=join(tmp,'released'),module=join(tmp,'reader.mjs')
+ const fixtureDelivery=new Date(Date.now()+86400000).toISOString(),fixtureReview=new Date(Date.now()+7200000).toISOString()
  const tasks=['external-a','external-b'],sessions=new Map(),continuations=[]
  const backlog=Array.from({length:203},(_,i)=>'wait-fixture-'+i)
  const h=await residentRouterHost(t,body=>{
@@ -182,7 +183,7 @@ test('Router registers a generic reader, checks it in the background, and contin
   if(row.kind==='source.message'&&!source){
     source=row.source
     return call('resident_task_plan',{operationId:'prepare',sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
-      tasks:tasks.map(taskId=>({taskId,title:taskId,objective:'Verify '+taskId,requirements:[],handoff:'Check only the authorized fixture.',deliveryAt:nextAt,followUpAt:observed}))})
+      tasks:tasks.map(taskId=>({taskId,title:taskId,objective:'Verify '+taskId,requirements:[],handoff:'Check only the authorized fixture.',deliveryAt:fixtureDelivery,followUpAt:fixtureReview}))})
   }
   if(row.kind==='source.message'&&row.source.messageId==='another-user-message'){
     if(last==='resident_router_reply')return settle()
@@ -190,7 +191,9 @@ test('Router registers a generic reader, checks it in the background, and contin
     return call('resident_router_reply',{operationId:'foreground',sourceId:row.sourceId,messageVersion:row.messageVersion,text:foreground})
   }
   if(row.kind==='task.completed'&&row.taskEvent.result.action==='blocked'){firstResults++;return settle()}
-  if(row.kind==='router.self-check'&&row.selfCheck.taskIds.includes(tasks[0])){
+  if(row.kind==='router.self-check'&&(row.selfCheck.watchOnly||row.selfCheck.taskIds.includes(tasks[0]))){
+    if(watchRound&&watchRound!==row.id)return settle()
+    watchRound=row.id
     if(!last)return call('resident_external_progress_readers')
     if(last==='resident_external_progress_readers'||last==='resident_external_progress_put'&&!watchA){
       const put=(taskId,waitingFor)=>call('resident_external_progress_put',{operationId:'put:'+taskId,taskId,key:'candidate',reader:'fixture-reader',
@@ -295,8 +298,10 @@ test('Router registers a generic reader, checks it in the background, and contin
  assert.equal(h.sent.length,1)
 })
 
-for(const recurring of [false,true])test(recurring?'Router checks real external progress each round without a separately scheduled reassessment':'at its deadline Router sends a fresh Work to find replacement evidence with no external reader', {timeout:nativeTestTimeout(50000)},async t=>{
+for(const recurring of [false,true])test(recurring?'Router checks real external progress at the planned waiting date without a separately scheduled reassessment':'at its deadline Router sends a fresh Work to find replacement evidence with no external reader', {timeout:nativeTestTimeout(50000)},async t=>{
  const parent='deliver-today',helper='find-replacement'
+ const fixtureDelivery=new Date(Date.now()+86400000).toISOString()
+ const fixtureReview=new Date(Date.now()-1000).toISOString()
  let originalFinished=false,continuation,planned=false,reply,originalSource
  let verifiedDelivery=false,closedRounds=0,helperReceipt
  const h=await residentRouterHost(t,body=>{
@@ -316,10 +321,10 @@ for(const recurring of [false,true])test(recurring?'Router checks real external 
   const settle=()=>call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(row=>row.id)})
   if(row.kind==='source.message'&&!last){originalSource=row;return call('resident_task_plan',{operationId:'assign',sourceId:row.sourceId,messageVersion:row.messageVersion,
    dependencies:[],tasks:[{taskId:parent,title:'Deliver today',objective:'Deliver the verified candidate',requirements:['Verify the actual candidate'],
-    handoff:'Verify the latest candidate and deliver it.',deliveryAt:nextAt,nextStep:{action:'Verify the candidate',owner:'Work',expectedAt:nextAt,estimated:false}}]})}
+    handoff:'Verify the latest candidate and deliver it.',deliveryAt:fixtureDelivery,nextStep:{action:'Verify the candidate',owner:'Work',expectedAt:fixtureDelivery,estimated:false}}]})}
   if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='blocked'){
    originalFinished=true
-   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,taskVersion:[1,1,0],...recurring?{}:{nextAt:observed},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:observed,estimated:true,waitingFor:'The original candidate stopped',...recurring?{waitKind:'external-progress'}:{}}})
+   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,taskVersion:[1,1,0],...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',...recurring?{waitKind:'external-progress'}:{}}})
    return settle()
   }
   if(row.kind==='router.self-check'){
@@ -332,14 +337,13 @@ for(const recurring of [false,true])test(recurring?'Router checks real external 
     }
     assert.equal(item,undefined,'subsequent lightweight rounds do not select delivered work')
     assert.equal(tasks.some(task=>task.taskId===helper),false,'internal Work does not re-enter inspection')
-    closedRounds++
    }
    if(last==='resident_task_delivered'){closedRounds++;return settle()}
    if(last==='resident_self_check_tasks'&&!planned){
     const {tasks}=JSON.parse(body.messages.at(-1).content)
     const item=tasks.find(task=>task.taskId===parent)
-    assert.equal(item.deliveryAt,nextAt)
-    assert.equal(item.reassessAt,recurring?row.selfCheck.occurrenceAt:observed)
+    assert.equal(item.deliveryAt,fixtureDelivery)
+    assert.equal(item.reassessAt,fixtureReview)
     assert.equal(item.nextStep.action,'Find replacement evidence')
     planned=true
     return call('resident_task_plan',{operationId:'reassess',selfCheck:{eventId:row.id,taskId:parent,
@@ -393,7 +397,7 @@ for(const recurring of [false,true])test(recurring?'Router checks real external 
   await h.service.routerSelfCheck(due)
   await h.service.whenIdle()
  }
- assert.equal(closedRounds,3)
+ assert.equal(closedRounds,1,'settled delivery did not wake two more hourly rounds')
  assert.ok((await h.query('task.get',{taskId:parent})).completion.goalDeliveredAt)
  assert.equal(h.sent.filter(message=>message.text===reply).length,1)
 })

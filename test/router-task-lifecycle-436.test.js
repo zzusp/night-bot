@@ -97,10 +97,10 @@ test('follow-up wakes at its recorded time across restart; unchanged external wa
 
 test('an external probe has its own wake before task reassessment without authorizing early continuation',async t=>{
  const f=await fixture(t),now=Date.now(),hour=3600000,taskId='independent-watch'
- const probeAt=now+60_000,reviewAt=now+2*hour,iso=time=>new Date(time).toISOString()
+ const probeAt=now+60_000,reviewAt=now+2*hour,stepAt=now+3*hour,iso=time=>new Date(time).toISOString()
  await f.task(taskId)
- await f.command('router.external-progress.follow-up',{...f.scope,taskId,taskVersion:[1,1,0],
-  nextStep:{action:'Check the release report',owner:'Router',expectedAt:iso(reviewAt),estimated:true,waitKind:'external-progress'}})
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId,taskVersion:[1,1,0],nextAt:iso(reviewAt),
+  nextStep:{action:'Check the release report',owner:'Router',expectedAt:iso(stepAt),estimated:true,waitKind:'external-progress'}})
  await f.command('router.external-progress.put',{...f.scope,taskId,key:'report',reader:'fixture',target:'release report',
   waitingFor:'Published report',nextAt:iso(probeAt),taskVersion:[1,1,0],expectedRevision:0})
  assert.equal(await f.query('router.self-check.next-due',{now}),probeAt)
@@ -115,7 +115,9 @@ test('an external probe has its own wake before task reassessment without author
  assert.deepEqual((await f.command('router.self-check.due',{now:probeAt+1})).result.conversations,[])
  assert.deepEqual((await f.command('router.self-check.due',{now:reviewAt})).result.conversations,[f.scope.conversationId])
  const review=(await f.query('router.inbox',f.scope)).find(row=>row.selfCheck?.plannedAt===iso(reviewAt))
- assert.deepEqual((await f.page(review)).tasks.map(row=>row.taskId),[taskId])
+ assert.deepEqual((await f.page(review)).tasks.map(row=>[row.taskId,row.reassessAt,row.nextStep.expectedAt]),[[taskId,iso(reviewAt),iso(stepAt)]])
+ await f.settle(review)
+ assert.equal(await f.query('router.self-check.next-due',{now:reviewAt+1}),stepAt)
 })
 
 test('a consumed deadline with no verified review can fall back once it needs attention',async t=>{

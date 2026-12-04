@@ -315,7 +315,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       receipt={...receipt,result:{...receipt.result,...(receipt.result?.task?{task:await query('task.get',{taskId:receipt.result.task.taskId})}:{}),
         ...(receipt.result?.tasks?{tasks:await Promise.all(receipt.result.tasks.map(task=>query('task.get',{taskId:task.taskId})))}:{})}}
     }
-    if(!receipt.replayed&&plannedSelfCheckChanges.has(kind))refreshPlannedSelfCheck()
+    if(!receipt.replayed&&plannedSelfCheckChanges.has(kind)
+      &&(kind!=='router.settle'||settledEvents.some(event=>event.kind==='router.self-check'||event.kind==='router.self-check.completed')))refreshPlannedSelfCheck()
     if(kind==='router.plan'&&receipt.result?.peerWake&&!receipt.replayed)dispatchPeer(receipt.result.peerWake)
     if(kind==='router.settle'&&!receipt.replayed)for(const taskId of receipt.result?.peerDecisionTaskIds??[])
       void hostScheduler(()=>kickTask(taskId)).catch(()=>{})

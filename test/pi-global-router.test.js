@@ -1378,9 +1378,10 @@ test('only delivered standalone work bypasses later self-check; daily curation s
  await h.service.whenIdle()
  assert.ok(events.at(-1).selfCheck.taskIds.includes(taskId))
  assert.ok((await h.query('task.get',{taskId})).completion.goalDeliveredAt)
+ const reviewedRounds=events.length
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
  await h.service.whenIdle()
- assert.ok(!events.at(-1).selfCheck.taskIds.includes(taskId))
+ assert.equal(events.length,reviewedRounds,'delivery leaves no reason to wake Router again')
  const reflection=h.host.ctx.reflection
  reflection.review=async(source,event)=>{assert.equal(await source.validate(),true);reviewed.push(event);return true}
  const cutoff=Date.now(),opt={day:new Date(cutoff).toISOString().slice(0,10),timezone:'UTC',cutoff,after:end-1,firstReviewDay:'2026-01-01'}
