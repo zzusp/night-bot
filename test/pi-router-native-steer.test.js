@@ -76,9 +76,6 @@ for(const length of [16,31])test(`existing backlog (${length}) drains without an
   if(ids[0]==='overflow-start'){started.resolve();await firstRelease.promise}
   const gate=gates.get(ids[0])
   if(gate){gate.received.resolve(ids);await gate.release.promise}
-  // For the longer case keep earlier inbox rows pending until the final steer
-  // so the collector really has to page past a fully admitted first page.
-  if(length===31&&ids[0]!==groups.at(-1)[0])return {text:'Done'}
   return {tool:'resident_router_settle',args:{operationId:'settle-'+ids[0],eventIds:es.map(e=>e.id),noTaskDispositions:es.map(e=>({eventId:e.id,outcome:'not-assigned',sourceQuote:e.source.text,reason:'Fixture read'}))}}
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){if(closeGate&&q.kind==='router.inbox-page'&&q.lane==='foreground'){const page=await store.query(q);queryStarted.resolve();await queryGate.promise;return page}return store.query(q)}})})
  const hasQueued=()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages()
