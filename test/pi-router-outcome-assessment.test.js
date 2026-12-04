@@ -14,6 +14,7 @@ for(const mode of ['review','blocked','direct'])test({
 }[mode], {timeout:nativeTestTimeout(45000)},async t=>{
  const noNewPath=mode==='blocked',requiresReview=mode!=='direct'
  const finalText=noNewPath?'格式 A 已通过，格式 B 缺少样本，无法确认。':'两种格式都通过了。'
+ const rework='格式 B 缺验收，首轮报告只有格式 A 回执 A-01；保留 A 的结果。用格式 B 样本 B-02 运行验收，以读回一致且有测试回执 B-02 为通过。'
  let source,rounds=0,sentFinal=false,originalSessionId
  const reviewed=new Set()
  const h=await residentRouterHost(t,async body=>{
@@ -23,14 +24,15 @@ for(const mode of ['review','blocked','direct'])test({
    reviewed.add(input.eventId)
    assert.match(texts,/两种格式/)
    assert.match(texts,/换个说法重查同一来源不算新路径/)
-   if(reviewed.size===2)assert.match(input.workHandoff,/运行格式 B 的验收/)
-   return {text:JSON.stringify(input.result.summary==='只验了格式 A。'?{met:['格式 A 已验'],gaps:[{item:'格式 B 还没有验收',nextStep:'运行格式 B 的验收'}]}:noNewPath?{met:['格式 A 已验'],gaps:[{item:'格式 B 缺少样本',nextStep:''}]}:{met:['两种格式都已通过'],gaps:[]})}
+   assert.match(texts,/具体修复或补查方向和验收办法/)
+   if(reviewed.size===2)assert.equal(input.workHandoff,rework)
+   return {text:JSON.stringify(input.result.summary==='只验了格式 A。'?{met:['格式 A 已验'],gaps:[{item:'格式 B 还没有验收',nextStep:'用格式 B 样本 B-02 验收，保留格式 A；核对读回值和测试回执 B-02。'}]}:noNewPath?{met:['格式 A 已验'],gaps:[{item:'格式 B 缺少样本',nextStep:''}]}:{met:['两种格式都已通过'],gaps:[]})}
   }
   if(tools.includes('task_result')){
    if(last==='task_result')return {text:'Work finished'}
    rounds++
-   if(rounds>1)assert.match(texts,/运行格式 B 的验收/)
-   return call('task_result',{decision:{action:'complete',summary:rounds===1?'只验了格式 A。':noNewPath?finalText:'两种格式都通过验收。',evidence:[],limitations:[]}})
+   if(rounds>1)assert.ok(texts.includes(rework),'the same execution receives concrete repair direction, preserved work and acceptance')
+   return call('task_result',{decision:{action:'complete',summary:rounds===1?'只验了格式 A。':noNewPath?finalText:'两种格式都通过验收。',evidence:rounds===1?['格式 A 测试回执 A-01']:noNewPath?['样本 B-02 未取得，未验证']:['格式 B 样本 B-02 读回一致，测试回执 B-02 已记录'],limitations:[]}})
   }
   const events=requestEnvelope(body,'Router 请求：')?.events
   if(!events||['resident_router_settle','resident_task_outcome_review'].includes(last))return {text:'Done'}
@@ -43,12 +45,14 @@ for(const mode of ['review','blocked','direct'])test({
     assert.equal(result.schedule,undefined)
     assert.match(texts,/Work 的 complete 只表示这一轮执行结束/)
     assert.match(texts,/有授权范围内可执行的下一步.*交回原 Work/)
+    assert.match(texts,/没达到哪条要求、依据在哪、保留哪些已通过结果、下一步怎么修、用什么结果验收/)
    }
    if(rounds===1){
     if(requiresReview)assert.ok(result.outcomeAssessment.review.gaps.some(gap=>gap.nextStep))
     originalSessionId=(await h.query('task.get',{taskId:'two-formats'})).sessionId
-    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,continuationOutcomeId:result.id,continuation:'运行格式 B 的验收。',expectedRequirementRevision:1,expectedControlRevision:1})
+    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,continuationOutcomeId:result.id,continuation:rework,expectedRequirementRevision:1,expectedControlRevision:1})
    }
+   assert.ok(texts.includes(JSON.stringify({text:rework})), 'the second Router review sees the exact previous rework, not just chat history')
    if(last==='resident_router_reply'){sentFinal=true;return settle(events)}
    return call('resident_router_reply',{operationId:'reply-'+result.id,sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,text:finalText})
   }
