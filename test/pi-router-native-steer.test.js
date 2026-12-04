@@ -58,4 +58,3 @@ test('Router steers the waiting messages together before the previous request ha
  assert.equal(events.length,0)
  assert.equal(h.sent.length,1)
 })
-
