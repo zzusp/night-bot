@@ -134,6 +134,28 @@ test('a consumed deadline with no verified review can fall back once it needs at
  assert.equal(await f.tick(now+2*hour),undefined)
 })
 
+test('a held planned deadline stays on its original review event until explicitly released',async t=>{
+ const f=await fixture(t),now=Date.now(),hour=3600000,taskId='held-review',slot=now+30_000
+ const {GLOBAL_ROUTER_SESSION:sessionId}=await import('../src/channels/router-identity.js')
+ await f.task(taskId)
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId,taskVersion:[1,1,0],
+  nextStep:{action:'Review the given result',owner:'Router',expectedAt:new Date(slot).toISOString(),estimated:true}})
+ await f.tick(now)
+ await f.command('router.self-check.due',{now:slot})
+ const event=(await f.query('router.inbox',f.scope)).find(row=>row.selfCheck?.plannedAt)
+ await f.command('router.shared.adopt',{...f.scope,sessionId,expectedId:'router',expectedGeneration:f.scope.generation,eventIds:[]})
+ const attempt={...f.scope,sessionId,eventIds:[event.id]}
+ await f.command('router.shared.hold',{...attempt,packetId:'admitted-before-crash'})
+ const later=await f.command('router.self-check.tick',{now:now+hour})
+ assert.deepEqual(later.result.conversations,[])
+ const [held]=await f.query('router.batch-events',{...f.scope,eventIds:[event.id]})
+ assert.equal(held.state,'pending');assert.equal(held.sharedHold.code,'ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED')
+ await f.command('router.shared.release',attempt)
+ assert.deepEqual((await f.page(event)).tasks.map(row=>row.taskId),[taskId])
+ await f.settle(event)
+ assert.equal(await f.tick(now+2*hour),undefined)
+})
+
 test('changing a reply plan invalidates an older expiry review, even if the task version is unchanged',async t=>{
  const f=await fixture(t),now=Date.now(),hour=3600000,taskId='rescheduled-reply'
  await f.task(taskId)
