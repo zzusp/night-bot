@@ -759,10 +759,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           observations:[],internalWork:{taskId:task.taskId,completionEventId:event.id},reassessment:review,evidence:result}})
       }
       // 普通等待只保留审计；已排空的技术失败复用自己的巡检事件回报。
+      // reportsFinal=false 只抑制对外回报。内部结果也须送 Router 判定如何结清。
       const inspectionReport=event.kind==='task.blocked'&&event.resultSource!=='pi-task-result'&&(task.technicalFailure||task.sessionFailure
         ||task.lastDecision?.limitations?.some(code=>['TASK_SESSION_NO_SUBMISSION','TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))
-      if(event.kind==='task.waiting'||inspectionReport||event.kind==='task.completed'&&task.metadata?.work?.reportsFinal===false&&!task.metadata?.internalReview
-        &&!rows('dependencies').some(dependency=>dependency.prerequisiteTaskId===task.taskId))return
+      if(event.kind==='task.waiting'||inspectionReport)return
       return enqueue(conversationId,event.id,{kind:event.kind,taskId:task.taskId,taskEventId:event.id,...outcome?{trackOutcome:true}:{},...outcomePolicy})
     }
   }

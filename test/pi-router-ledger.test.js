@@ -1945,6 +1945,25 @@ test('Router can start with a scoped ledger summary and selectively request a si
  assert.equal((await submit(event,['b'],'evidence-page','selected-page')).lookup.id,page.id)
 })
 
+test('silent team completion reaches Router for explicit disposition without a notification',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({tasks:[
+  {taskId:'a',request:'Own original goal',workRole:'development',reportsFinal:true},
+  {taskId:'b',request:'Verify a separate part',workRole:'verification',reportsFinal:false},
+ ],dependencies:[]})
+ await f.complete('b')
+ const receipt=(await f.query('router.inbox',scope)).find(row=>row.kind==='task.completed'&&row.taskId==='b')
+ assert.equal(receipt?.suppressChannelOutcome,true)
+ const task=await f.query('task.get',{taskId:'b'})
+ assert.equal(task.status,'completed','the Host must not decide the disposition')
+ await f.command('router.task-close',{...scope,eventId:receipt.id,taskId:'b',operationId:'close-silent-member',
+  taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],reason:'Verification accepted and recorded. This member has no remaining work.'})
+ await f.command('router.settle',{...scope,eventIds:[receipt.id],operationId:'settle-silent-member'})
+ assert.equal((await f.query('task.get',{taskId:'b'})).status,'closed')
+ assert.notEqual((await f.query('task.get',{taskId:'a'})).status,'closed')
+ assert.equal((await f.query('notification.list')).length,0)
+})
+
 test('legacy consumed reassessment is available to historical review without replay or auto-close',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
