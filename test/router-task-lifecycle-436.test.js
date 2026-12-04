@@ -327,7 +327,7 @@ test('Router closes an internal investigation with its actual result without clo
 })
 
 test('Router fills the person from existing task information and closes a case with no such basis',{timeout:40000},async t=>{
- const {residentRouterHost,channelMessage,requestEnvelope,requestTools}=await import('./fixtures/resident-router-host.js')
+ const {residentRouterHost,channelMessage,requestEnvelope,requestTools,eventually}=await import('./fixtures/resident-router-host.js')
  let stage=new Map(),identified,unidentified
  const h=await residentRouterHost(t,body=>{
   const packet=requestEnvelope(body,'Router 请求：')
@@ -373,9 +373,15 @@ test('Router fills the person from existing task information and closes a case w
    conversationId,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
    nextStep:{action:'Review whether an acceptance owner exists',owner:'Router',expectedAt:new Date(nextAt+(taskId==='identified'?0:60000)).toISOString(),estimated:false}})
  }
+ // These are existing idle tasks, not new Work for the scheduler to claim.
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ try{db.prepare("DELETE FROM dynamic_wakes WHERE json_extract(body,'$.taskId') IN ('identified','unidentified')").run()}
+ finally{db.close()}
  await h.service.routerSelfCheck(nextAt)
+ await eventually(()=>identified,'first task reminder is handled')
  await h.service.whenIdle()
  await h.service.routerSelfCheck(nextAt+60_000)
+ await eventually(()=>unidentified,'second task reminder is handled')
  await h.service.whenIdle()
  assert.ok(identified&&unidentified)
  const next=await h.query('router.external-progress.timing',{conversationId,taskId:'identified'})
