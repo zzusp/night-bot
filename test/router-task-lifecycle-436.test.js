@@ -394,14 +394,20 @@ test('Router fills the person from existing task information and closes a case w
  const conversationId=h.host.ctx.channels.identity(message).sessionId
  const source=(await h.query('source.list')).find(row=>row.messageId==='seed')
  const cmd=(id,kind,args)=>h.store.command({id,kind,args})
+ const seed=Date.now(),interval=3600000
+ await h.service.routerSelfCheck(seed)
+ const {nextAt}=await h.query('router.self-check.clock')
+ const reviewAt=new Date(nextAt+interval).toISOString()
  for(const [taskId,title] of [['identified','Acceptance by Li Chen'],['unidentified','Undocumented legacy target']]){
   await cmd(taskId,'task.create',{taskId,title,request:title,groupId:conversationId,conversationId,sourceRefs:[source.sourceId],ownerActorId:source.actorId})
+  // Hold the synthetic worker so platform-specific workspace setup cannot race this review.
+  await cmd('pause-'+taskId,'task.control',{taskId,control:'paused',expectedControlRevision:1})
+  const task=await h.query('task.get',{taskId})
+  assert.equal(task.drained,true)
+  await cmd('due-'+taskId,'router.external-progress.follow-up',{
+   conversationId,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextAt:new Date(nextAt).toISOString()})
  }
- const seed=Date.now(),interval=3600000,reviewAt=new Date(seed+2*interval).toISOString()
- for(const taskId of ['identified','unidentified'])await cmd('due-'+taskId,'router.external-progress.follow-up',{
-  conversationId,taskId,taskVersion:[1,1,0],nextAt:new Date(seed+interval).toISOString()})
- await h.service.routerSelfCheck(seed)
- await h.service.routerSelfCheck(seed+interval)
+ await h.service.routerSelfCheck(nextAt)
  await h.service.whenIdle()
  assert.ok(identified&&unidentified)
  const next=await h.query('router.external-progress.timing',{conversationId,taskId:'identified'})
