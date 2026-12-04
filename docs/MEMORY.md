@@ -189,7 +189,7 @@ Host 核对当前 Router、未结清的已接纳批次、目标及修订。自�
 
 Writers acquire the Bot memory cross-process lease, reload current Markdown, and use
 private temporary files, fsync and atomic rename. A redo journal commits changed records, sources, the direct Markdown index,
-candidates and revision as one logical operation. Every normal reader holds the same
+candidates and revision as one logical operation. A write verifies its snapshot, then journals only changed entry/source bytes and required metadata and deletions. Every normal reader holds the same
 lease and completes a committed redo before observing its selected files. A failed post-journal write
 reports `MEMORY_COMMIT_UNCERTAIN`; the next locked access finishes recovery. Read
 current state before retrying an uncertain mutation. A live lock is never stolen
@@ -250,6 +250,16 @@ This is intended for a modest Markdown library, not a large document search engi
 
 Task experience and managed learned skills are documented in [SELF-EVOLUTION](SELF-EVOLUTION.md). Forgetting an experience removes its derived learned skill and review lesson; raw task facts and Pi history remain evidence.
 
+
+## Local operation benchmark
+
+Run `node scripts/benchmark-memory.mjs 128` to measure ranked search,
+single-entry reads, competing same-revision corrections, and forgetting.
+It uses synthetic records in an isolated temporary directory and checks that
+only one competing correction commits and deleted entries stay absent after
+reopening. It reports p50 and p95 in milliseconds, not pass/fail timing
+thresholds. Results depend on storage and do not include model latency,
+channel delivery, or usage-statistics writes.
 
 ## Source, migration and observation
 

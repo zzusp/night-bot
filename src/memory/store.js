@@ -122,7 +122,7 @@ export class MarkdownMemoryStore {
     return {revision:root.revision,topic,entries:root.entries.filter(row=>row.topic===topic)}
   }
 
-  async entry(dir,scope,row,{includeSources=true,includePrevious=false}={}){
+  async entry(dir,scope,row,{includeSources=true,includePrevious=false,fileHashes}={}){
     const raw=await this.file(dir,entryPath(row.topic,row.key))
     if(hash(raw??'')!==row.sha256)throw failure('MEMORY_CONTENT_CHANGED')
     const reference=entrySourceReference(raw)
@@ -130,18 +130,22 @@ export class MarkdownMemoryStore {
     const sourceText=includeSources&&reference?await this.file(dir,reference.path):undefined
     const entry=decodeEntry(raw,{scope,topic:row.topic,key:row.key,sourceText,includeSources,includePrevious})
     if(entry.id!==row.id||entry.revision!==row.revision)throw failure('MEMORY_INDEX_CHANGED')
+    if(fileHashes){
+      fileHashes.set(entryPath(row.topic,row.key),row.sha256)
+      if(typeof sourceText==='string')fileHashes.set(reference.path,hash(sourceText))
+    }
     return entry
   }
   async candidates(dir,scope){const raw=await this.file(dir,'candidates.md');return raw?scopedTopic(raw,scope).entries:[]}
   async snapshot(dir,scope,meta){
     if(scope.kind!=='bot')return readLegacySnapshot(dir,scope)
-    const root=await this.rootIndex(dir,scope,meta),topics=new Map(),files=new Set(['index.md','scope.json','candidates.md'])
+    const root=await this.rootIndex(dir,scope,meta),topics=new Map(),files=new Set(['index.md','scope.json','candidates.md']),fileHashes=new Map()
     for(const descriptor of root.topics){
       const category=await this.categoryIndex(dir,scope,root,descriptor.topic),entries=[]
-      for(const row of category.entries){const entry=await this.entry(dir,scope,row,{includePrevious:true});entries.push(entry);files.add(entryPath(row.topic,row.key));if(entry.context?.evidence||entry.context?.background?.quote!==undefined)files.add(sourcePath(entry.id))}
+      for(const row of category.entries){const entry=await this.entry(dir,scope,row,{includePrevious:true,fileHashes});entries.push(entry);files.add(entryPath(row.topic,row.key));if(entry.context?.evidence||entry.context?.background?.quote!==undefined)files.add(sourcePath(entry.id))}
       topics.set(descriptor.topic,{topic:descriptor.topic,entries})
     }
-    return {meta,topics,candidates:await this.candidates(dir,scope),files,indexEntries:root.entries}
+    return {meta,topics,candidates:await this.candidates(dir,scope),files,fileHashes,indexEntries:root.entries}
   }
   async transaction(scope,work){return this.locked(scope,async(dir,meta)=>{
     const snapshot=await this.snapshot(dir,scope,meta);let changed=false
@@ -158,7 +162,12 @@ export class MarkdownMemoryStore {
         files.set('scope.json',JSON.stringify(state.meta,null,2)+'\n');files.set('index.md','# Memory index\n')
         snapshot.files=new Set(['index.md','scope.json','candidates.md',...(await readdir(join(dir,'topics')).catch(error=>{if(error.code==='ENOENT')return [];throw error})).map(name=>'topics/'+name)])
       }
-      writes.push(...[...files].filter(([name])=>name!=='scope.json'))
+      // A validated snapshot already proved the bytes of unchanged entries and
+      // sources. Never put those files in the redo journal or rewrite them.
+      for(const [name,text]of files)if(name!=='scope.json'){
+        const priorHash=snapshot.fileHashes?.get(name)
+        if(!priorHash||priorHash!==hash(text))writes.push([name,text])
+      }
       for(const name of snapshot.files??[])if(!files.has(name))writes.push([name,null])
       writes.push(['scope.json',files.get('scope.json')])
     }
