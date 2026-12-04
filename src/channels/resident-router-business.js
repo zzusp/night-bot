@@ -373,8 +373,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         return sendCrossChannel(conversationId,generation,args,exec)
       }}]:[],
     ...correctMessage?[{name:'resident_router_correct_message',
-      description:'按当前原作者的交办纠正 Night Bot 已送达的渠道文字。小的数字或措辞错误用 edit，保留原消息和受众，不另发；发错人、发错群或实质内容错误用 recall-and-resend，只有撤回确认后才安排重发。notificationId 用已知的原回复通知编号，或用确切的渠道 messageId，二选一，不猜 ID；重发目标是当前已认证的渠道，recipientActorIds 只用当前会话受信成员。text 填改后全文，不写 @ 占位符，渠道负责处理。返回 replacement-queued 不等于送达。不要再另发一条更正或重复撤回；确认未知时先核对原消息。',
-      parameters:{type:'object',additionalProperties:false,required:['sourceId','messageVersion','action','text'],properties:{sourceId:string,messageVersion:integer,notificationId:string,messageId:string,action:{enum:['edit','recall-and-resend']},text:replyText,recipientActorIds:strings}},
+      description:'不需要补发时用 recall 单独撤回原消息，不填 text 或收件人；工具返回 recalled 是同一笔已核验的撤回结果。按当前原作者的交办纠正 Night Bot 已送达的渠道文字。小的数字或措辞错误用 edit，保留原消息和受众，不另发；发错人、发错群或实质内容错误用 recall-and-resend，只有撤回确认后才安排重发。notificationId 用已知的原回复通知编号，或用确切的渠道 messageId，二选一，不猜 ID；重发目标是当前已认证的渠道，recipientActorIds 只用当前会话受信成员。text 填改后全文，不写 @ 占位符，渠道负责处理。返回 replacement-queued 不等于送达。不要再另发一条更正或重复撤回；确认未知时先核对原消息。',
+      parameters:{type:'object',additionalProperties:false,required:['sourceId','messageVersion','action'],properties:{sourceId:string,messageVersion:integer,notificationId:string,messageId:string,action:{enum:['edit','recall','recall-and-resend']},text:replyText,recipientActorIds:strings}},
       execute:async(args,exec)=>{
         const validate=()=>learningSource(args,exec)
         return correctMessage({...args,generation,source:await validate()},exec,validate)
