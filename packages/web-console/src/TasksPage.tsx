@@ -16,7 +16,7 @@ import { TaskInputComposer } from './components/TaskInputComposer';
 import type {TaskInputDrafts} from './task-input-drafts';
 import { isTaskState, taskStates, TaskStateBadge, TaskStateGlyph } from './components/TaskState';
 
-const taskListFilters = [['', '全部'], ...Object.entries(taskStates).map(([state, {label}]) => [state, label])];
+const taskListFilters = [['', '全部'], ...Object.entries(taskStates).filter(([state]) => state !== 'completed').map(([state, {label}]) => [state, label])];
 
 export function TaskList({ route }: { route: URL }) {
   const requestedState = route.searchParams.get('state') || '';
@@ -45,7 +45,7 @@ export function TaskList({ route }: { route: URL }) {
     <div className="task-table-wrap" tabIndex={0} role="region" aria-label="任务列表，可横向滚动">{!query.data && query.loading ? <Loading /> : !query.data && query.error ? null : !items.length ? <EmptyState title={search ? '这一页没有匹配的任务' : '暂无任务'} action={search ? <Button variant="secondary" onClick={() => { setSearch(''); navigate(`/tasks?state=${state}&offset=${offset}`); }}>清除筛选</Button> : <a className="text-link" href="#/chat">与 Bot 对话 <RiArrowRightLine size={16} /></a>} /> :
       <table className="task-table"><caption className="sr-only">任务与最近进度</caption><thead><tr><th scope="col">任务</th><th scope="col" className="task-status">状态</th><th scope="col" className="task-duration">总时长</th><th scope="col" className="task-duration">执行时长</th><th scope="col" className="task-updated">最近更新</th><th scope="col" className="task-action"><span className="sr-only">查看</span></th></tr></thead>
         <tbody>{items.map(task => {
-          const state = isTaskState(task.state) ? task.state : 'not-running';
+          const state = task.pendingFollowUp ? 'follow-up' : isTaskState(task.state) ? task.state : 'not-running';
           return <tr key={task.taskId}><td><div className="task-name"><TaskStateGlyph state={state} /><div><a href={`#/tasks/${encodeURIComponent(task.taskId)}`}>{task.title || task.objective || '未命名任务'}</a>{(task.objective && task.objective !== task.title || textOf(task.result)) && <p>{task.objective && task.objective !== task.title ? task.objective : textOf(task.result)}</p>}</div></div></td><td className="task-status"><TaskStateBadge state={state} /></td><td className="task-duration">{taskDurationText(task.durations?.total, task.durations?.observedAt, elapsed)}</td><td className="task-duration">{taskDurationText(task.durations?.execution, task.durations?.observedAt, elapsed)}</td><td className="task-updated"><time dateTime={task.updatedAt}>{dateTime(task.updatedAt || task.createdAt)}</time></td><td className="task-action"><a className="row-link" aria-label={`查看任务：${task.title || '未命名任务'}`} href={`#/tasks/${encodeURIComponent(task.taskId)}`}><RiArrowRightLine size={18} /></a></td></tr>;
         })}</tbody></table>}
     </div>
