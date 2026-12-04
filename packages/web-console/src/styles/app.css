@@ -188,6 +188,7 @@ html, body, #root { width: 100%; min-width: 0; }
 .task-name { display: flex; gap: 12px; align-items: flex-start; }.task-name>div { min-width: 160px; }.task-name a { color: var(--board-text); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }.task-name a:hover { color: var(--board-info); }.task-name p { font-size: 11px; color: var(--board-muted); margin-top: 5px; max-width: 520px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }.task-glyph { width: 34px; height: 34px; display: grid; place-items: center; flex-shrink: 0; background: var(--board-panel); border: 1px solid var(--board-border); border-radius: 9px; color: var(--board-muted); }.task-glyph.task-state--running { color: var(--board-info); }
 .task-state--not-running { --task-ink: var(--board-task-idle); --task-fill: var(--board-task-idle-soft); }
 .task-state--completed, .task-state--follow-up { --task-ink: var(--board-success); --task-fill: var(--board-success-soft); }
+.task-state--review-pending { --task-ink: var(--board-muted); --task-fill: var(--board-panel); }
 .task-state--delivered { --task-ink: var(--board-task-delivered); --task-fill: var(--board-task-delivered-soft); }
 .task-state--closed { --task-ink: var(--board-task-closed); --task-fill: var(--board-task-closed-soft); }
 .task-glyph.task-state:not(.task-state--running) { color: var(--task-ink); }
