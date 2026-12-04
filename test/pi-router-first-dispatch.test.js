@@ -55,7 +55,7 @@ for(const scenario of archivedOnly?['old-finish']:['finish','reply-freeze','depe
   if(settled(h,body))return {text:'Original source settled'}
   if(!planned&&source){
    if(baseline&&prePlanTools.length===0){prePlanTools.push('resident_task_query');return call('resident_task_query',{})}
-   if(baseline&&prePlanTools.length===1){prePlanTools.push('read');return call('read',{path:'memory/index.md'})}
+   if(baseline&&prePlanTools.length===1){prePlanTools.push('memory_read');return call('memory_read',{})}
    planned=true;planRequestCount=routerRequests
    const tasks=[{taskId:'first-task',title:'Synthetic read-only check',objective:'Check fixture only',requirements:['Read only; do not modify or deploy'],...!baseline?{handoff:'Check the synthetic fixture read-only. Do not modify or deploy.'}:{}}]
    if(scenario==='dependency')tasks.push({taskId:'blocked-task',title:'B after A acceptance',objective:'Use accepted A evidence only',requirements:['Wait for Router acceptance of A'],handoff:'Use accepted A evidence only after Router acceptance.'})
@@ -76,7 +76,7 @@ for(const scenario of archivedOnly?['old-finish']:['finish','reply-freeze','depe
  assert.equal(completedReturned,false,'Router finishing/reply freeze is still held')
  assert.equal(planRequestCount,baseline?3:1)
  const plannedIndex=h.results.findIndex(row=>row.name==='resident_task_plan');assert.ok(plannedIndex>=0)
- assert.deepEqual(h.results.slice(0,plannedIndex).map(row=>row.name),baseline?['resident_task_query','read']:[])
+ assert.deepEqual(h.results.slice(0,plannedIndex).map(row=>row.name),baseline?['resident_task_query','memory_read']:[])
  const task=await h.query('task.get',{taskId:'first-task'});assert.equal(task.sessionId,sessionId);assert.equal(task.leaseEpoch,1)
  assert.ok(Number.isFinite(committedAt)&&executionAt>=committedAt)
  const journal=await h.host.ctx.sessionPersistence.readNative(sessionId,{requireComplete:true})
