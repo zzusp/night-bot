@@ -180,7 +180,7 @@ function pendingTaskFollowUp(db) {
     AND ${field('metadata.internalReview')} IS NOT 1 AND ${field('metadata.progressReassessment')} IS NULL
     AND ${field('completion.goalDeliveredAt')} IS NULL AND ${field('completion.internalSettledAt')} IS NULL
     AND ${plan('conversationId')}=coalesce(${scope},${standalone})
-    AND json_array_length(json_extract(f.body,'$.taskVersion'))=3
+    AND json_array_length(f.body,'$.taskVersion')=3
     AND ${plan('taskVersion[0]')}=${field('requirementRevision')}
     AND ${plan('taskVersion[1]')}=${field('controlRevision')}
     AND ${plan('taskVersion[2]')}=coalesce(${field('contextRevision')},0)
@@ -190,7 +190,7 @@ function pendingTaskFollowUp(db) {
     AND (${plan('nextStep.waitKind')} IS NULL OR ${plan('nextStep.waitKind')} IN ('reply','external-progress'))
     AND json_type(f.body,'$.nextStep.expectedAt')='text' AND julianday(${plan('nextStep.expectedAt')}) IS NOT NULL
     AND (${plan('nextStep.expectedAt')} > ${reviewed} OR
-      (${plan('nextStep.waitKind')} IS NOT 'reply' AND julianday(${plan('nextAt')}) IS NOT NULL AND ${plan('nextAt')} > ${reviewed})
+      (${plan('nextStep.waitKind')} IS NOT 'reply' AND json_type(f.body,'$.nextAt')='text' AND julianday(${plan('nextAt')}) IS NOT NULL AND ${plan('nextAt')} > ${reviewed})
       OR (${plan('nextStep.waitKind')}='external-progress' AND ${activeWatch}))))`
 }
 

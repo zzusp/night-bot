@@ -138,6 +138,7 @@ test('follow-up counts and pages only current outstanding Router self-check step
  add('x-no-plan',{},null)
  add('x-time-only',{}, {nextStep:undefined,nextAt:future})
  add('x-stale',{}, {taskVersion:[1,2,3]})
+ add('x-malformed-version',{}, {taskVersion:'not a version'})
  add('x-unrelated',{}, {conversationId:'elsewhere'})
  add('x-paused',{control:'paused'}, {})
  add('x-paused-active',{status:'active',control:'paused'}, {})
