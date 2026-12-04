@@ -1,5 +1,5 @@
 import {STANDING_TOPIC,checkedInstructionScope} from './standing-instructions.js'
-import {contentSnapshot,CONTENT_LIMIT,boundedRead} from './previous.js'
+import {contentSnapshot,CONTENT_LIMIT,MATERIAL_TEXT_LIMIT,boundedRead} from './previous.js'
 import {memoryDirectory} from './scope.js'
 import {join,dirname,resolve} from 'node:path'
 import {readdir,unlink,lstat} from 'node:fs/promises'
@@ -292,7 +292,7 @@ export class MarkdownMemoryStore {
     return this.locked(scope,async(dir,meta)=>{
       const entry=meta.entryDescriptors?.find(row=>row.migration?.kind==='instance-knowledge'&&row.migration?.materials?.includes(path)&&active(row,this.now()))
       if(!entry)throw failure('MEMORY_INDEX_LINK_INVALID')
-      const value=await boundedRead(join(dir,path),2*1024*1024,{root:dir,verifySha256:expected[1]})
+      const value=await boundedRead(join(dir,path),MATERIAL_TEXT_LIMIT,{root:dir,verifySha256:expected[1]})
       if(!value)throw failure('MEMORY_INDEX_LINK_INVALID')
       return {text:value.text,revision:meta.revision,entries:[{id:entry.id}]}
     })

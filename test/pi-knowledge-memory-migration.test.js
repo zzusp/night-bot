@@ -23,6 +23,11 @@ async function setup(t){
  const result=store.execute(actor,{action:'import',name:'Fixture knowledge',fileName:'fixture.md',indexPath:['Projects','Fixture']},{source:{kind:'fixture'},operation:'import-fixture',file:{size:original.length,*chunks(){yield original}}}).result
  store.execute(actor,{action:'publish',kind:'knowledge',name:'Technical note',indexPath:['Engineering'],body:'Fact paragraph one.\n\nFact paragraph two.'},{source:{kind:'fixture',sourceId:'current-fact',version:1},operation:'publish-fixture'})
  store.close()
+ const ledger=new DatabaseSync(join(root,'data/state/tasks.sqlite'))
+ try{
+  ledger.exec('CREATE TABLE dynamic_sources(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+  ledger.prepare('INSERT INTO dynamic_sources VALUES(?,?)').run('current-fact',JSON.stringify({version:1,groupId:'fixture',messageId:'fact'}))
+ }finally{ledger.close()}
  return {root,path,original,result}
 }
 test('dry run leaves sources and memory untouched; apply preserves exact text, byte identity and two navigation indexes',async t=>{
@@ -67,8 +72,7 @@ test('withdrawn publication sources stay out of shared memory while original aud
  const {root}=await setup(t)
  const ledger=new DatabaseSync(join(root,'data/state/tasks.sqlite'))
  try{
-  ledger.exec('CREATE TABLE dynamic_sources(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
-  ledger.prepare('INSERT INTO dynamic_sources VALUES(?,?)').run('current-fact',JSON.stringify({version:1,groupId:'fixture',messageId:'fact',retracted:true}))
+  ledger.prepare('INSERT OR REPLACE INTO dynamic_sources VALUES(?,?)').run('current-fact',JSON.stringify({version:1,groupId:'fixture',messageId:'fact',retracted:true}))
  }finally{ledger.close()}
  const proposed=await migrateKnowledgeToMemory(root)
  assert.equal(proposed.withheldSourceVersions,1)
@@ -77,4 +81,49 @@ test('withdrawn publication sources stay out of shared memory while original aud
  const store=new MarkdownMemoryStore(join(root,'data/memory'))
  const choices=await store.index(scope)
  assert.deepEqual(choices.entries.map(row=>row.title),['Fixture knowledge'])
+})
+
+test('missing authoritative ledger keeps source-bound material out of memory without removing the old source',async t=>{
+ const {root,path}=await setup(t)
+ await rm(join(root,'data/state/tasks.sqlite'))
+ const plan=await migrateKnowledgeToMemory(root)
+ assert.equal(plan.withheldSourceVersions,1)
+ assert.equal(plan.memoryEntries,1)
+ await migrateKnowledgeToMemory(root,{apply:true,expectedDigest:plan.sourceDigest})
+ const store=new MarkdownMemoryStore(join(root,'data/memory'))
+ assert.deepEqual((await store.index(scope)).entries.map(row=>row.title),['Fixture knowledge'])
+ const ledger=new DatabaseSync(path,{readOnly:true})
+ try{assert.equal(ledger.prepare("SELECT count(*) AS n FROM shared_items WHERE withdrawn=0").get().n,3)}finally{ledger.close()}
+})
+
+test('a completed import retries its original fingerprint only and does not undo a forgotten entry',async t=>{
+ const {root}=await setup(t)
+ const plan=await migrateKnowledgeToMemory(root)
+ await migrateKnowledgeToMemory(root,{apply:true,expectedDigest:plan.sourceDigest})
+ const dir=join(root,'data/memory/v2/bot')
+ const meta=JSON.parse(await readFile(join(dir,'scope.json'),'utf8'))
+ assert.deepEqual(meta.knowledgeImport,{version:1,sourceDigest:plan.sourceDigest})
+ const store=new MarkdownMemoryStore(join(root,'data/memory')),target=(await store.index(scope)).entries.find(row=>row.title==='Technical note')
+ await store.forget(scope,{topic:target.topic,key:target.key,source:{messageId:'forget-fact',sessionId:'fixture'}})
+ await migrateKnowledgeToMemory(root,{apply:true,expectedDigest:plan.sourceDigest})
+ assert.equal((await store.index(scope)).entries.some(row=>row.title==='Technical note'),false)
+ const db=new DatabaseSync(join(root,'data/state/tasks.sqlite'))
+ try{db.prepare('UPDATE dynamic_sources SET body=? WHERE id=?').run(JSON.stringify({version:1,groupId:'fixture',messageId:'fact',retracted:true}),'current-fact')}finally{db.close()}
+ await assert.rejects(migrateKnowledgeToMemory(root),/SOURCE_CHANGED_AFTER_MIGRATION/)
+ assert.equal((await store.index(scope)).entries.some(row=>row.title==='Technical note'),false)
+})
+
+for(const [title,fileName,original] of [
+ ['binary extension','raw.png',Buffer.from([137,80,78,71,13,10,26,10])],
+ ['invalid UTF-8 under text extension','raw.md',Buffer.from([0x63,0xc3,0x28])],
+ ['binary controls under text extension','raw.md',Buffer.from([0x63,0x00,0x28])],
+ ['too large for native memory read','raw.md',Buffer.alloc(2*1024*1024+1,0x61)],
+])test('preflight preserves '+title+' untouched and does not begin an unreadable import',async t=>{
+ const {root,path}=await setup(t)
+ const store=openSharedResources({dbPath:path,instanceId:'fixture'})
+ try{store.execute({actorId:'operator',conversationId:'scope'},{action:'import',name:'Attachment fallback',fileName,indexPath:['Fixture']},{source:{kind:'fixture'},operation:'legacy-unsupported',file:{size:original.length,*chunks(){for(let offset=0;offset<original.length;offset+=256*1024)yield original.subarray(offset,offset+256*1024)}}})}finally{store.close()}
+ const bytes=await readFile(path)
+ await assert.rejects(migrateKnowledgeToMemory(root),/FILE_NATIVE_READ_UNSUPPORTED/)
+ await assert.rejects(readFile(join(root,'data/memory/v2/bot/index.md')),{code:'ENOENT'})
+ assert.deepEqual(await readFile(path),bytes)
 })

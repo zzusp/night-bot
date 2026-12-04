@@ -5,6 +5,7 @@ import {containsSecret,hash} from './format.js'
 import {failure} from '../runtime/files.js'
 
 export const CONTENT_LIMIT=64*1024
+export const MATERIAL_TEXT_LIMIT=2*1024*1024
 // A single prior body, not a chain. Reject secrets before any snapshot is saved.
 export function contentSnapshot(text,revision,updatedAt){
   if(typeof text!=='string'||Buffer.byteLength(text)>CONTENT_LIMIT||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)||containsSecret(text))return null

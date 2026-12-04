@@ -4,7 +4,7 @@ import {resolve,join,basename} from 'node:path'
 import {mkdir,open,lstat,link,unlink} from 'node:fs/promises'
 import {createHash,randomUUID} from 'node:crypto'
 import {createReadStream} from 'node:fs'
-import {StringDecoder} from 'node:string_decoder'
+import {MATERIAL_TEXT_LIMIT} from './previous.js'
 import {hash,containsSecret,label} from './format.js'
 import {MarkdownMemoryStore} from './store.js'
 import {entryPath} from './layered-format.js'
@@ -42,7 +42,8 @@ function publishedSources(db,taskDb){
  }
  return value=>{
   const source=candidates.get(value.id+':'+value.version)
-  if(!source?.sourceId||!taskDb)return true
+  if(!source?.sourceId)return true
+  if(!taskDb)return false
   const row=taskDb.prepare("SELECT body FROM dynamic_sources WHERE id=?").get(source.sourceId)
   if(!row)return false
   const current=JSON.parse(row.body)
@@ -55,6 +56,7 @@ function plan(db,taskDb){
  const stillCurrent=publishedSources(db,taskDb)
  const rows=db.prepare('SELECT i.id,i.version,i.kind,v.body FROM shared_items i LEFT JOIN shared_versions v ON v.id=i.id AND v.version=i.version WHERE i.withdrawn=0 ORDER BY i.kind,i.id').all()
  const all=rows.map(record),current=all.filter(stillCurrent),withheld=all.filter(row=>!current.includes(row)).map(row=>[row.id,row.version]),knowledge=current.filter(row=>row.kind==='knowledge'),files=new Map(current.filter(row=>row.kind==='file').map(row=>[row.id+':'+row.version,row]))
+ const withdrawnLinks=new Set(all.filter(row=>row.kind==='knowledge'&&!current.includes(row)).flatMap(row=>row.links.map(ref=>ref?.id+':'+ref?.version)))
  const linked=new Set()
  for(const entry of knowledge)for(const ref of entry.links){
   if(!identifier.test(ref.id)||!Number.isSafeInteger(ref.version)||ref.version<1)fail('FILE_LINK_INVALID')
@@ -66,6 +68,7 @@ function plan(db,taskDb){
   if(!stillCurrent(file))fail('FILE_SOURCE_WITHHELD')
   files.set(key,file);linked.add(key)
  }
+ for(const key of withdrawnLinks)if(!linked.has(key))files.delete(key)
  const items=knowledge.map(entry=>{
   const refs=entry.links.map(ref=>files.get(ref.id+':'+ref.version))
   const description=entry.indexPath.slice(1).map(tag).filter(Boolean).join(' / ')
@@ -98,23 +101,31 @@ function* bytes(db,file){
   for(let offset=0;offset<size;offset+=chunk)yield read.get(offset+1,chunk,file.id,file.version).bytes
  }
 }
-async function ensureAttachment(db,dir,file,apply){
- const target=join(dir,pathFor(file)),parts=createHash('sha256')
- const decoder=/\.(?:md|txt|csv|tsv|json|xml|ya?ml|ini|log)$/iu.test(file.fileName)?new StringDecoder('utf8'):null
+async function ensureAttachment(db,dir,file,{apply,replay}){
+ // Only retire a source after the same native read path can open its originals.
+ if(!/\.(?:md|markdown|txt|csv|tsv|json|xml|ya?ml|ini|log|toml)$/iu.test(file.fileName)||file.size>MATERIAL_TEXT_LIMIT)fail('FILE_NATIVE_READ_UNSUPPORTED')
+ const target=join(dir,pathFor(file)),parts=createHash('sha256'),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
  let size=0,tail=''
- for(const chunk of bytes(db,file)){
-  size+=chunk.byteLength;parts.update(chunk)
-  if(decoder){const partial=tail+decoder.write(chunk);if(containsSecret(partial))fail('FILE_SECRET_REFUSED');tail=partial.slice(-512)}
+ function text(part,stream){
+  let decoded
+  try{decoded=decoder.decode(part,{stream})}catch{fail('FILE_NATIVE_READ_UNSUPPORTED')}
+  if(/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(decoded))fail('FILE_NATIVE_READ_UNSUPPORTED')
+  if(containsSecret(tail+decoded))fail('FILE_SECRET_REFUSED')
+  tail=(tail+decoded).slice(-512)
  }
- if(decoder&&containsSecret(tail+decoder.end()))fail('FILE_SECRET_REFUSED')
+ for(const chunk of bytes(db,file)){
+  size+=chunk.byteLength;parts.update(chunk);text(chunk,true)
+ }
+ text(undefined,false)
  if(size!==file.size||parts.digest('hex')!==file.sha256)fail('FILE_INTEGRITY')
- if(!apply)return
+ if(!apply&&!replay)return
  const materials=join(dir,'materials')
- await mkdir(materials,{recursive:true,mode:0o700})
+ if(apply)await mkdir(materials,{recursive:true,mode:0o700})
  const parent=await lstat(materials)
  if(!parent.isDirectory()||parent.isSymbolicLink())fail('FILE_TARGET_INVALID')
  const previous=await lstat(target).catch(error=>{if(error.code==='ENOENT')return null;throw error})
  if(!previous){
+  if(!apply)fail('FILE_TARGET_INVALID')
   const temp=join(materials,'.tmp-knowledge-'+randomUUID())
   const handle=await open(temp,'wx',0o600)
   try{
@@ -147,15 +158,30 @@ export async function migrateKnowledgeToMemory(installRoot,{apply=false,expected
    }
    const proposed=plan(db,taskDb)
    if(apply&&(!hex.test(expectedDigest??'')||expectedDigest!==proposed.sourceDigest))fail('SOURCE_CHANGED')
-   const store=new MarkdownMemoryStore(join(root,'data/memory'))
+   const store=new MarkdownMemoryStore(join(root,'data/memory')),dir=store.directory(scope)
+   const keyFor=item=>'kb-'+item.source.id+'-v'+item.source.version
+   const targets=new Set(proposed.items.map(item=>entryPath(item.topic,keyFor(item))))
+   function version(meta){
+    const receipt=meta.knowledgeImport
+    if(receipt!==undefined){
+     if(receipt.version!==1||receipt.sourceDigest!==proposed.sourceDigest)fail('SOURCE_CHANGED_AFTER_MIGRATION')
+     return true
+    }
+    // Images which originally imported without a receipt may only adopt it
+    // for the exact catalog they published, not mix old and new versions.
+    if(meta.entryDescriptors?.some(row=>/^kb-[a-f0-9-]{36}-v[1-9]\d*$/.test(row.key)&&!targets.has(row.path)))fail('SOURCE_CHANGED_AFTER_MIGRATION')
+    return false
+   }
+   const replay=version(JSON.parse(await store.file(dir,'scope.json')??'{}'))
+   // Check every source record before writing a single material.
+   for(const file of proposed.files)await ensureAttachment(db,dir,file,{apply:false,replay:apply&&replay})
    if(apply)await store.index(scope,{headersOnly:true})
-   const dir=store.directory(scope)
-   for(const file of proposed.files)await ensureAttachment(db,dir,file,apply)
    const result={status:apply?'applied':'ready',ready:true,sourceDigest:proposed.sourceDigest,knowledge:proposed.knowledge,files:proposed.currentFiles,
     referencedAndCurrentFiles:proposed.files.length,memoryEntries:proposed.items.length,retainedHistoricalVersions:proposed.history,withheldSourceVersions:proposed.withheld}
-   if(!apply)return result
-   const keyFor=item=>'kb-'+item.source.id+'-v'+item.source.version
+   if(!apply||replay){await store.close();return result}
+   for(const file of proposed.files)await ensureAttachment(db,dir,file,{apply:true,replay:false})
    await store.transaction(scope,state=>{
+    if(version(state.meta))return
     for(const item of proposed.items){
      const key=keyFor(item),current=state.topics.get(item.topic)??{topic:item.topic,entries:[]}
      const existing=current.entries.find(row=>row.key===key)||[...state.topics.entries()].flatMap(([,topic])=>topic.entries).find(row=>row.key===key)
@@ -171,6 +197,8 @@ export async function migrateKnowledgeToMemory(installRoot,{apply=false,expected
      state.topics.set(item.topic,current)
      state.mark()
     }
+    state.meta.knowledgeImport={version:1,sourceDigest:proposed.sourceDigest}
+    state.mark()
    })
    for(const item of proposed.items){
     const found=await store.read(scope,{path:entryPath(item.topic,keyFor(item))})
