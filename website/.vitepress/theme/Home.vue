@@ -11,7 +11,7 @@ const capabilities = [
   { icon: 'time', label: '定时', title: '定时任务', text: '可以让 Bot 明早提醒一次，也可以每隔十分钟核查。要通知谁，直接写在定时任务里。', link: workGuide, action: '怎么设定时任务' },
   { icon: 'memory', label: '记忆', title: '记忆', text: '记住下次用得上的约定和经验。只有 hot 条目自动带入对话；记错了可以直接改。', link: workGuide, action: '记忆怎么用' },
   { icon: 'skill', label: 'Skills', title: 'Skills', text: '把排查日志这类常做的事写成可复用的步骤。可用自带的 Skills，也可以自己写或让 Bot 更新。', link: workGuide, action: '技能怎么用' },
-  { icon: 'evolution', label: '自进化', title: '自进化', text: 'Router 每小时自检推进任务，每日复盘再整理记忆和 Skills。', link: github + '/blob/main/docs/SELF-EVOLUTION.md', action: '复盘怎么做', external: true }
+  { icon: 'evolution', label: '自进化', title: '自进化', text: '任务到期提醒 Router 推进，每日复盘再整理记忆和 Skills。', link: github + '/blob/main/docs/SELF-EVOLUTION.md', action: '复盘怎么做', external: true }
 ]
 const comparisons = [
   { name: 'Night Bot', href: guide('usage'), use: '让自己的 Bot 接任务', notes: '一个 Router 接所有渠道。执行会话可以分工，结果由 Router 回报。按周期复盘可复用的经验。' },
@@ -63,7 +63,7 @@ const faq = [
     <section class="nb-story" aria-labelledby="story-title">
       <div class="nb-story-copy">
         <h2 id="story-title">复盘任务，<br>完成自进化。</h2>
-        <p>Bot 每小时自检推进任务。每日复盘发现任务走了弯路，才把验证过、下次能用的办法记下来；顺利做完的任务不用硬凑一条经验。</p>
+        <p>待推进的任务到期后，Bot 会提醒 Router 跟进。每日复盘发现任务走了弯路，才把验证过、下次能用的办法记下来；顺利做完的任务不用硬凑一条经验。</p>
         <a class="nb-text-link" :href="github + '/blob/main/docs/SELF-EVOLUTION.md'">看复盘怎么做 <HomeIcon name="external" /></a>
       </div>
       <figure class="nb-demo">
@@ -96,7 +96,7 @@ const faq = [
       <dl>
         <div><dt>轻量，好部署</dt><dd>核心服务可以单独运行，不用另装 Pi CLI。先连上自己的模型，网页和渠道用到再开。</dd></div>
         <div><dt>流程简单，不只用来写代码</dt><dd>整理资料、排查问题、设定时任务，都在你选的入口交代。小任务直接做，复杂任务可以拆给多个会话。要改要求，回原任务补一句。常要提醒的事，可以写进<a class="nb-text-link" :href="guide('configuration') + '#工作原则'">工作原则</a>，让 Bot 更贴合你的业务做法。</dd></div>
-        <div><dt>做完有结果，下次还能用</dt><dd>材料、过程和产物都留在原任务。团队要反复用的资料放进<a class="nb-text-link" :href="guide('usage') + '#共享知识库'">共享知识库</a>，走过弯路才复盘方法。</dd></div>
+        <div><dt>做完有结果，下次还能用</dt><dd>材料、过程和产物都留在原任务。团队要反复用的资料放进<a class="nb-text-link" :href="guide('usage') + '#共享记忆'">共享记忆</a>，走过弯路才复盘方法。</dd></div>
       </dl>
     </section>
 
