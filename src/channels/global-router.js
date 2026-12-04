@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
 import {pendingBusinessInputs} from '../runtime/pi-business-inputs.js'
 import {independentlyVerifiedRouterFileEffect} from '../runtime/pi-router-recovery-view.js'
-import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,refreshActiveRouterLookups} from './router-model-input.js'
+import {routerModelBatch,ROUTER_MODEL_USER_BATCH_SIZE,routerModelEvent,redactHistoricalRouterLookups,refreshActiveRouterLookups} from './router-model-input.js'
 import {routerPacketViews,sameRouterPacket} from './router-lifecycle.js'
 import {sourceStageTiming} from './source-stage-timing.js'
 import {scopeOf} from '../native-scope.js'
@@ -517,6 +517,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     turn.inputs=[{packet,batch,observation:observeInput(owner,conversationId,packet,batch)}]
     turn.steerable=!packet.source.webOnly&&batch.every(event=>event.kind==='source.message')
     turn.steerEpoch=startingForeground
+    turn.steerBacklog=inbox.length>batch.length
     turn.priorAdmissions=packetOf
     let error
     try{await owner.enqueue(packet);check();await owner.deliver(packet.id);await owner.whenIdle()}catch(cause){error=cause}
@@ -580,22 +581,32 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   // the existing inbox and are grouped once Pi acknowledges that input.
   function kickSteer(turn){
     if(!turn?.steerable||turn.finishing||turn.steering||closed||!handle?.session.isStreaming||
-      turn.steerEpoch===foregroundEpoch||handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
+      (!turn.steerBacklog&&turn.steerEpoch===foregroundEpoch)||handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
     const epoch=foregroundEpoch
+    turn.steerBacklog=false
     const operation=Promise.resolve().then(async()=>{
       const conversationId=turn.row.id
       const seen=new Set(turn.inputs.flatMap(input=>input.packet.source.eventIds))
-      const page=await query('router.inbox-page',{conversationId,lane:'foreground'})
       const messages=[]
-      for(const event of page.events){
-        if(seen.has(event.id))continue
-        if(event.kind!=='source.message'||event.deliveryHold||turn.priorAdmissions.has(event.id)&&!event.reviewedPacketIds?.includes(turn.priorAdmissions.get(event.id)))break
-        messages.push(event)
-      }
+      let cursor
+      pages: do{
+        const page=await query('router.inbox-page',{conversationId,lane:'foreground',...cursor})
+        if(current!==turn||turn.finishing||closed||!handle.session.isStreaming)return
+        for(const event of page.events){
+          if(seen.has(event.id))continue
+          if(event.kind!=='source.message'||event.deliveryHold||turn.priorAdmissions.has(event.id)&&!event.reviewedPacketIds?.includes(turn.priorAdmissions.get(event.id)))break pages
+          messages.push(event)
+          // Read one past the model's batch cap so old backlog cannot depend
+          // on a new arrival. Earlier admitted items can span inbox pages.
+          if(messages.length>ROUTER_MODEL_USER_BATCH_SIZE)break pages
+        }
+        cursor=page.next
+      }while(cursor)
       if(!messages.length||current!==turn||turn.finishing||closed||!handle.session.isStreaming)return
       const batch=routerModelBatch(turn.row,messages)
       const packet=freshRouterPacket(routerPacketViews(turn.row,batch)[0],id=>handle.agent.admission.status(id))
       if(packet.source.webOnly)return
+      turn.steerBacklog=batch.length<messages.length
       const worker=handle
       turn.offeringSteer=true
       turn.inputs.push({packet,batch,observation:observeInput(worker,conversationId,packet,batch)})

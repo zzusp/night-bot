@@ -58,3 +58,42 @@ test('Router steers the waiting messages together before the previous request ha
  assert.equal(events.length,0)
  assert.equal(h.sent.length,1)
 })
+
+for(const length of [16,31])test(`existing backlog (${length}) drains without another arrival after Pi accepts each batch`,{timeout:nativeTestTimeout(65000)},async t=>{
+ const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
+ const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
+ const groups=Array.from({length:Math.ceil(length/15)},(_,i)=>names.slice(i*15,(i+1)*15))
+ const gates=new Map(groups.map(ids=>[ids[0],{received:Promise.withResolvers(),release:Promise.withResolvers()}]))
+ t.after(()=>{firstRelease.resolve();queryGate.resolve();for(const {release}of gates.values())release.resolve()})
+ let seen=[],closeGate=true
+ const h=await residentRouterHost(t,async request=>{
+  if(!requestTools(request).includes('resident_router_settle'))return {text:'Done'}
+  const es=requestEnvelope(request,'Router 请求：')?.events
+  if(!es?.length)return {text:'Done'}
+  const ids=es.map(e=>e.source.messageId)
+  if(seen.some(e=>e.join(',')===ids.join(',')))return {text:'Done'}
+  seen.push(ids)
+  if(ids[0]==='overflow-start'){started.resolve();await firstRelease.promise}
+  const gate=gates.get(ids[0])
+  if(gate){gate.received.resolve(ids);await gate.release.promise}
+  // For the longer case keep earlier inbox rows pending until the final steer
+  // so the collector really has to page past a fully admitted first page.
+  if(length===31&&ids[0]!==groups.at(-1)[0])return {text:'Done'}
+  return {tool:'resident_router_settle',args:{operationId:'settle-'+ids[0],eventIds:es.map(e=>e.id),noTaskDispositions:es.map(e=>({eventId:e.id,outcome:'not-assigned',sourceQuote:e.source.text,reason:'Fixture read'}))}}
+ },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){if(closeGate&&q.kind==='router.inbox-page'&&q.lane==='foreground'){const page=await store.query(q);queryStarted.resolve();await queryGate.promise;return page}return store.query(q)}})})
+ const hasQueued=()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages()
+ await h.receive(channelMessage('overflow-start'));await queryStarted.promise
+ for(const id of names)await h.receive(channelMessage(id))
+ closeGate=false;queryGate.resolve()
+ await started.promise
+ await eventually(hasQueued,'first steer')
+ firstRelease.resolve()
+ for(const [i,group]of groups.entries()){
+  const gate=gates.get(group[0])
+  assert.deepEqual(await gate.received.promise,group)
+  try{if(i<groups.length-1)await eventually(hasQueued,'next existing batch before the current steer finishes',AbortSignal.timeout(2500))}
+  finally{gate.release.resolve()}
+ }
+ await h.service.whenIdle()
+ assert.deepEqual(seen,[['overflow-start'],...groups])
+})
