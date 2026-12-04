@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {createRouterOperatorAuth,createRouterOperatorHttp} from '../src/channels/router-operator.js'
 import {setImmediate as nextTurn} from 'node:timers/promises'
-import {channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
 import {residentRouterHost} from './fixtures/router-deferred-decisions.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
@@ -878,6 +878,7 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
  await h.service.routerSelfCheck(before.nextAt-1)
  assert.equal(seen.length,0)
  largeEvidence=true
+ await scheduleFixtureReview(h,targets,before.nextAt)
  await h.service.routerSelfCheck(before.nextAt)
  if(interrupted)await paused.promise
  else await eventually(()=>seen.length===4,'the original small group and three retries start before any finishes')
@@ -952,9 +953,12 @@ for(const interruptAt of [null,0,200])test(interruptAt===null?'hourly ledger sca
  try{
    const base=JSON.parse(db.prepare('SELECT body FROM dynamic_tasks WHERE id=?').get(created.taskId).body)
    const insert=db.prepare('INSERT INTO dynamic_tasks(id,body) VALUES (?,?)')
+   const follow=db.prepare('INSERT INTO dynamic_task_progress_followup(task_id,body) VALUES (?,?)')
    for(let i=0;i<205;i++){
      const id='unchanged-'+String(i).padStart(3,'0')
      insert.run(id,JSON.stringify({...base,taskId:id,sessionId:'fixture-'+id,control:'active',status:'active',drained:true,dependenciesReady:false,updatedAt:oldAt,title:id}))
+     follow.run(id,JSON.stringify({conversationId:STANDALONE_SELF_CHECK_SCOPE,
+       taskVersion:[base.requirementRevision,base.controlRevision,base.contextRevision??0],nextAt:oldAt}))
    }
    db.prepare('DELETE FROM dynamic_tasks WHERE id=?').run(created.taskId)
  }finally{db.close()}
@@ -1375,7 +1379,9 @@ test('only delivered standalone work bypasses later self-check; daily curation s
  const task=await h.query('task.get',{taskId})
  const end=Date.parse(task.completion.at)
  await h.service.routerSelfCheck(end-10)
- await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
+ const firstDue=(await h.query('router.self-check.clock')).nextAt
+ await scheduleFixtureReview(h,[taskId],firstDue)
+ await h.service.routerSelfCheck(firstDue)
  await h.service.whenIdle()
  assert.ok(events.at(-1).selfCheck.taskIds.includes(taskId))
  assert.ok((await h.query('task.get',{taskId})).completion.goalDeliveredAt)
@@ -1984,6 +1990,7 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
  assert.equal(workTurns,1)
  await h.service.routerSelfCheck(Date.now())
  const clock=await h.query('router.self-check.clock')
+ await scheduleFixtureReview(h,[created.taskId],clock.nextAt)
  await h.service.routerSelfCheck(clock.nextAt)
  await import('./fixtures/resident-router-host.js').then(x=>x.eventually(()=>workTurns===2,'scheduled wake of existing Work'))
  await h.service.whenIdle()
@@ -2040,6 +2047,7 @@ for(const standalone of [true,false])test('hourly self-check can dispatch one ne
  assert.equal(parent.status,'active')
  await h.service.routerSelfCheck(Date.now())
  const clock=await h.query('router.self-check.clock')
+ await scheduleFixtureReview(h,[created.taskId],clock.nextAt)
  await h.service.routerSelfCheck(clock.nextAt)
  await import('./fixtures/resident-router-host.js').then(x=>x.eventually(()=>attempt===3&&binding,'self-check Work dispatch'))
  await h.service.whenIdle()
@@ -2113,6 +2121,7 @@ test('foreground yield resumes a dispatched self-check without replaying its acc
  assert.equal(workTurns,1)
  await h.service.routerSelfCheck(Date.now())
  const clock=await h.query('router.self-check.clock')
+ await scheduleFixtureReview(h,[taskId],clock.nextAt)
  await h.service.routerSelfCheck(clock.nextAt)
  await submitted.promise
  try{
