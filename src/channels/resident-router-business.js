@@ -1019,7 +1019,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const receipt=await execute(args,exec)
       // Only conclude after settlement succeeds for every admitted source.
       // A partial or rejected settlement still has a live conversation turn.
-      exec.concludeTurn()
+      if(!binding.hasQueuedSteer?.())exec.concludeTurn()
       return receipt
     }
     const receipt=await execute(args,exec)
@@ -1042,7 +1042,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
             operationId:residentOperationId(conversationId,'direct-answer:'+event.id+':'+notice.id),
             noTaskDispositions:[{eventId:event.id,outcome:'handled-inline',sourceQuote:original.text,
               reason:'Router supplied a final direct answer',notificationId:notice.id}]})
-          exec.concludeTurn()
+          if(!binding.hasQueuedSteer?.())exec.concludeTurn()
           return {...receipt,sourceProcessed:true}
         }catch(error){
           // The outbox already accepted this reply. Do not invite another send.
