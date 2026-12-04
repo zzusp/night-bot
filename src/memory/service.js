@@ -79,7 +79,8 @@ export default class NativeMemory extends Service {
         if(task?.taskId===taskPacket.source.taskSession?.taskId){
           state.provenance=this.provenance({agent,task})
           workReadOnly=!!(input.humanReview||input.dialogue||task.archiveRestore?.reviewRequired)
-          workClues=[...(input.handoffs??[]).map(h=>h.text),...(input.updates??[]).map(u=>u.text),task.title,task.objective,task.request,...(input.sources??[]).map(source=>source.text)].filter(text=>typeof text==='string').slice(0,8)
+          // Compact resume packets can omit the original brief; the same-task Router note is already admitted.
+          workClues=[...(input.routerContinuation??[]).slice(-2).reverse().map(note=>note.text),...(input.handoffs??[]).map(h=>h.text),...(input.updates??[]).map(u=>u.text),task.title,task.objective,task.request,...(input.sources??[]).map(source=>source.text)].filter(text=>typeof text==='string').slice(0,8)
         }
       }catch{}
       state.workClues=workClues;state.workReadOnly=workReadOnly
