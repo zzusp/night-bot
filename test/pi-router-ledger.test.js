@@ -1513,7 +1513,7 @@ for(const variant of ['valid','inspection','origin','support'])test('self-check 
  await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,generation:f.generation,taskId:'a',
    taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
    nextStep:{action:'A different actual next step',owner:'Router',expectedAt:new Date(now).toISOString(),estimated:true}})
- await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit'}),/DYNAMIC_TASK_REVISION_STALE/)
  assert.equal((await f.query('task.get',{taskId:'a'})).status,'active')
  assert.equal((await f.query('task.get',{taskId:'b'})).dependenciesReady,false)
 })
