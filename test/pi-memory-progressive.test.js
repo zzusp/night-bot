@@ -100,3 +100,18 @@ test('model search ranks the useful descriptor beyond its result limit without o
  assert.equal(detail.entries[0].text,'BODY_ONLY')
  assert.deepEqual(reads.filter(name=>name.includes('/entries/')),['categories/workflows/entries/change-ticket.md'])
 })
+
+test('Router prompt stays small as hot experiences grow and keeps matching preference hints',async ()=>{
+ const {memory,actor,tools,calls}=fixture(),createdAt=new Date().toISOString()
+ const unrelated=Array.from({length:300},(_,i)=>({id:'note-'+i,key:'note-'+i,topic:'experience',title:'HOT_EXPERIENCE_'+i,summary:'Unrelated action detail.',path:'experience/'+i+'.md',createdAt}))
+ const pref={id:'pref',key:'pref',topic:'preferences',title:'CURRENT_PREFERENCE',summary:'Use concise text.',path:'preferences/pref.md',createdAt,subject:{kind:'actor',actor:'alice-hash'}}
+ const other={...pref,id:'other',key:'other',title:'OTHER_PREFERENCE',subject:{kind:'actor',actor:'bob-hash'}}
+ memory.store={directory:()=>'.',now:Date.now,index:async()=>({revision:1,entries:[pref,other,...unrelated]}),search:async()=>({revision:1,mode:'relevant-index',entries:[unrelated[299]]})}
+ memory.notices=new Map();memory.actorId=()=> 'actor';memory.bindRecallSources(actor,async()=>[{actor:'alice-hash',messageId:'here'}])
+ actor.piSession={sessionManager:{getEntries:()=>[{customType:'night.header',data:{header:{runtimeOwner:'conversation-router'}}}]}}
+ await memory.prepareRun(actor,[],1)
+ const prompt=memory.contexts.get(actor).prompt
+ assert.match(prompt,/CURRENT_PREFERENCE/);assert.doesNotMatch(prompt,/OTHER_PREFERENCE|HOT_EXPERIENCE_/);assert.equal(calls.length,0)
+ const result=await tools.get('memory_search').execute({query:'HOT_EXPERIENCE_299'},{agent:actor})
+ assert.equal(result.entries[0].key,'note-299')
+})

@@ -42,7 +42,7 @@ The root index is plain Markdown, not a JSON envelope. Each line follows
 `- [Title](relative-memory-file.md) — applicability and key conclusion` and links
 directly to an individual memory body. Headings may group entries; there is no
 intermediate category-index lookup. All entries are available through on-demand index tools; only applicable hot descriptors enter the prompt.
-Ordinary prompt assembly does not perform per-request ranking.
+Router only carries hot hints already matched to a current source. Ordinary knowledge and experience stay discoverable through search, independent of their temperature.
 Machine transaction descriptors remain in `scope.json`, not in the index or model
 prompt. Individual memory/source files retain their existing validated envelope
 with format/scope/revision, identity, source IDs, hashes and timestamps. Fact text
@@ -213,7 +213,9 @@ not a claim to erase original chats, backups, vendor logs, or manually copied fi
 1. At prompt preparation, read the complete plain Markdown root index plus private
    transaction descriptors, never every body or candidates file. Every link points
    directly to a specific memory, including entries after the first three of a topic.
-   There is no classification-index navigation. Prompt assembly projects only eligible hot descriptors; ranking happens only when the model searches.
+   There is no classification-index navigation. Router keeps only the hot
+   descriptors matched to current sources, not a catalog of hot experiences;
+   relevance ranking happens only when the model searches.
 2. `memory_index()` lists direct entry links and summaries. A topic argument narrows
    this same index; it does not open a second index file.
 3. `memory_read({path})` accepts the exact relative link target copied from the index,
