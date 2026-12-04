@@ -2228,3 +2228,26 @@ test('exact operator close previews immutable versions, protects assigned work a
  assert.deepEqual(await f.query('notification.list'),beforeNotice)
  assert.equal((await task('unresolved')).status,'completed')
 })
+
+test('explicit successful Work delivers without a second team review; blocked next step remains readable',async t=>{
+ const {completionReplyId,currentOutcomeBinding,completionResultView,isAchievedWorkOutcome}=await import('../src/channels/router-task-context.js')
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,sourceId,generation}=f
+ await f.plan({tasks:['worker','summary'].map(taskId=>({taskId,request:taskId,workRole:'general',reportsFinal:taskId==='summary'})),dependencies:[]})
+ const {binding:workBinding,wakeIds}= (await command('task.claim',{taskId:'worker'})).result
+ await command('task.interrupted',{binding:workBinding,summary:'Unrelated check stopped',technicalFailure:{code:'TASK_PI_PROVIDER_ERROR'}})
+ await command('wake.ack',{binding:workBinding,wakeIds})
+ await command('task.drained',{binding:workBinding})
+ const {event}=await f.complete('summary',{result:{action:'complete',workConclusion:'achieved',summary:'Verified requested result',evidence:['check:ok'],limitations:[]}})
+ assert.equal(isAchievedWorkOutcome(event),true)
+ assert.equal((await query('router.team-outcome',{conversationId,generation,taskId:'summary',eventId:event.id})).needsReview,true)
+ const binding=currentOutcomeBinding(await query('task.get',{taskId:'summary'}),event,conversationId)
+ const notificationId=completionReplyId(conversationId,event.id,sourceId,1)
+ await command('notification.prepare',{notificationId,kind:'router-reply',routerGeneration:generation,requirementRevision:binding.requirementRevision,
+   payload:{conversationId,sourceId,sourceVersion:1,sourceRef:{messageId:'user-order',messageVersion:1,actorId:'alice'},text:'Verified.',completionBinding:binding}})
+ assert.ok(await query('notification.get',{notificationId}))
+ const nextStep={action:'Validate the second entry',owner:'Work',deadline:'2026-12-05T10:00:00+08:00',deadlineEstimated:true}
+ const blocked={action:'blocked',workConclusion:'not-achieved',summary:'Partial result',evidence:[],limitations:[],nextStep}
+ assert.equal(isAchievedWorkOutcome({...event,result:blocked}),false)
+ assert.deepEqual(completionResultView(blocked).nextStep,nextStep)
+ assert.equal(isAchievedWorkOutcome({...event,result:{action:'complete'}}),false)
+})
