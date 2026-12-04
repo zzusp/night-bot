@@ -638,6 +638,13 @@ test('historical review counts archived completions, rejects stale and foreign a
  assert.deepEqual(inFlight.counts,{held:1,pending:1,superseded:1})
  const {result:{event:receipt}}=await f.command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'timed-out',selfCheckBatchMs:0})
  assert.equal(receipt.selfCheck.round,event.id)
+ const unchanged=await f.query('task.get',{taskId:'lookup'})
+ const version=[unchanged.requirementRevision,unchanged.controlRevision,unchanged.contextRevision??0]
+ await assert.rejects(f.command('router.external-progress.follow-up',{...scope,selfCheckEventId:receipt.id,
+  operationId:'failed-lookup-cannot-store-plan',taskId:'lookup',taskVersion:version,
+  nextStep:{action:'Check current evidence',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'external-progress'}}),
+ {code:'ROUTER_HISTORICAL_REVIEW_EVIDENCE_REQUIRED'})
+ assert.equal((await f.query('router.external-progress.timing',{...scope,taskId:'lookup'})).nextStep,undefined)
  await settle(receipt)
  const result=await f.query('router.historical-review.status',{digest,taskId:'lookup'})
  assert.deepEqual(result.counts,{held:1,blocked:1,superseded:1})
@@ -2015,4 +2022,95 @@ test('a held historical item does not block admission of other authorized comple
  assert.deepEqual((await f.query('router.historical-review.status',{digest:old.digest})).counts,{pending:1})
  assert.equal((await f.query('task.get',{taskId:'a'})).status,'completed')
  assert.equal((await f.query('notification.list')).length,0)
+})
+
+test('post-compaction work lookup reads linked tasks, not other or terminal work',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ const nextStep={action:'Check the fixture evidence',owner:'operator',expectedAt:'2027-01-01T10:00:00+08:00',estimated:false}
+ await f.plan({tasks:[
+  {taskId:'a',title:'Verify A',request:'Verify the current A release',objective:'Verify the current A release',groupId:f.conversationId,ownerActorId:'alice',nextStep,followUpAt:'2027-01-01T09:00:00+08:00'},
+  {taskId:'b',title:'Produce B',request:'Produce B',groupId:f.conversationId,ownerActorId:'alice'},
+ ]})
+ const source=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.sourceId===f.sourceId)
+ assert.ok(source)
+ await f.command('task.create',{taskId:'other',groupId:'different-room',conversationId:'different-room',ownerActorId:'alice',request:'Not in the current scope'})
+ const q={conversationId:f.conversationId,eventIds:[source.id]}
+ const work=await f.query('router.compacted-work',q)
+ assert.deepEqual(work.map(task=>task.taskId).sort(),['a','b'])
+ const a=work.find(task=>task.taskId==='a')
+ assert.equal(a.objective,'Verify the current A release')
+ assert.equal(a.owner,'operator')
+ assert.equal(a.nextStep,nextStep.action)
+ assert.equal(a.nextCheckAt,'2027-01-01T01:00:00.000Z')
+ assert.deepEqual(await f.query('router.compacted-work',{...q,conversationId:'different-room'}),[])
+ await f.command('task.control',{taskId:'b',control:'cancelled',expectedControlRevision:1})
+ assert.deepEqual((await f.query('router.compacted-work',q)).map(task=>task.taskId),['a'])
+})
+
+
+test('exact operator close previews immutable versions, protects assigned work and unresolved effects, and persists a no-send receipt',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ const ids=['clear','owned','unresolved','late','uncertain-note']
+ await f.plan({tasks:ids.map(taskId=>({taskId,request:'Verify '+taskId,ownerActorId:'alice',groupId:f.conversationId})),dependencies:[]})
+ for(const id of ids)await f.complete(id,id==='unresolved'?{notification:{destination:f.conversationId,text:'Check pending acceptance'}}:
+  id==='uncertain-note'?{result:{action:'blocked',summary:'Possible prior side effect',limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY'],evidence:[]}}:{})
+ const task=taskId=>f.query('task.get',{taskId})
+ const toTarget=t=>({taskId:t.taskId,scope:f.conversationId,completionCommandId:t.completion.commandId,
+  expectedRequirementRevision:t.requirementRevision,expectedControlRevision:t.controlRevision,
+  expectedContextRevision:t.contextRevision??0,expectedRunSequence:t.runSequence??0,expectedLeaseEpoch:t.leaseEpoch??0})
+ const reason='The operator confirmed that the original records contain no identifiable owner for a follow-up.'
+ const check=(items,explanation=reason)=>f.query('router.historical-close.check',{items,reason:explanation})
+ const apply=(preview,items,explanation=reason)=>f.command('router.historical-close.start',{digest:preview.digest,items,reason:explanation})
+ const plan=async id=>{
+  const t=await task(id)
+  await f.command('router.external-progress.follow-up',{...scope,taskId:id,operationId:'assign-'+id,
+    taskVersion:[t.requirementRevision,t.controlRevision,t.contextRevision??0],
+    nextStep:{action:'Review acceptance record',owner:'Existing workline',expectedAt:'2099-01-01T00:00:00Z',estimated:true}})
+ }
+ await plan('owned')
+ const existing=(await f.query('notification.list'))[0]
+ await f.command('notification.start',{notificationId:existing.id})
+ await f.reopen()
+ const before=await task('clear'),beforeNotice=await f.query('notification.list')
+ assert.equal(beforeNotice[0].state,'unknown')
+ const [clear,owned,unresolved,late,uncertain]=await Promise.all(ids.map(async id=>toTarget(await task(id))))
+ const whole=await check([clear,owned,unresolved,uncertain])
+ assert.deepEqual(whole.counts,{eligible:1,'owner-or-wait-present':1,'unresolved-effect':2})
+ await assert.rejects(apply(whole,[clear,owned,unresolved,uncertain]),{code:'ROUTER_HISTORICAL_CLOSE_INELIGIBLE'})
+ assert.deepEqual(await task('clear'),before,'preview and refused batch never change tasks')
+ const wrongScope={...clear,scope:'foreign-channel'},wrongVersion={...clear,expectedLeaseEpoch:clear.expectedLeaseEpoch+1}
+ assert.deepEqual((await check([wrongScope])).counts,{'not-current':1})
+ assert.deepEqual((await check([wrongVersion])).counts,{'not-current':1})
+ const latePreview=await check([late]);assert.equal(latePreview.counts.eligible,1)
+ await plan('late')
+ await assert.rejects(apply(latePreview,[late]),{code:'ROUTER_HISTORICAL_CLOSE_STALE'})
+ const candidate=await check([clear])
+ const old=await f.query('router.historical-review.check',{taskIds:[clear.taskId]})
+ await f.command('router.historical-review.start',{taskIds:[clear.taskId],digest:old.digest})
+ assert.deepEqual((await check([clear])).counts,{'active-review':1})
+ await assert.rejects(apply(candidate,[clear]),{code:'ROUTER_HISTORICAL_CLOSE_STALE'})
+ const review=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.selfCheck?.historicalReview?.digest===old.digest)
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ await f.command('router.shared.adopt',{conversationId:f.conversationId,sessionId:GLOBAL_ROUTER_SESSION,expectedId:'router-generation-one',expectedGeneration:f.generation,eventIds:[]})
+ await f.command('router.shared.hold',{...scope,sessionId:GLOBAL_ROUTER_SESSION,eventIds:[review.id],packetId:'old-history-review-packet'})
+ const held=()=>f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[review.id]})
+ const priorHold=await held()
+ assert.ok(priorHold[0].sharedHold)
+ assert.deepEqual(await check([clear]),candidate)
+ await assert.rejects(apply(candidate,[clear],'A different authorized reason.'),{code:'ROUTER_HISTORICAL_CLOSE_STALE'})
+ const {result:receipt}=await apply(candidate,[clear])
+ assert.equal(receipt.counts.closed,1)
+ const closed=await task('clear')
+ assert.equal(closed.status,'closed');assert.equal(closed.closeKind,'not-pursuing')
+ assert.equal(closed.closeReason,reason);assert.equal(closed.controlRevision,before.controlRevision+1)
+ assert.deepEqual(closed.completion,before.completion);assert.deepEqual(closed.sourceRefs,before.sourceRefs)
+ assert.deepEqual(await f.query('notification.list'),beforeNotice)
+ assert.deepEqual(await held(),priorHold,'explicit close leaves the old held packet and its receipt unchanged')
+ await f.reopen()
+ assert.deepEqual(await f.query('router.historical-close.status',{digest:candidate.digest}),receipt)
+ assert.deepEqual((await apply(candidate,[clear])).result,receipt)
+ assert.deepEqual(await task('clear'),closed)
+ assert.equal((await task('owned')).status,'completed')
+ assert.equal((await task('unresolved')).status,'completed')
+ assert.equal((await task('late')).status,'completed')
 })
