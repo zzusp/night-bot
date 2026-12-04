@@ -127,3 +127,19 @@ for(const [title,fileName,original] of [
  await assert.rejects(readFile(join(root,'data/memory/v2/bot/index.md')),{code:'ENOENT'})
  assert.deepEqual(await readFile(path),bytes)
 })
+
+test('a coupled attachment update verifies the exact linked knowledge version source too',async t=>{
+ const {root,path,result}=await setup(t)
+ const store=openSharedResources({dbPath:path,instanceId:'fixture'}),bytes=Buffer.from('# Replacement fixture\n')
+ try{
+  store.execute({actorId:'operator',conversationId:'scope'},{
+   action:'update',kind:'file',id:result.file.id,expectedVersion:1,name:result.name,fileName:'fixture.md',knowledge:{id:result.id,expectedVersion:1}
+  },{source:{kind:'fixture',sourceId:'updated-file-fact',version:1},operation:'couple-update',file:{size:bytes.length,*chunks(){yield bytes}}})
+ }finally{store.close()}
+ const ledger=new DatabaseSync(join(root,'data/state/tasks.sqlite'))
+ try{ledger.prepare('INSERT INTO dynamic_sources VALUES(?,?)').run('updated-file-fact',JSON.stringify({version:1,groupId:'fixture',messageId:'update-fact',retracted:true}))}finally{ledger.close()}
+ const plan=await migrateKnowledgeToMemory(root)
+ assert.equal(plan.withheldSourceVersions,2)
+ assert.equal(plan.memoryEntries,1)
+ assert.equal(plan.referencedAndCurrentFiles,0)
+})

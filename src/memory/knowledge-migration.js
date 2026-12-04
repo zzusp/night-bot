@@ -32,9 +32,9 @@ const pathFor=file=>'materials/'+file.sha256+suffix(file.fileName)
 const markdownName=value=>value.replace(/[[\]\\]/g,'\\$&')
 function publishedSources(db,taskDb){
  const candidates=new Map()
- for(const row of db.prepare("SELECT source,result FROM shared_audit WHERE action IN ('publish','update','import') ORDER BY sequence DESC").iterate()){
+ for(const row of db.prepare("SELECT source,result FROM shared_audit WHERE action IN ('publish','update','import','publish-import-file','publish-import-knowledge') ORDER BY sequence DESC").iterate()){
   const result=JSON.parse(row.result),source=JSON.parse(row.source)
-  for(const ref of [result,result.file]){
+  for(const ref of [result,result.file,result.knowledge]){
    if(!ref?.id||!Number.isSafeInteger(ref.version))continue
    const key=ref.id+':'+ref.version
    if(!candidates.has(key))candidates.set(key,source)
@@ -42,7 +42,8 @@ function publishedSources(db,taskDb){
  }
  return value=>{
   const source=candidates.get(value.id+':'+value.version)
-  if(!source?.sourceId)return true
+  if(!source)return false
+  if(!source.sourceId)return !['channel','message'].includes(source.kind)
   if(!taskDb)return false
   const row=taskDb.prepare("SELECT body FROM dynamic_sources WHERE id=?").get(source.sourceId)
   if(!row)return false
