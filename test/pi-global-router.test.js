@@ -1350,25 +1350,23 @@ test('operator may explicitly resume the exact committed global checkpoint, not 
  assert.equal(await h.query('router.inbox-count',{conversationId}),0)
 })
 
-test('only delivered standalone work bypasses later self-check; daily curation still reads the original completion',{timeout:nativeTestTimeout(45000)},async t=>{
+test('only delivered standalone work is excluded from historical review; daily curation still reads the original completion',{timeout:nativeTestTimeout(45000)},async t=>{
  const events=[],reviewed=[]
- let taskId,marked=false
+ let taskId,completionCommandId,marked=false
  const h=await residentRouterHost(t,body=>{
   if(requestText(body).join('\n').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))
    return {text:'{"summary":"The completed fixture meets the objective.","limitations":[]}'}
   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
   if(input){
    if(last==='resident_router_settle')return {text:'Settled'}
-   if(!last){
-    const row=input.events[0]
-    if(row.kind==='router.self-check'){
-     events.push(row)
-     if(row.selfCheck.taskIds.includes(taskId))return call('resident_self_check_review',{eventId:row.id,taskIds:[taskId]})
-    }
-    if(row.kind==='router.self-check.completed'&&!marked){
-     marked=true
-     return call('resident_task_delivered',{eventId:row.id,taskId})
-    }
+   const row=input.events.find(event=>event.selfCheck?.historicalReview)
+   if(row?.kind==='router.self-check'&&!last){
+    events.push(row)
+    return call('resident_self_check_tasks',{eventId:row.id})
+   }
+   if(row&&last==='resident_self_check_tasks'&&!marked){
+    marked=true
+    return call('resident_task_delivered',{eventId:row.id,taskId,completionCommandId})
    }
    return settle(input)
   }
@@ -1378,17 +1376,22 @@ test('only delivered standalone work bypasses later self-check; daily curation s
  await h.service.whenIdle()
  const task=await h.query('task.get',{taskId})
  const end=Date.parse(task.completion.at)
- await h.service.routerSelfCheck(end-10)
- const firstDue=(await h.query('router.self-check.clock')).nextAt
- await scheduleFixtureReview(h,[taskId],firstDue)
- await h.service.routerSelfCheck(firstDue)
- await h.service.whenIdle()
- assert.ok(events.at(-1).selfCheck.taskIds.includes(taskId))
- assert.ok((await h.query('task.get',{taskId})).completion.goalDeliveredAt)
- const reviewedRounds=events.length
+ completionCommandId=task.completion.commandId
+ await h.service.routerSelfCheck(Date.now())
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
  await h.service.whenIdle()
- assert.equal(events.length,reviewedRounds,'delivery leaves no reason to wake Router again')
+ assert.equal(await h.query('router.inbox-count',{conversationId:STANDALONE_SELF_CHECK_SCOPE}),0,
+  'the routine tick does not pick up a standalone completion with no follow-up')
+ const scope={taskIds:[taskId]}
+ const before=await h.service.historicalRouterReview({action:'check',...scope})
+ assert.deepEqual(before.counts,{pending:1})
+ await h.service.historicalRouterReview({action:'start',digest:before.digest,...scope})
+ await eventually(async()=>Boolean((await h.query('task.get',{taskId})).completion.goalDeliveredAt),
+  'standalone historical review records the verified result')
+ await h.service.whenIdle()
+ assert.ok(events.some(event=>event.selfCheck.taskIds.includes(taskId)))
+ const after=await h.service.historicalRouterReview({action:'check',...scope})
+ assert.deepEqual(after.counts,{'already-delivered':1})
  const reflection=h.host.ctx.reflection
  reflection.review=async(source,event)=>{assert.equal(await source.validate(),true);reviewed.push(event);return true}
  const cutoff=Date.now(),opt={day:new Date(cutoff).toISOString().slice(0,10),timezone:'UTC',cutoff,after:end-1,firstReviewDay:'2026-01-01'}
