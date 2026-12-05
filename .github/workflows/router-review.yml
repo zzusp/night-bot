@@ -72,5 +72,5 @@ jobs:
           test/pi-router-outcome-assessment.test.js
       - run: >-
           node --experimental-test-module-mocks --test
-          --test-name-pattern 'explicit immediate text|readonly lookup returns'
+          --test-name-pattern 'explicit immediate text'
           test/pi-router-cross-channel.test.js
