@@ -2680,3 +2680,38 @@ test('only the authenticated local operator can preview and apply an exact compl
  assert.deepEqual(h.sent,[])
 
 })
+
+test('mixed Router batch selects each explicit continuation receipt instead of the unrelated patrol',async()=>{
+ const {isRouterPreexecutionFailure}=await import('../src/runtime/router-preexecution-proof.js')
+ const registered=new Map(),tools={register:t=>registered.set(t.name,t),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const outcome={id:'outcome',kind:'task.completed',taskId:'a',state:'pending'}
+ const reminder={id:'reminder',kind:'router.self-check.completed',state:'pending',
+   selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:0}]}}
+ const unrelated={id:'unrelated',kind:'router.self-check',state:'pending',selfCheck:{taskIds:['b']}}
+ const oldHeld={...reminder,id:'held-reminder',sharedHold:{code:'uncertain'}}
+ const events=[outcome,reminder,unrelated,oldHeld],applied=[],continued=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:
+     kind==='task.get'?{taskId:'a',groupId:'room',sourceRefs:['original'],metadata:{outcomeOriginId:'original'}}:
+     kind==='source.get'?{sourceId:'original',groupId:'room',version:1}:null,
+   applyTaskAction:async args=>{applied.push(args);return {result:{status:'accepted'}}},
+   continueStandaloneSelfCheck:async args=>{continued.push(args);return {result:{status:'accepted'}}},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(e=>e.id)}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const args={operationId:'continue-a',kind:'reopen',taskId:'a',expectedRequirementRevision:1,expectedControlRevision:1,
+   expectedContextRevision:0,sameGoal:true,continuation:'Run only the outstanding verification.'}
+ const run=x=>registered.get('resident_task_action').execute({...args,...x},exec)
+ await run({continuationOutcomeId:'outcome'})
+ await run({selfCheckEventId:'reminder'})
+ assert.deepEqual(applied.map(x=>x.continuation),[{eventId:'outcome',text:args.continuation,expectedContextRevision:0}])
+ assert.deepEqual(continued.map(x=>[x.eventId,x.expectedContextRevision]),[['reminder',0]])
+ for(const [extra,code] of [[{continuationOutcomeId:'reminder'},'ROUTER_OUTCOME_CONTINUATION_SCOPE'],
+    [{selfCheckEventId:'held-reminder'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
+    [{selfCheckEventId:'unrelated'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
+    [{selfCheckEventId:'reminder',continuationOutcomeId:'outcome'},'ROUTER_CONTINUATION_SOURCE_CONFLICT']])
+   await assert.rejects(run(extra),error=>error.code===code&&isRouterPreexecutionFailure(error))
+ assert.equal(applied.length,1)
+ assert.equal(continued.length,1)
+})
