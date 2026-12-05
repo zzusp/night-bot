@@ -35,6 +35,28 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
     throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
    return from
  }
+ const boundPrivateTarget=(payload,receipt,{to,principal})=>{
+  const from=ready(channels.groupContext(payload.conversationId))
+  if(from.context.type!=='chat'||!from.directoryDirectRecallNamespace||
+     from.directoryDirectRecallNamespace!==to.directoryDirectRecallNamespace||
+     principal!==to.identity||from.identity!==to.identity||
+     !receipt.conversationId||receipt.conversationId!==from.context.conversationId)
+   throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
+  return from
+ }
+ const privateRecipientScope=(recipient,requester)=>{
+  if(requester.principal!==requester.to.identity)
+   throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
+  const normal=x=>x?.trim().normalize('NFKC').toLowerCase()
+  const target=normal(recipient)
+  const matches=(channels.routerDeliveryTargets?.()??[]).filter(x=>x.conversationType==='chat'&&
+   [x.channelId,x.channelName,x.conversationName].some(value=>normal(value)===target))
+  if(matches.length!==1)throw failure('CHANNEL_CORRECTION_RECIPIENT_UNRESOLVED')
+  const binding=ready(channels.groupContext(matches[0].scopeId))
+  if(binding.identity!==requester.to.identity||binding.directoryDirectRecallNamespace!==requester.to.directoryDirectRecallNamespace)
+   throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
+  return matches[0]
+ }
  const correct=async function({source,notificationId,messageId,action,text,recipientActorIds,generation},exec,validate){
   if(!['edit','recall','recall-and-resend'].includes(action))throw failure('CHANNEL_CORRECTION_INVALID')
   const old=await find({notificationId,messageId})
@@ -57,8 +79,10 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
   }else{
    const origin=payload.sourceId&&await query('source.get',{sourceId:payload.sourceId})
    from=ready(channels.groupContext(oldGroup))
+   const senderRecall=action==='recall'&&principal===to.identity&&from.context.type==='chat'
+   if(senderRecall)boundPrivateTarget(payload,receipt,{to,principal})
    if(!origin||origin.groupId!==oldGroup||!principal||from.identity!==to.identity
-      ||from.context.participants[origin.actorId]!==principal||action==='edit'&&oldGroup!==target)
+      ||!senderRecall&&from.context.participants[origin.actorId]!==principal||action==='edit'&&oldGroup!==target)
     throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
    if(receipt.conversationId&&receipt.conversationId!==from.context.conversationId)
     throw failure('CHANNEL_CORRECTION_RECEIPT_MISMATCH')
@@ -94,6 +118,10 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
     throw failure('CHANNEL_CORRECTION_RECONCILE_REQUIRED')
    const save=async state=>{rows[selection]={state,digest,at:new Date().toISOString()};await atomicWrite(file,JSON.stringify(rows)+'\n')}
    if(!prior){
+    const retractionScope=action==='recall'&&(channels.routerDeliveryTargets?.()??[])
+      .filter(x=>x.conversationType==='chat'&&x.conversationId===receipt.conversationId)
+    if(retractionScope?.length===1&&await query('notification.private-retraction',{scopeId:retractionScope[0].scopeId,messageId:receipt.messageId}))
+      return {state:'recalled',notificationId}
     if(await channels.transportCall('readCorrectionTarget',old,{messageId:receipt.messageId})!==true)
       throw failure('CHANNEL_CORRECTION_TARGET_UNCONFIRMED')
     await validate()
@@ -118,22 +146,27 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
  }
  // Directory sends have no inbound subscription. Only the authenticated
  // recipient can resolve their receipts, and no private body is returned.
- correct.lookupDirectReceipt=async({source,notificationId,messageId,keyword,limit=5})=>{
+ correct.lookupDirectReceipt=async({source,notificationId,messageId,keyword,recipient,offset=0,limit=5})=>{
   let requester
   try{requester=authenticate(source)}catch{return undefined}
   if(!requester.principal||!requester.to.directoryDirectRecallNamespace)return undefined
-  const project=old=>{
+  const target=recipient?privateRecipientScope(recipient,requester):undefined
+  const project=async old=>{
    const payload=old?.payload,receipt=old?.receipt
-   if(old?.kind!=='cross-channel-reply'||old.state!=='delivered'||!payload?.directRecipient||
+   const direct=old?.kind==='cross-channel-reply'&&payload?.directRecipient
+   const bound=['router-reply','platform-reply'].includes(old?.kind)&&target?.scopeId===payload?.conversationId
+   if((!direct&&!bound)||old.state!=='delivered'||
       !receipt?.messageId||!payload.conversationId||payload.artifact||payload.artifactFiles?.length||
       payload.taskDelivery||payload.audience==='operator')return undefined
-   try{directTarget(payload,receipt,requester)}catch{return undefined}
+   if(target&&receipt.conversationId!==target.conversationId)return undefined
+   try{if(direct)directTarget(payload,receipt,requester);else boundPrivateTarget(payload,receipt,requester)}catch{return undefined}
+   const retracted=target&&await query('notification.private-retraction',{scopeId:target.scopeId,messageId:receipt.messageId})
    const sentAt=receipt.sentAt??receipt.observedAt??old.updatedAt
-   return {state:'delivered',notificationId:old.id,messageId:receipt.messageId,correction:'recall',...sentAt?{sentAt}:{}}
+   return {state:retracted?'recalled':'delivered',notificationId:old.id,messageId:receipt.messageId,...!retracted?{correction:'recall'}:{},...sentAt?{sentAt}:{}}
   }
   if(notificationId!==undefined||messageId!==undefined)return project(await find({notificationId,messageId}))
   if(keyword!==undefined&&(typeof keyword!=='string'||!keyword.trim()||keyword.length>160)||
-     !Number.isSafeInteger(limit)||limit<1||limit>10)throw failure('CHANNEL_CORRECTION_LOOKUP_INVALID')
+     !Number.isSafeInteger(limit)||limit<1||limit>10||!Number.isSafeInteger(offset)||offset<0||offset>10000||offset&&!target)throw failure('CHANNEL_CORRECTION_LOOKUP_INVALID')
   // A verified sender can search their own sent receipts by an explicit keyword.
   const senderAccount=requester.principal===requester.to.identity
   if(senderAccount&&!keyword?.trim())return {rows:[]}
@@ -143,8 +176,8 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
       transport.correctionIdentity?.()===requester.to.identity&&transport.canSend?.()!==false)
     channelIds.push(channelId)
   }
-  const rows=await query('notification.directory-direct-receipts',{channelIds,accountId:requester.to.identity,...senderAccount?{}:{peerId:requester.principal},keyword:keyword?.trim(),limit})
-  return {rows:rows.map(project).filter(Boolean)}
+  const rows=await query('notification.directory-direct-receipts',{channelIds,accountId:requester.to.identity,...senderAccount?{}:{peerId:requester.principal},keyword:keyword?.trim(),limit,...target?{scopeId:target.scopeId,conversationId:target.conversationId,offset}:{}})
+  return {rows:(await Promise.all(rows.slice(0,limit).map(project))).filter(Boolean),...target&&rows.length>limit?{nextOffset:offset+limit}:{}}
  }
  return correct
 }
