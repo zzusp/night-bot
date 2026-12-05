@@ -2741,11 +2741,15 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
           AND json_extract(body,'$.payload.artifact') IS NULL
           AND COALESCE(json_array_length(body,'$.payload.artifactFiles'),0)=0
           AND json_extract(body,'$.payload.taskDelivery') IS NULL
-          AND (? = '' OR instr(lower(json_extract(body,'$.payload.text')),lower(?))>0)
+          AND (? = '' OR instr(lower(json_extract(body,'$.payload.text')),lower(?))>0
+            OR (? IS NOT NULL AND EXISTS(SELECT 1 FROM dynamic_sources origin
+               WHERE origin.id=json_extract(dynamic_notifications.body,'$.payload.sourceId')
+                 AND json_extract(origin.body,'$.groupId')=?
+                 AND instr(lower(json_extract(origin.body,'$.text')),lower(?))>0)))
           ORDER BY COALESCE(json_extract(body,'$.receipt.sentAt'),json_extract(body,'$.receipt.observedAt'),json_extract(body,'$.updatedAt')) DESC, id
           LIMIT ? OFFSET ?`,
         [JSON.stringify(q.channelIds??[]),text(q.accountId,'accountId'),q.peerId??null,q.peerId??null,
-          q.conversationId??null,q.conversationId??null,q.scopeId??null,q.scopeId??null,q.conversationId??null,q.keyword??'',q.keyword??'',Math.min(10,Math.max(1,q.limit??5))+(q.scopeId?1:0),q.scopeId?Math.max(0,Math.min(10000,q.offset??0)):0])
+          q.conversationId??null,q.conversationId??null,q.scopeId??null,q.scopeId??null,q.conversationId??null,q.keyword??'',q.keyword??'',q.scopeId??null,q.scopeId??null,q.keyword??'',Math.min(10,Math.max(1,q.limit??5))+(q.scopeId?1:0),q.scopeId?Math.max(0,Math.min(10000,q.offset??0)):0])
       else if (q.kind === 'notification.list') value = (q.taskId ? taskRows('dynamic_notifications', q.taskId) : all('dynamic_notifications')).filter(item => (!q.taskId || item.taskId === q.taskId) && (!q.groupId || item.payload?.conversationId === q.groupId) && (!q.state || item.state === q.state))
       else if (q.kind === 'legacy.list') value = all('dynamic_legacy_blockers')
       else if (q.kind === 'resource.list') value = db.prepare('SELECT resource_key AS resourceKey,holder FROM dynamic_resource_locks ORDER BY resource_key').all()
