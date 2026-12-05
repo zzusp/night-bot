@@ -26,13 +26,14 @@ async function fixture(t){
   }}
  const query=async(method,args)=>{
   if(method==='source.get'&&args.sourceId==='original')return state.origin
+  if(method==='notification.directory-direct-receipts'){assert.equal(args.accountId,'bot-account');assert.equal(args.peerId,undefined);assert.equal(args.keyword,'catalog');return [record]}
   if(method==='notification.get'&&args.notificationId===record.id)return record
   if(method==='notification.by-message-id'&&args.messageId===record.receipt.messageId)return [record]
   assert.fail('unexpected query '+method)
  }
  const correct=createMessageCorrection({channels,query,stateDirectory,prepareReply:()=>assert.fail('must not resend')})
  const request={source:{groupId:'ingress',actorId:'requester',sourceId:'request',version:1},action:'recall',notificationId:record.id}
- return {record,state,calls,recall:(options={})=>correct({...request,...options},{},async()=>{})}
+ return {record,state,calls,lookup:(options={})=>correct.lookupDirectReceipt({source:request.source,...options}),recall:(options={})=>correct({...request,...options},{},async()=>{})}
 }
 test('directory DM recalls the exact bot-authored receipt without a subscribed destination and deduplicates retries',async t=>{
  const {recall,calls}=await fixture(t)
@@ -52,6 +53,14 @@ test('directory DM rejects other peers, switched accounts, non-private targets a
  record.receipt.conversationId=undefined;await assert.rejects(recall(),/CHANNEL_CORRECTION_RECEIPT_MISMATCH/)
  record.receipt.conversationId='wrong-thread';await assert.rejects(recall(),/CHANNEL_CORRECTION_RECEIPT_MISMATCH/)
  assert.deepEqual(calls,[])
+})
+test('sending account owner can recall its own DM addressed to a different peer, from its verified group',async t=>{
+ const {state,lookup,recall,calls}=await fixture(t)
+ state.principal='bot-account'
+ assert.deepEqual(await lookup(),{rows:[]})
+ assert.equal((await lookup({keyword:'catalog'})).rows[0].messageId,'sent-message')
+ assert.equal((await recall()).state,'recalled')
+ assert.deepEqual(calls,['readCorrectionTarget','correctMessage'])
 })
 test('original requester can undo a send to the wrong peer only with an exact receipt',async t=>{
  const {recall,calls,state,record}=await fixture(t)
