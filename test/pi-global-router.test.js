@@ -2057,26 +2057,15 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
  const sessions=new Set(),nextStep='The related Work registered the candidate. Run its offline regression while awaiting online acceptance.'
  let applied
  const h=await residentRouterHost(t, async body=>{
-  if(requestText(body).join('\n').includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))
-   return {text:'{"summary":"The alternative fixture is now available; verify it in the same task.","limitations":[]}'}
   const router=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
   if(router){
-   const prompt=requestText(body).join('\n')
    if(last==='resident_router_settle')return {text:'Settled'}
-   const row=router.events[0]
-   if(row.kind==='router.self-check'&&!last&&row.selfCheck.taskIds.includes(taskId)){
-    assert.match(prompt,/初查没有动作所需的回报，不调用 resident_task_action/)
-    return call('resident_self_check_review',{eventId:row.id,taskIds:[taskId]})
-   }
-   if(row.kind==='router.self-check.completed'&&!last&&!resumeAsked){
-    assert.match(prompt,/关联工作线最新回执及已有通知/)
-    assert.match(prompt,/能在当前授权内自己验证、补证或完成的，先用现有工具处理/)
-    assert.match(prompt,/启动、发状态或相同阻塞不算/)
-    assert.match(prompt,/不要只按耗时自动停止、重派或追问/)
+   const row=router.events.find(event=>event.taskId===taskId&&event.selfCheck?.taskReminder)
+   if(row&&!last&&!resumeAsked){
     resumeAsked=true
-    const [snap]=row.lookupResult.snapshots
+    const [requirementRevision,controlRevision,contextRevision]=row.selfCheck.taskReminder.version
     return call('resident_task_action',{operationId:'single-audit-wake',kind:status==='active'?'resume':'reopen',...status==='completed'?{sameGoal:true}:{},taskId,selfCheckEventId:row.id,continuation:nextStep,
-      expectedRequirementRevision:snap.requirementRevision,expectedControlRevision:snap.controlRevision})
+      expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision,expectedContextRevision:contextRevision})
    }
    return settle(router)
   }
@@ -2106,6 +2095,9 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
  await h.service.routerSelfCheck(Date.now())
  const clock=await h.query('router.self-check.clock')
  await scheduleFixtureReview(h,[created.taskId],clock.nextAt)
+ await h.service.routerSelfCheck(clock.nextAt-1)
+ await h.service.whenIdle()
+ assert.equal(workTurns,1,'never reopen a task before its confirmed due time')
  await h.service.routerSelfCheck(clock.nextAt)
  await import('./fixtures/resident-router-host.js').then(x=>x.eventually(()=>workTurns===2,'scheduled wake of existing Work'))
  await h.service.whenIdle()
@@ -2116,6 +2108,9 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
  assert.equal(done.runSequence,initial.runSequence+(status==='completed'?1:0))
  assert.equal(applied?.length,1);assert.equal(applied[0].text,nextStep)
  assert.equal(sessions.size,1)
+ await h.service.routerSelfCheck(clock.nextAt+60_000)
+ await h.service.whenIdle()
+ assert.equal(workTurns,2,'a later tick cannot replay the same continuation')
  assert.deepEqual(h.sent,[])
 })
 
