@@ -143,9 +143,11 @@ async function ensureAttachment(db,dir,file,{apply,replay}){
 }
 function structuredImport(text){
  if(isStructuredMemory(text))return text
- const rendered='Summary: '+text+'\n\n**Why:** Imported from an existing knowledge record; no extra factual inference.\n\n**How to apply:** Use within the original subject and scope. Check the current authoritative source before applying time-sensitive information.'
- if(!isStructuredMemory(rendered))fail('MEMORY_STRUCTURE_INVALID')
- return rendered
+ const guidance='\n\n**Why:** Imported from an existing knowledge record; no extra factual inference.\n\n**How to apply:** Use within the original subject and scope. Check the current authoritative source before applying time-sensitive information.'
+ const rendered='Summary: '+text+guidance
+ if(isStructuredMemory(rendered))return rendered
+ // Keep literal Markdown readable, but disambiguate headings belonging to the old record.
+ return 'Summary: Original knowledge record.\n\n'+text.split('\n').map(line=>'> '+line).join('\n')+guidance
 }
 
 // Repair only the old knowledge import format; preserve text, evidence and links.

@@ -169,3 +169,19 @@ test('repairs earlier plain imported entries without touching provenance, text, 
  assert.equal((await normalizeImportedKnowledge(store)).count,0)
  assert.equal((await migrateKnowledgeToMemory(root,{apply:true,expectedDigest:first.sourceDigest})).status,'applied')
 })
+
+test('old headings and leading blank lines do not block importing the catalog',async t=>{
+ const {root,path}=await setup(t),old='\nSummary: Existing summary\n\n**Why:** A source heading.'
+ const oldStore=openSharedResources({dbPath:path,instanceId:'fixture'})
+ oldStore.execute({actorId:'operator',conversationId:'scope'},{action:'publish',kind:'knowledge',name:'Headings in legacy text',indexPath:['Engineering'],body:old},{source:{kind:'fixture'},operation:'publish-headings'})
+ oldStore.close()
+ const plan=await migrateKnowledgeToMemory(root)
+ await migrateKnowledgeToMemory(root,{apply:true,expectedDigest:plan.sourceDigest})
+ const store=new MarkdownMemoryStore(join(root,'data/memory'))
+ const row=(await store.index(scope)).entries.find(e=>e.title==='Headings in legacy text')
+ const record=(await store.read(scope,{path:row.path})).entries[0]
+ assert.equal(isStructuredMemory(record.text),true)
+ assert.match(record.text,/^> Summary: Existing summary$/m)
+ assert.match(record.text,/^> \*\*Why:\*\* A source heading\.$/m)
+ assert.equal((await store.index(scope)).entries.length,3)
+})
