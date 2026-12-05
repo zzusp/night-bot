@@ -25,6 +25,7 @@ async function fixture(t){
    return {...record.receipt,recalled:state.recalled}
   }}
  const query=async(method,args)=>{
+  if(method==='source.get'&&args.sourceId==='original')return state.origin
   if(method==='notification.get'&&args.notificationId===record.id)return record
   if(method==='notification.by-message-id'&&args.messageId===record.receipt.messageId)return [record]
   assert.fail('unexpected query '+method)
@@ -51,6 +52,16 @@ test('directory DM rejects other peers, switched accounts, non-private targets a
  record.receipt.conversationId=undefined;await assert.rejects(recall(),/CHANNEL_CORRECTION_RECEIPT_MISMATCH/)
  record.receipt.conversationId='wrong-thread';await assert.rejects(recall(),/CHANNEL_CORRECTION_RECEIPT_MISMATCH/)
  assert.deepEqual(calls,[])
+})
+test('original requester can undo a send to the wrong peer only with an exact receipt',async t=>{
+ const {recall,calls,state,record}=await fixture(t)
+ state.principal='actual-requester'
+ record.payload.crossChannelRequest={sourceId:'original'}
+ state.origin={groupId:'elsewhere',actorId:'requester'}
+ await assert.rejects(recall(),/CHANNEL_CORRECTION_SOURCE_MISMATCH/)
+ state.origin.groupId='ingress'
+ assert.equal((await recall()).state,'recalled')
+ assert.deepEqual(calls,['readCorrectionTarget','correctMessage'])
 })
 test('directory DM does not edit or resend and will not recall without confirmed original identity',async t=>{
  const {recall,calls,state}=await fixture(t)

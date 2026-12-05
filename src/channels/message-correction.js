@@ -23,7 +23,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
   const principal=Object.hasOwn(participants,source.actorId)?participants[source.actorId]:undefined
   return {to,principal}
  }
- const directTarget=(payload,receipt,{to,principal})=>{
+ const directTarget=(payload,receipt,{to,principal},originalRequester=false)=>{
    const direct=payload.directRecipient
    const destination=payload.channelDestination
    if(destination?.type!=='chat'||!destination.channelId||!destination.conversationId||
@@ -31,7 +31,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
     throw failure('CHANNEL_CORRECTION_RECEIPT_MISMATCH')
    const from=ready(destination)
    if(!from.directoryDirectRecallNamespace||from.directoryDirectRecallNamespace!==to.directoryDirectRecallNamespace||
-      !principal||principal!==direct.peerId||!direct.accountId||direct.accountId!==from.identity||from.identity!==to.identity)
+      !principal||!direct.peerId||(!originalRequester&&principal!==direct.peerId)||!direct.accountId||direct.accountId!==from.identity||from.identity!==to.identity)
     throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
    return from
  }
@@ -48,9 +48,12 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
   let from
   if(direct){
    // Directory deliveries have no subscribed source conversation. Authorize
-   // only the exact recipient on the same verified channel account.
+   // the exact recipient or original requester for a known send receipt.
    if(action!=='recall')throw failure('CHANNEL_CORRECTION_DIRECT_RECALL_ONLY')
-   from=directTarget(payload,receipt,{to,principal})
+   const originId=payload.crossChannelRequest?.sourceId
+   const origin=principal!==payload.directRecipient.peerId&&originId?await query('source.get',{sourceId:originId}):undefined
+   const originalRequester=origin?.groupId===source.groupId&&origin.actorId===source.actorId
+   from=directTarget(payload,receipt,{to,principal},originalRequester)
   }else{
    const origin=payload.sourceId&&await query('source.get',{sourceId:payload.sourceId})
    from=ready(channels.groupContext(oldGroup))
