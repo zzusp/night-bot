@@ -91,6 +91,8 @@ test('named private batch covers ordinary replies and previously retracted direc
  assert.deepEqual(second.rows.map(x=>[x.notificationId,x.state]),[['prior','recalled']])
  assert.equal((await correct({source,notificationId:'prior',action:'recall'},{},async()=>{})).state,'recalled')
  assert.equal((await correct({source,notificationId:'active',action:'recall'},{},async()=>{})).state,'recalled')
+ assert.equal((await correct.lookupDirectReceipt({source,recipient:'Person',keyword:'catalog'})).rows[0].state,'recalled')
+ assert.equal((await correct({source:{...source,sourceId:'next'},notificationId:'active',action:'recall'},{},async()=>{})).state,'recalled')
  assert.deepEqual(calls,[['readCorrectionTarget','m1'],['correctMessage','m1']])
 })
 test('original requester can undo a send to the wrong peer only with an exact receipt',async t=>{

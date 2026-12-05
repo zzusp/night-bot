@@ -13,6 +13,8 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
    throw failure('CHANNEL_CORRECTION_UNAVAILABLE')
   return {context,identity:transport.correctionIdentity(),directoryDirectRecallNamespace:transport.directoryDirectRecallNamespace}
  }
+ const correctionFile=(from,receipt)=>join(stateDirectory,'channels','message-corrections',digestOf([from.identity,from.context.conversationId,receipt.messageId])+'.json')
+ const isRecordedRecall=rows=>Object.values(rows).some(row=>['recalled','replacement-queued'].includes(row.state))
  const find=async({notificationId,messageId})=>{
   if((notificationId===undefined)===(messageId===undefined))throw failure('CHANNEL_CORRECTION_TARGET_REQUIRED')
   const matches=messageId===undefined?[]:await query('notification.by-message-id',{messageId})
@@ -101,7 +103,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
   }
   const selection=digestOf([source.sourceId,source.version]),digest=digestOf([notificationId,action,text,recipients])
   const key=digestOf([from.identity,from.context.conversationId,receipt.messageId])
-  const file=join(stateDirectory,'channels','message-corrections',key+'.json')
+  const file=correctionFile(from,receipt)
   const replacementId='channel-correction:'+digestOf([key,selection])
   return withLock(file+'.lock',async()=>{
    await validate()
@@ -109,7 +111,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
    const rows=JSON.parse(await readRegular(file)??'{}'),prior=rows[selection]
    if(prior&&prior.digest!==digest)throw failure('CHANNEL_CORRECTION_CONFLICT')
    if(prior?.state==='edited')return {state:'edited'}
-   if(action==='recall'&&prior?.state==='recalled')return {state:'recalled',notificationId}
+   if(action==='recall'&&isRecordedRecall(rows))return {state:'recalled',notificationId}
    if(prior?.state==='replacement-queued'){
     const replacement=await query('notification.get',{notificationId:replacementId})
     return {state:replacement?.state==='delivered'?'replacement-delivered':'replacement-queued',notificationId:replacementId}
@@ -159,8 +161,10 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
       !receipt?.messageId||!payload.conversationId||payload.artifact||payload.artifactFiles?.length||
       payload.taskDelivery||payload.audience==='operator')return undefined
    if(target&&receipt.conversationId!==target.conversationId)return undefined
-   try{if(direct)directTarget(payload,receipt,requester);else boundPrivateTarget(payload,receipt,requester)}catch{return undefined}
-   const retracted=target&&await query('notification.private-retraction',{scopeId:target.scopeId,messageId:receipt.messageId})
+   let from
+   try{from=direct?directTarget(payload,receipt,requester):boundPrivateTarget(payload,receipt,requester)}catch{return undefined}
+   const recorded=isRecordedRecall(JSON.parse(await readRegular(correctionFile(from,receipt))??'{}'))
+   const retracted=recorded||target&&await query('notification.private-retraction',{scopeId:target.scopeId,messageId:receipt.messageId})
    const sentAt=receipt.sentAt??receipt.observedAt??old.updatedAt
    return {state:retracted?'recalled':'delivered',notificationId:old.id,messageId:receipt.messageId,...!retracted?{correction:'recall'}:{},...sentAt?{sentAt}:{}}
   }
