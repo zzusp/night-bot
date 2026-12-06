@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {routerModelEvent,routerModelBody,routerModelBatch} from '../src/channels/router-model-input.js'
+import {routerModelEvent,routerModelBody,routerModelBatch,redactHistoricalRouterLookups,refreshActiveRouterLookups} from '../src/channels/router-model-input.js'
 import {sameRouterPacket,routerPacketViews} from '../src/channels/router-lifecycle.js'
 
 const row={id:'room',generation:2}
@@ -114,4 +114,27 @@ test('legacy progress-only packets must still match the full ledger identity',()
   [row,{...marked,source:{...source,routeReceipt:{decisionId:'changed-hidden-field'}}}]]){
   assert.equal(accepts(legacy,routerPacketViews(nextRow,[nextEvent])),false)
  }
+})
+
+test('only the live lookup packet receives focused progress; historical and stale callbacks drop it',async()=>{
+ const focusProgress={pageNumber:2,priorUncitedPages:1,targets:[{taskId:'task',citedEntries:0,nextRange:'older-records'}]}
+ const event={id:'lookup-event',kind:'router.lookup.completed',state:'pending',lookupResult:{
+  lookupId:'lookup',sourceId:'source',messageVersion:1,state:'completed',completedAt:'2026-01-01',summary:'Known portion',
+  focusProgress,history:[{taskId:'task',nextCursor:'opaque-position'}],
+ }}
+ const prefix='Router 请求：'
+ const message={role:'custom',customType:'night.business-input',details:{packetId:'packet',source:{kind:'conversation-router',conversationId:'room',generation:2}},
+  content:[{type:'text',text:prefix+JSON.stringify(routerModelBody(row,[event]))}]}
+ const result=message=>JSON.parse(message.content[0].text.slice(prefix.length)).events[0].lookupResult
+ assert.deepEqual(result(message).focusProgress,focusProgress)
+ assert.deepEqual(result(message).olderEvidenceTaskIds,['task'])
+ assert.equal(message.content[0].text.includes('opaque-position'),false)
+ const [historical]=redactHistoricalRouterLookups([message],()=>false)
+ assert.equal(result(historical).state,'historical')
+ assert.equal(result(historical).focusProgress,undefined)
+ const [live]=await refreshActiveRouterLookups([message],()=>true,async()=>[event])
+ assert.deepEqual(result(live).focusProgress,focusProgress)
+ const [stale]=await refreshActiveRouterLookups([message],()=>true,async()=>[{...event,lookupResult:{...event.lookupResult,state:'stale'}}])
+ assert.equal(result(stale).state,'stale')
+ assert.equal(result(stale).focusProgress,undefined)
 })
