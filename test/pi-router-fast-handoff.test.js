@@ -45,7 +45,7 @@ async function runHandoff(t,baseline){
    if(!baseline&&['start','continue','result','after-restart'].includes(guidePhase)){
     const system=body.messages.filter(message=>message.role==='system').map(message=>message.content).join('\n')
     assert.equal(system.split(guideTitle).length-1,1,'one runtime Router guide, not persisted copies')
-    for(const rule of [/业务取证即使只读也交 Work/,/以现有工具的真实送达回执为准/,/具体下一步、可核实的责任人和检查时间/,/memory\/index\.md 到分类索引，再到正文/,/不当当前事实或授权/])assert.match(system,rule)
+    for(const rule of [/业务取证即使只读也交 Work/,/以真实送达回执为准/,/具体下一步、可核实的责任人和检查时间/,/memory\/index\.md 到分类索引，再到正文/,/不当当前事实或授权/])assert.match(system,rule)
     guidePhases.add(guidePhase)
    }
    if(settled(h,body))return {text:'Settled'}
