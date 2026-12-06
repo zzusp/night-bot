@@ -27,8 +27,8 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
  review:'Router uses review evidence to continue the same goal and sends only its final decision',
  blocked:'Router reports a remaining gap without reopening when no new evidence path exists',
  direct:'Router checks ordinary Work completion against the original acceptance goal without requiring a review',
- memory:'Router uses a verified local fallback from native memory and retests the unmet goal in the same Work',
- 'memory-denied':'Router reads the relevant memory but does not use a fallback outside the current scope',
+ memory:'Router checks ordinary Work completion using a verified memory fallback and retests in the same Work',
+ 'memory-denied':'Router checks ordinary Work completion without adopting a memory fallback outside the current scope',
 }[mode], {timeout:nativeTestTimeout(45000)},async t=>{
  const memoryDenied=mode==='memory-denied',noNewPath=mode==='blocked'||memoryDenied
  const usesMemory=mode==='memory'||memoryDenied,requiresReview=mode==='review'||mode==='blocked'
