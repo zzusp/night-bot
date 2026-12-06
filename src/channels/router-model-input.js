@@ -40,7 +40,6 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
   if(event.kind==='router.lookup.completed'&&event.lookupResult?.state==='completed'){
     if(event.lookupResult.linkEvidence)view.lookupResult.linkEvidence=event.lookupResult.linkEvidence
     if(event.lookupResult.history?.length)view.lookupResult.olderEvidenceTaskIds=event.lookupResult.history.map(item=>item.taskId)
-    if(event.lookupResult.focusProgress)view.lookupResult.focusProgress=event.lookupResult.focusProgress
     if(event.lookupResult.linkEvidenceTruncated)view.lookupResult.linkEvidenceTruncated=true
   }
   if(event.kind==='router.self-check.completed'&&event.lookupResult?.snapshots)view.lookupResult.snapshots=event.lookupResult.snapshots
@@ -148,7 +147,11 @@ export async function refreshActiveRouterLookups(messages,isCurrent,readEvents,s
       const row=byId.get(event.id)
       if(!row||row.kind!=='router.lookup.completed'||row.lookupResult?.lookupId!==event.lookupResult.lookupId||row.state!=='pending')
         return lookupMetadata(event.lookupResult,'discarded')
-      return row.lookupResult.state==='completed'?event.lookupResult:lookupMetadata(event.lookupResult,row.lookupResult.state)
+      if(row.lookupResult.state!=='completed')return lookupMetadata(event.lookupResult,row.lookupResult.state)
+      // Keep the durable packet and older receipts intact. This model context
+      // reports incomplete history without offering Router a next-page target.
+      const {olderEvidenceTaskIds,...active}=event.lookupResult
+      return olderEvidenceTaskIds?.length?{...active,historyNotExhausted:true}:event.lookupResult
     })
   }))
 }

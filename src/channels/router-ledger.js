@@ -1699,10 +1699,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             ||event.state!=='pending'||event.sharedHold||event.deliveryHold||prior?.state!=='completed'||!prior.lookupFocus
             ||prior.sourceId!==a.sourceId||prior.messageVersion!==a.messageVersion||!next||!snap||!lookupSnapshotMatches(read('tasks',taskId),snap))
             fail('ROUTER_LOOKUP_HISTORY_SCOPE')
-          const previous=prior.result.focusProgress
-          const anchored=previous?.targets?.find(item=>item.taskId===taskId)?.citedEntries>0
-          historyPage={lookupFocus:prior.lookupFocus,historyCursor:next.nextCursor,focusPageNumber:(previous?.pageNumber??prior.focusPageNumber??1)+1,
-            priorUncitedPages:previous?anchored?0:(previous.priorUncitedPages??0)+1:0}
+          historyPage={lookupFocus:prior.lookupFocus,historyCursor:next.nextCursor}
         }
         const duplicate=!historyPage&&db.prepare(`SELECT 1 FROM dynamic_router_actions WHERE json_extract(body,'$.conversationId')=?
           AND json_extract(body,'$.result.lookup.sourceId')=? AND json_extract(body,'$.result.lookup.messageVersion')=? LIMIT 1`)
@@ -1773,19 +1770,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(a.history!==undefined&&(!lookup.lookupFocus||!Array.isArray(a.history)||new Set(a.history.map(item=>item?.taskId)).size!==a.history.length
           ||a.history.some(item=>!item||!acceptedIds.has(item.taskId)||typeof item.nextCursor!=='string'||!item.nextCursor||item.nextCursor.length>300||item.nextCursor===lookup.historyCursor)))
           fail('ROUTER_LOOKUP_RESULT_INVALID')
-        if(a.focusedEvidence!==undefined&&(!lookup.lookupFocus||acceptedIds.size!==1||!Array.isArray(a.focusedEvidence)
-          ||a.focusedEvidence.length!==acceptedIds.size||new Set(a.focusedEvidence.map(item=>item?.taskId)).size!==acceptedIds.size
-          ||a.focusedEvidence.some(item=>!item||!acceptedIds.has(item.taskId)||!Number.isSafeInteger(item.citedEntries)||item.citedEntries<0||item.citedEntries>6)))
-          fail('ROUTER_LOOKUP_RESULT_INVALID')
-        const focusProgress=a.focusedEvidence===undefined?undefined:{
-          pageNumber:lookup.focusPageNumber??1,priorUncitedPages:lookup.priorUncitedPages??0,
-          targets:a.focusedEvidence.map(({taskId,citedEntries})=>{
-            const next=a.history?.find(item=>item.taskId===taskId)
-            return {taskId,citedEntries,...next?{nextRange:next.nextCursor.startsWith('[')?'same-record-remainder':'older-records'}:{}}
-          }),
-        }
         if(lookup.state==='completed')lookup.result={summary:a.summary,limitations:a.limitations,snapshots:a.snapshots,
-          ...focusProgress?{focusProgress}:{},
           ...a.history?.length?{history:a.history.map(({taskId,nextCursor})=>({taskId,nextCursor}))}:{},
           ...a.linkEvidenceTruncated?{linkEvidenceTruncated:true}:{},
           ...a.linkEvidence?.length?{linkEvidence:a.linkEvidence.map(({taskId,entryId,toolName,url})=>({taskId,entryId,toolName,url}))}:{},
