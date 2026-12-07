@@ -74,6 +74,7 @@ for(const scenario of ['prior-result','no-result','policy-refusal'])test('ordina
     const [proof]=result.recordedWork
     assert.equal(proof.taskId,taskId);assert.equal(proof.relation,'earlier-completion')
     assert.equal(proof.runSequence,before.runSequence-1);assert.ok(Number.isFinite(Date.parse(proof.recordedAt)))
+    assert.equal(proof.currentRunSequence,before.runSequence);assert.equal(proof.currentExecutionDrained,before.drained)
     assert.equal(proof.action,'blocked');assert.equal(proof.summary,oldProof)
     assert.equal(modelInput.tasks[0].recordedWork.summary,oldProof)
    }else{

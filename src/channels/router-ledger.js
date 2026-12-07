@@ -526,7 +526,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const event=prior&&JSON.parse(prior.body),summary=event?.result?.summary
     if(!Number.isSafeInteger(event?.runSequence)||event.runSequence<1||typeof event.recordedAt!=='string'
       ||!Number.isFinite(Date.parse(event.recordedAt))||typeof summary!=='string'||!summary.trim()||containsSecret(summary))return null
-    return {taskId,runSequence:event.runSequence,recordedAt:event.recordedAt,
+    return {taskId,runSequence:event.runSequence,recordedAt:event.recordedAt,currentRunSequence:task.runSequence??0,
+      ...typeof task.drained==='boolean'?{currentExecutionDrained:task.drained}:{},
       relation:task.status==='completed'&&task.completion?.commandId===event.commandId?'current-completion':'earlier-completion',
       sameRequirement:event.requirementRevision===task.requirementRevision,
       ...['complete','blocked','wait','continue'].includes(event.result.action)?{action:event.result.action}:{},summary:summary.trim().slice(0,320)}
