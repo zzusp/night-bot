@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS dynamic_task_progress_followup(
 
 // Persist addresses and evidence, not business decisions. All timing and
 // disposition inputs originate with the Router; no provider runs on a clock.
-export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,reviewEvidenceKey,deliveryWindow=()=>({})}){
+export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,reviewEvidenceKey,deliveryWindow=()=>({}),dueTaskForRound}){
  const read=id=>{const row=db.prepare('SELECT body FROM dynamic_external_progress WHERE id=?').get(id);return row&&JSON.parse(row.body)}
  const save=w=>db.prepare(`INSERT INTO dynamic_external_progress(id,scope,due,flight,read_key,body) VALUES (?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET due=excluded.due,flight=excluded.flight,read_key=excluded.read_key,body=excluded.body`).run(w.id,w.conversationId,w.nextAt,w.flight?.id??null,group(w),JSON.stringify(w))
@@ -246,6 +246,8 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
       fail('ROUTER_PROGRESS_INVALID')
     const flights=new Map(),cached=new Map(),skipped=[],notifications=[]
     const round=a.roundId??commandId
+    const dueTaskId=a.roundId&&dueTaskForRound?.(a.conversationId,round)
+    if(dueTaskId&&a.watchIds.some(watchId=>scoped(watchId,a.conversationId).taskId!==dueTaskId))fail('ROUTER_FOLLOW_UP_WATCH_SCOPE')
     // Completed reads are reused only within their round. Drop old payloads on admission.
     const expired=db.prepare(`SELECT id FROM dynamic_external_progress_read WHERE completed_at<?
       AND NOT EXISTS(SELECT 1 FROM dynamic_external_progress w WHERE w.flight=dynamic_external_progress_read.id)
@@ -502,7 +504,9 @@ export function externalProgressTools({service,conversationId,generation,query,c
        :query('router.external-progress.due',{...scope,...cursor?{cursor}:{},now:new Date().toISOString()})
     }},
   mutator(async (args,exec)=>{
-    const round=(await currentEvents?.(exec.agent))?.find(event=>event.kind==='router.self-check')?.id
+    const events=await currentEvents?.(exec.agent)
+    const round=(events?.find(event=>event.selfCheck?.followUpPlanId||event.externalProgress?.followUpDispositionRequired)
+      ??events?.find(event=>event.kind==='router.self-check'))?.id
     return service.submit({...scope,...args,now:new Date().toISOString(),...round?{roundId:round}:{}})
   },
    {name:'resident_external_progress_check',description:'Router 选中到期项后提交异步只读核查，不等结果。一个调用带一页，继续翻页没有整轮上限。相同对象与同一访问范围共用本次读取。nextAt 是完整核查后的再查时间，retryAt 是失败或不完整的再试时间；notifyFailureAfter 是连续多少次失败才要回报。先保存完整证据才推进标记；没变化只记账。',

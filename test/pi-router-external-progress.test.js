@@ -354,9 +354,13 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
    const fresh=row.externalProgress.reassessment
    assert.equal(fresh.taskId,parent)
    assert.equal(row.externalProgress.internalWorkTaskId,helper)
+   assert.equal(row.externalProgress.followUpDispositionRequired,true)
    helperReceipt={eventId:row.id,conversationId:input.conversationId}
    assert.equal(row.externalProgress.evidence.summary,'Current work moved to a replacement candidate')
-   if(last==='resident_task_close')return settle()
+   if(last==='resident_task_close')return restartOnly
+    ?call('resident_router_settle',{operationId:'keep-parent-after-internal-review',eventIds:[row.id],followUpDecisions:[
+      {eventId:row.id,decision:'waiting',reason:'The isolated proof is recorded; the original candidate still requires its real acceptance.'}]})
+    :settle()
    if(restartOnly||last==='resident_task_action')return call('resident_task_close',{eventId:row.id,taskId:helper,
     taskVersion:[1,1,0],reason:'Fresh investigation evidence received; no remaining work in this subtask.'})
    return call('resident_task_action',{operationId:'continue-after-discovery',taskId:parent,kind:'reopen',sameGoal:true,externalProgressEventId:row.id,

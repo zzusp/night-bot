@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
 import {pendingBusinessInputs} from '../runtime/pi-business-inputs.js'
 import {independentlyVerifiedRouterFileEffect} from '../runtime/pi-router-recovery-view.js'
-import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,refreshActiveRouterLookups,refreshRouterIntakeEvidence} from './router-model-input.js'
+import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,refreshActiveRouterLookups,refreshRouterIntakeEvidence,requiresDueFollowUpDisposition} from './router-model-input.js'
 import {routerPacketViews,sameRouterPacket} from './router-lifecycle.js'
 import {sourceStageTiming} from './source-stage-timing.js'
 import {scopeOf} from '../native-scope.js'
@@ -649,7 +649,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   function kickSteer(turn){
     if(!turn?.steerable||turn.finishing||turn.steering||turn.overflow||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
-    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
+    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true||input.batch.some(requiresDueFollowUpDisposition)))return
     const worker=handle, lastPacket=turn.inputs.at(-1).packet.id
     const epoch=inboxEpoch, foregroundAtSelection=foregroundEpoch
     if(turn.steerEpoch===epoch&&turn.steerAfterPacket===lastPacket)return
@@ -677,7 +677,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             const page=await query('router.inbox-page',{conversationId,lane,...cursor})
             if(!canOffer())return
             for(const event of page.events){
-              if(event.kind==='router.intake-evidence'||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
+              if(event.kind==='router.intake-evidence'||requiresDueFollowUpDisposition(event)||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue
               events.push(event)
               if(events.length>MAX_STEER_BATCH_SIZE)break pages
