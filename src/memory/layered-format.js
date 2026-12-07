@@ -186,7 +186,9 @@ export function decodeCategoryMarkdown(text,scope,meta,descriptor){
 }
 function metadataDocument(meta,entryDescriptors,categoryDescriptors,candidates){
   const {categoryIndexes,...fields}=meta
-  return JSON.stringify({...fields,layoutVersion:LAYOUT_VERSION,categoryDescriptors,entryDescriptors,candidateCount:candidates.length,candidateExpiries:candidates.filter(row=>row.expiresAt).map(row=>row.expiresAt)},null,2)+'\n'
+  const candidateCount=candidates===undefined?meta.candidateCount:candidates.length
+  const candidateExpiries=candidates===undefined?meta.candidateExpiries:candidates.filter(row=>row.expiresAt).map(row=>row.expiresAt)
+  return JSON.stringify({...fields,layoutVersion:LAYOUT_VERSION,categoryDescriptors,entryDescriptors,candidateCount,candidateExpiries},null,2)+'\n'
 }
 const entryDescriptor=({title,summary,...row})=>row
 
@@ -205,7 +207,7 @@ export function writeLayeredCategory(writes,scope,meta,topic,rows,candidates){
   const groups=categoryRows(entryDescriptors)
   writes.set('index.md',renderCategoryRoot(categoryDescriptors.map(row=>({...row,count:groups.get(row.topic).length}))))
   writes.set('scope.json',metadataDocument(meta,entryDescriptors,categoryDescriptors,candidates))
-  if(candidates.length)writes.set('candidates.md',encodeTopic('candidates',meta.revision,candidates,scopeValue(scope)))
+  if(candidates?.length)writes.set('candidates.md',encodeTopic('candidates',meta.revision,candidates,scopeValue(scope)))
   return writes
 }
 export function writeLayeredIndex(writes,scope,meta,rows,candidates){
