@@ -154,20 +154,26 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
   const task=await f.query('task.get',{taskId})
   const {result:{watch}}=await f.command('router.external-progress.put',{conversationId:f.conversationId,taskId,
    taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],reader:'fixture-reader',
-   key:'acceptance-sample',target:'fixture-'+taskId,waitingFor:'The actual acceptance result',nextAt:new Date(due).toISOString(),
+   key:'acceptance-sample',target:'shared-fixture-target',waitingFor:'The actual acceptance result',nextAt:new Date(due).toISOString(),
    expectedRevision:0})
   watches.push(watch.id)
  }
  const claim={conversationId:f.conversationId,roundId:a.id,now:new Date(due).toISOString(),
   nextAt:new Date(due+3600000).toISOString(),retryAt:new Date(due+120000).toISOString(),notifyFailureAfter:1}
- await assert.rejects(f.command('router.external-progress.claim',{...claim,watchIds:watches}),/ROUTER_FOLLOW_UP_WATCH_SCOPE/)
- const {result:{flights:[flight]}}=await f.command('router.external-progress.claim',{...claim,watchIds:[watches[0]]})
- assert.ok(flight)
+ const {result:{flights}}=await f.command('router.external-progress.claim',{...claim,watchIds:[watches[0]]})
+ assert.equal(flights.length,1)
+ const [flight]=flights
  await f.command('router.external-progress.finish',{flightId:flight.id,now:claim.now,status:'complete',
   cursor:'release-v2',evidence:'The exact fixture upstream advanced to release v2.'})
  const {result:{notifications:[observation]}}=await f.command('router.external-progress.drain',{flightId:flight.id,now:claim.now})
  assert.ok(observation)
- const [bound]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[observation.eventId]})
+ const {result:shared}=await f.command('router.external-progress.claim',{...claim,watchIds:[watches[1]]})
+ assert.equal(shared.flights.length,0,'the next page reuses the now completed physical read')
+ const [generic]=shared.notifications
+ const [unbound,bound]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[generic.eventId,observation.eventId]})
+ assert.notEqual(unbound.selfCheck.round,a.id)
+ assert.equal(unbound.externalProgress.followUpDispositionRequired,undefined)
+ await settle('generic-other-watch',[unbound.id])
  assert.equal(bound.selfCheck.round,a.id)
  assert.equal(bound.externalProgress.followUpDispositionRequired,true)
  await assert.rejects(settle('real-watch-bare',[bound.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
@@ -2371,7 +2377,8 @@ test('legacy consumed reassessment is available to historical review without rep
  const receipt=(await f.query('router.inbox',scope)).find(row=>row.externalProgress?.reassessment?.investigationTaskId===taskId)
  const preview=()=>f.query('router.historical-review.check',{taskIds:[taskId]})
  assert.deepEqual((await preview()).counts,{held:1},'an unconsumed result cannot be treated as received')
- await f.command('router.settle',{...scope,operationId:'receive-legacy-work',eventIds:[receipt.id]})
+ await f.command('router.settle',{...scope,operationId:'receive-legacy-work',eventIds:[receipt.id],followUpDecisions:[
+  {eventId:receipt.id,decision:'waiting',reason:'Receipt confirms the internal fact but the original acceptance is still incomplete.'}]})
  assert.ok((await f.query('task.get',{taskId})).completion.internalSettledAt)
  // The fixture simulates the older deployment, which did not write the settlement marker.
  const db=new DatabaseSync(f.dbPath)

@@ -649,7 +649,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   function kickSteer(turn){
     if(!turn?.steerable||turn.finishing||turn.steering||turn.overflow||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
-    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true||input.batch.some(requiresDueFollowUpDisposition)))return
+    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
     const worker=handle, lastPacket=turn.inputs.at(-1).packet.id
     const epoch=inboxEpoch, foregroundAtSelection=foregroundEpoch
     if(turn.steerEpoch===epoch&&turn.steerAfterPacket===lastPacket)return

@@ -178,7 +178,9 @@ test('Router registers a generic reader, checks it in the background, and contin
     return call('task_result',{decision:{action:'blocked',summary:'Waiting on external evidence',evidence:[],limitations:[]}})
   }
   if(!input||last==='resident_router_settle')return {text:'Done'}
-  const row=input.events[0],settle=()=>call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(row=>row.id)})
+  const row=input.events[0],settle=()=>call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(row=>row.id),
+    ...row.selfCheck?.followUpPlanId?{followUpDecisions:[{eventId:row.id,decision:'unresolved',
+      reason:'The exact candidate acceptance is not yet known; the background reader may report a changed result.'}]}:{}})
   const result=()=>JSON.parse(body.messages.at(-1).content)
   if(row.kind==='source.message'&&!source){
     source=row.source
