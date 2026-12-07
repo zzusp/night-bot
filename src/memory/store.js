@@ -178,7 +178,7 @@ export class MarkdownMemoryStore {
   // Keep the same lease, revision and redo protocol, but load only the fact
   // being changed. Other validated index descriptors are carried forward;
   // their Markdown and sources are validated when those facts are read.
-  async singleSnapshot(dir,scope,meta,{topic,key,keys=[key],preserveCandidates=false}){
+  async singleSnapshot(dir,scope,meta,{topic,key,keys=[key],bodyTimestampRepair=false}){
     const root=await this.rootIndex(dir,scope,meta,{categoryPath:categoryPath(topic)})
     const fileHashes=new Map(),entries=[],selected=[]
     for(const key of keys){
@@ -188,14 +188,26 @@ export class MarkdownMemoryStore {
       entries.push(await this.entry(dir,scope,row,{includePrevious:true,fileHashes}))
       selected.push(row)
     }
-    return {meta,topics:new Map([[topic,{topic,entries}]]),candidates:preserveCandidates?undefined:await this.candidates(dir,scope),
-      files:new Set([...preserveCandidates?[]:['candidates.md'],...fileHashes.keys(),...root.topics.filter(item=>item.topic===topic&&item.path).map(item=>item.path)]),fileHashes:new Map([...fileHashes,...root.topics.filter(item=>item.path).map(item=>[item.path,item.sha256])]),indexEntries:selected,rows:root.entries}
+    return {meta,topics:new Map([[topic,{topic,entries}]]),candidates:bodyTimestampRepair?undefined:await this.candidates(dir,scope),
+      files:new Set(bodyTimestampRepair?[]:['candidates.md',...fileHashes.keys(),...root.topics.filter(item=>item.topic===topic&&item.path).map(item=>item.path)]),fileHashes:new Map([...fileHashes,...root.topics.filter(item=>item.path).map(item=>[item.path,item.sha256])]),indexEntries:selected,rows:root.entries}
   }
-  singleWrites(scope,state,{topic,key,keys=[key]}){
-    const writes=new Map(),selectedPaths=new Set(keys.map(key=>entryPath(topic,key)))
-    const rows=state.rows.filter(row=>row.topic===topic&&!selectedPaths.has(row.path))
-    const updated=state.topics.get(topic).entries
+  singleWrites(scope,state,{topic,key,keys=[key],bodyTimestampRepair=false}){
+    const writes=new Map(),updated=state.topics.get(topic).entries
     const prior=new Map(state.indexEntries.map(row=>[row.id,row]))
+    if(bodyTimestampRepair){
+      // Timestamp repair does not change any Markdown listing/candidate/count.
+      // Re-encode just repaired entries, then update their machine descriptors.
+      const changed=new Map()
+      for(const entry of updated)if(state.bodyTimestampRepairs.has(entry.id)){
+        const row=writeLayeredEntry(writes,scope,topic,entry,prior.get(entry.id))
+        changed.set(entry.id,{sha256:row.sha256,bodyUpdatedAt:row.bodyUpdatedAt})
+      }
+      const entryDescriptors=state.meta.entryDescriptors.map(row=>changed.has(row.id)?{...row,...changed.get(row.id)}:row)
+      writes.set('scope.json',JSON.stringify({...state.meta,entryDescriptors},null,2)+'\n')
+      return writes
+    }
+    const selectedPaths=new Set(keys.map(key=>entryPath(topic,key)))
+    const rows=state.rows.filter(row=>row.topic===topic&&!selectedPaths.has(row.path))
     for(const entry of updated)rows.push(writeLayeredEntry(writes,scope,topic,entry,prior.get(entry.id)))
     return writeLayeredCategory(writes,scope,state.meta,topic,rows,state.candidates)
   }
@@ -233,9 +245,10 @@ export class MarkdownMemoryStore {
       if(!updated.length)return {entries:view(),updated:0}
       if(expectedDigest!==digest)throw failure('MEMORY_BODY_TIMESTAMP_REPAIR_STALE')
       for(const row of updated){row.entry.bodyUpdatedAt=row.view.bodyUpdatedAt;row.view.status='updated'}
+      s.bodyTimestampRepairs=new Set(updated.map(({entry})=>entry.id))
       s.mark()
       return ()=>({entries:view(),updated:updated.length,scopeRevision:s.meta.revision})
-    },{topic,keys:selections.map(row=>row.key),preserveCandidates:true})
+    },{topic,keys:selections.map(row=>row.key),bodyTimestampRepair:true})
   }
   async runTransaction(scope,work,selection){return this.locked(scope,async(dir,meta)=>{
     const snapshot=selection?await this.singleSnapshot(dir,scope,meta,selection):await this.snapshot(dir,scope,meta);let changed=false
