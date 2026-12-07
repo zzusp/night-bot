@@ -17,7 +17,7 @@ const input=body=>requestEnvelope(body,'Router 请求：')
 const system=body=>body.messages.filter(row=>['system','developer'].includes(row.role)).map(row=>row.content).join('\n')
 const done=body=>body.messages.at(-1)?.role==='tool'&&body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle'
 
-for(const scenario of ['prior-result','no-result','policy-refusal','native-reply'])test('ordinary lookup reconciles recorded Work after a changing journal: '+scenario,{timeout:nativeTestTimeout(45000)},async t=>{
+for(const scenario of ['prior-result','no-result','policy-refusal','native-reply','archive-before-read'])test('ordinary lookup reconciles recorded Work after a changing journal: '+scenario,{timeout:nativeTestTimeout(45000)},async t=>{
  const {createRouterReadonlyLookups}=await import('../src/channels/router-readonly-lookup.js')
  const oldProof='The previous acceptance request returned 503; full acceptance did not pass.'
  const taskId='lookup-live-task-'+scenario,sourceMsg='lookup-progress-'+scenario
@@ -96,6 +96,11 @@ for(const scenario of ['prior-result','no-result','policy-refusal','native-reply
    assert.deepEqual(await h.query('task.get',{taskId}),before)
    return
   }
+  if(scenario==='archive-before-read'){
+   const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+   try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.archiveRestore.reviewRequired',json('true')) WHERE id=?").run(taskId)}
+   finally{db.close()}
+  }
   const base=h.host.ctx,worker=createRouterReadonlyLookups({
    ctx:{nativePiProvider:base.nativePiProvider,logger:base.logger,get:name=>name==='sessionPersistence'?{
     stat:async()=>true,readNative:async()=>{reads++;throw Object.assign(Error('fixture journal advanced during strict read'),{code:'PI_SESSION_CHANGED'})}
@@ -109,6 +114,11 @@ for(const scenario of ['prior-result','no-result','policy-refusal','native-reply
     'lookup leaves one real durable callback')
    const result=routerModelEvent(event).lookupResult
    const action=await h.query('router.action',{conversationId,operationId:'lookup:'+scenario})
+   if(scenario==='archive-before-read'){
+    assert.equal(result.state,'failed');assert.equal(reads,0);assert.equal(modelCalls,0)
+    assert.equal(Object.hasOwn(result,'recordedWork'),false)
+    return
+   }
    assert.equal(result.state,'completed')
    assert.equal(modelCalls,1);assert.equal(reads,2,'same journal read retried once')
    assert.equal(modelInput.tasks[0].drained,before.drained)
@@ -1025,7 +1035,7 @@ for(const refused of [false,true])test(refused?'multipage ordinary lookup drops 
  assert.equal((await h.query('execution.list')).length,0)
 })
 
-test('focused refused lookup cannot publish a history cursor or accept follow-on paging',async t=>{
+for(const refused of [true,false])test(refused?'focused refused lookup cannot publish a history cursor or accept follow-on paging':'focused same-version archived task denies old callback paging',async t=>{
  const h=await residentRouterHost(t,()=>({text:'Fixture source only'}),{config:{globalRouter:true}})
  const message=channelMessage('focused-policy-source')
  await h.receive(message);await h.service.whenIdle()
@@ -1040,10 +1050,23 @@ test('focused refused lookup cannot publish a history cursor or accept follow-on
  const snapshot={taskId,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0,
   runSequence:task.runSequence??0,status:task.status,leaseEpoch:task.leaseEpoch??0}
  const {result:{event}}=await command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'completed',
-  summary:'Legacy summary cannot be disclosed',limitations:['Legacy detail'],snapshots:[snapshot],diagnostics:[{stage:'summary',code:'POLICY_REFUSAL'}],
+  summary:'Legacy summary cannot be disclosed',limitations:['Legacy detail'],snapshots:[snapshot],...refused?{diagnostics:[{stage:'summary',code:'POLICY_REFUSAL'}]}:{},
   history:[{taskId,nextCursor:'older-private-entry'}],linkEvidence:[{taskId,entryId:'hidden',toolName:'read',url:'https://example.invalid/fixture'}]})
- assert.equal(event.lookupResult.summary,'本次未能核实执行详情。')
- for(const key of ['history','recordedWork','linkEvidence','olderEvidenceTaskIds','nextCursor'])assert.equal(Object.hasOwn(event.lookupResult,key),false)
+ if(refused){
+  assert.equal(event.lookupResult.summary,'本次未能核实执行详情。')
+  for(const key of ['history','recordedWork','linkEvidence','olderEvidenceTaskIds','nextCursor'])assert.equal(Object.hasOwn(event.lookupResult,key),false)
+ }else{
+  assert.equal(event.lookupResult.history[0].nextCursor,'older-private-entry')
+  const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+  try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.archiveRestoreHold',json('true')) WHERE id=?").run(taskId)}
+  finally{db.close()}
+  const held=await h.query('task.get',{taskId})
+  assert.equal(held.requirementRevision,snapshot.requirementRevision)
+  assert.equal(held.controlRevision,snapshot.controlRevision)
+  assert.equal(held.runSequence,snapshot.runSequence)
+  const [projected]=await h.query('router.batch-events',{conversationId,eventIds:[event.id]})
+  assert.equal(projected.lookupResult.state,'stale')
+ }
  await assert.rejects(command('router.lookup.submit',{...args,operationId:'page',historyEventId:event.id},'page'),/ROUTER_LOOKUP_HISTORY_SCOPE/)
 })
 

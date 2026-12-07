@@ -1,7 +1,7 @@
 import {taskIsClosed} from '../tasks/lifecycle-status.js'
 import {normalizeHistoricalClose} from './router-operator-close.js'
 import {createExternalProgressLedger,externalProgressSchema,progressGoalKey} from './router-external-progress.js'
-import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES} from './router-lookup-constants.js'
+import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES,lookupTaskReadable} from './router-lookup-constants.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,ROUTER_TASK_REMINDER_INTERVAL,ROUTER_SELF_CHECK_BATCH_MS,ROUTER_SELF_CHECK_PAGE_SIZE,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,canReviewSelfCheckGroup,unavailableSelfCheckPage,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {collaborationKey,peerRoles,peerAvailable,sameCollaboration} from '../tasks/peer-work.js'
@@ -514,8 +514,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const lookupSnapshotMatches=(task,snap)=>task.requirementRevision===snap.requirementRevision&&task.controlRevision===snap.controlRevision
     &&(task.contextRevision??0)===snap.contextRevision&&(task.runSequence??0)===snap.runSequence&&task.status===snap.status&&(task.leaseEpoch??0)===snap.leaseEpoch
     &&(snap.drained===undefined||task.drained===snap.drained)
-  const canProjectLookupTask=(task,conversationId)=>!!task&&taskScope(task)===conversationId
-    &&!task.archivedAt&&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
+  const canProjectLookupTask=(task,conversationId)=>lookupTaskReadable(task,taskScope(task),conversationId)
   function recentLookupWork(lookup,taskId){
     if(lookup?.selfCheckEventId||lookup?.arrangement||lookup?.historyCursor||!lookup?.taskIds?.includes(taskId)
       ||!currentMaterialSource(lookup.conversationId,lookup.sourceId,lookup.messageVersion))return null
@@ -1761,10 +1760,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const taskId=a.taskIds?.length===1?a.taskIds[0]:undefined
           const next=prior?.result?.history?.find(item=>item.taskId===taskId)
           const snap=prior?.result?.snapshots?.find(item=>item.taskId===taskId)
+          const task=taskId&&read('tasks',taskId,true)
           if(a.lookupFocus!==undefined||arrangement||!taskId||event?.kind!=='router.lookup.completed'||event.conversationId!==a.conversationId
             ||event.state!=='pending'||event.sharedHold||event.deliveryHold||prior?.state!=='completed'||!prior.lookupFocus
             ||prior.diagnostics?.some(row=>row.code==='POLICY_REFUSAL')
-            ||prior.sourceId!==a.sourceId||prior.messageVersion!==a.messageVersion||!next||!snap||!lookupSnapshotMatches(read('tasks',taskId),snap))
+            ||prior.sourceId!==a.sourceId||prior.messageVersion!==a.messageVersion||!next||!snap
+            ||!canProjectLookupTask(task,a.conversationId)||!lookupSnapshotMatches(task,snap))
             fail('ROUTER_LOOKUP_HISTORY_SCOPE')
           historyPage={lookupFocus:prior.lookupFocus,historyCursor:next.nextCursor}
         }
