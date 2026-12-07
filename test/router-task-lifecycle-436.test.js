@@ -577,20 +577,33 @@ test('operator may replace an exhausted overdue plan but cannot overtake its pen
  assert.equal((await f.query('router.external-progress.timing',{...f.scope,taskId})).nextStep.expectedAt,item.expectedAt)
 })
 
-test('operator follow-up wakes the native Router and cannot resume, send, or close the original task',{timeout:90000},async t=>{
- const {residentRouterHost,channelMessage,requestEnvelope}=await import('./fixtures/resident-router-host.js')
- let tries=0
+test('operator follow-up is a read-only native turn and a concurrent normal input stays writable in its own turn',{timeout:90000},async t=>{
+ const {residentRouterHost,channelMessage,eventually,requestEnvelope}=await import('./fixtures/resident-router-host.js')
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ let tries=0,normalSeen=false
  const history=[]
- const h=await residentRouterHost(t,body=>{
+ const h=await residentRouterHost(t,async body=>{
   const packet=requestEnvelope(body,'Router \u8bf7\u6c42\uff1a')
   if(!packet)return {text:'Done'}
   const event=packet.events[0],last=body.messages.at(-1)
+  if(event.source?.messageId==='operator-check-concurrent'){
+   assert.equal(packet.events.length,1)
+   assert.equal(last?.role==='tool'||tries>=4,true,'foreground cannot enter the isolated read-only tool turn')
+   if(last?.role==='tool')return {text:'Done'}
+   normalSeen=true
+   return {tool:'resident_router_reply',args:{operationId:'fixture-concurrent-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,
+    replyPurpose:'direct-answer',text:'Ordinary input stayed writable.'}}
+  }
   if(!event.selfCheck?.taskReminder?.readOnlyOperatorCheck)return last?.role==='tool'?{text:'Done'}:
    {tool:'resident_router_settle',args:{operationId:'seed:'+event.id,eventIds:[event.id],
     ...event.source?{noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Fixture startup, not assigned.',sourceQuote:event.source.text}]}:{}}}
   if(last?.role==='tool')history.push(JSON.stringify(last))
   switch(tries++){
-   case 0:return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
+   case 0:
+    entered.resolve();await release.promise
+    return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
    case 1:return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
    case 2:return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Do not close this fixture.'}}
    case 3:return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
@@ -602,15 +615,26 @@ test('operator follow-up wakes the native Router and cannot resume, send, or clo
  const conversationId=h.host.ctx.channels.identity(input).sessionId,taskId='operator-check-only'
  const command=(kind,args,id)=>h.store.command({id,kind,args})
  await command('task.create',{taskId,ownerActorId:'owner',request:'Check fixture evidence',groupId:conversationId,conversationId},'fixture-check-task')
+ // Model an already idle task, not a new assignment. Remove only its synthetic creation wake.
+ const db=new DatabaseSync(join(h.host.ctx.runtimePaths.state,'tasks.sqlite'))
+ try{db.prepare('DELETE FROM dynamic_wakes WHERE id=?').run('wake:fixture-check-task')}finally{db.close()}
  const task=await h.query('task.get',{taskId}),slot=(Math.floor(Date.now()/60000)+2)*60000
  const items=[{taskId,scope:conversationId,version:[task.requirementRevision,task.controlRevision,task.contextRevision??0,task.runSequence??0,task.leaseEpoch??0],
   action:'Read existing receipts',owner:'Router',expectedAt:new Date(slot).toISOString()}]
  const {digest}=await h.service.operatorTaskFollowUp({action:'check',items})
  await h.service.operatorTaskFollowUp({action:'start',digest,items})
  await h.service.routerSelfCheck(slot)
+ await entered.promise
+ await h.receive(channelMessage('operator-check-concurrent'))
+ await eventually(async()=> (await h.query('router.inbox',{conversationId})).some(row=>row.kind==='source.message'),'concurrent input is in durable inbox')
+ const router=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent
+ assert.equal(router?.hasQueuedMessages(),false,'ordinary input must not enter the read-only native turn as steer')
+ assert.equal(normalSeen,false)
+ release.resolve()
  await h.service.whenIdle()
  assert.equal(history.filter(row=>row.includes('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')).length,3)
  assert.ok(tries>=4)
  assert.deepEqual(await h.query('task.get',{taskId}),task)
- assert.equal(h.sent.length,0)
+ assert.equal(normalSeen,true)
+ assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
 })
