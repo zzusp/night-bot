@@ -275,7 +275,16 @@ export async function apply(ctx,config={},dependencies={}){
       if(!retraction&&dependsOn!==message.messageId&&deferredMessages.some(row=>row.messageId===dependsOn))return defer(dependsOn)
       let result
       try{result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender})}
-      catch(error){if(error.code==='CHANNEL_NOTIFICATION_IDENTITY_PENDING')return defer(undefined,error);throw error}
+      catch(error){
+        if(error.code!=='CHANNEL_NOTIFICATION_IDENTITY_PENDING')throw error
+        const held=await defer(undefined,error)
+        if(!retraction&&!quoteId&&verifiedSender&&message.senderOpenDingTalkId===config.binding.actorId
+          &&typeof app.tasks.observeDeferredChannelIngress==='function'){
+          try{await app.tasks.observeDeferredChannelIngress({conversationId:identity.sessionId,scope:earlyScope(),eventKey,nativeId:message.messageId})}
+          catch{ctx.logger.warn('DINGTALK_INGRESS_EVIDENCE_FAILED')}
+        }
+        return held
+      }
       return consumed(result)
     })
   }
@@ -335,6 +344,17 @@ export async function apply(ctx,config={},dependencies={}){
         if(app.tasks.isOwnNotification({groupId,messageId})){await writeCursor(ingressStore.consumed({messageId,occurredAt}));continue}
         const raw=await adapter.readMessage(conversationId,messageId)
         if(closed||!isCurrent())return
+        // The ordinary history projection can omit the verified open ID.
+        // Keep the old deferred path; only refine an exact unquoted candidate.
+        if(!dependsOn&&(!raw.senderOpenDingTalkId||raw.senderIdentityVerified===false)&&!raw.quotedMessage){
+          let exact
+          try{[exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId,occurredAt}])}catch{}
+          if(closed||!isCurrent())return
+          if(exact&&exact.senderOpenDingTalkId===config.binding.actorId&&!exact.quotedMessage){
+            await acceptHistoryMessage(exact,{recheck:true})
+            continue
+          }
+        }
         if(!Number.isFinite(messageTimestamp(raw.createTime??raw.occurredAt)))throw failure('DINGTALK_HISTORY_IDENTITY_INVALID')
         await acceptHistoryMessage(raw,{recheck:true})
       }catch{readFailed=true;ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}

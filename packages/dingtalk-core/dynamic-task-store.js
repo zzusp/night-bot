@@ -2510,6 +2510,11 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         return db.prepare("SELECT sequence,event_key AS eventKey,native_id AS nativeId,occurred_at AS occurredAt,body FROM dynamic_channel_ingress WHERE scope=? AND state='received' AND sequence>? ORDER BY sequence LIMIT 32")
           .all(scope,after).map(({body,...row})=>({...row,payload:JSON.parse(body)}))
       },
+      readDeferred(scope,eventKey,nativeId){
+        if(!/^[a-f0-9]{64}$/.test(scope)||!/^[a-f0-9]{64}$/.test(eventKey)||typeof nativeId!=='string'||!nativeId)fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
+        const row=db.prepare("SELECT occurred_at AS occurredAt,body FROM dynamic_channel_ingress WHERE scope=? AND event_key=? AND native_id=? AND state='deferred'").get(scope,eventKey,nativeId)
+        return row&&{occurredAt:row.occurredAt,payload:JSON.parse(row.body)}
+      },
       dispose(scope,eventKey,nativeId,state){
         if(!/^[a-f0-9]{64}$/.test(scope)||!/^[a-f0-9]{64}$/.test(eventKey)||typeof nativeId!=='string'||!nativeId||!['deferred','settled'].includes(state))fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
         return transaction(()=>db.prepare("UPDATE dynamic_channel_ingress SET state=? WHERE scope=? AND event_key=? AND native_id=? AND state!='settled'").run(state,scope,eventKey,nativeId).changes===1)
