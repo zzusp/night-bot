@@ -128,7 +128,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!source||(scope===STANDALONE_SELF_CHECK_SCOPE?source.channel!=='web':source.groupId!==scope)||source.actorId!==task.ownerActorId||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source))return
     return task
   }
-  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,reviewEvidenceKey:routineReviewKey,
+  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,reviewEvidenceKey:routineReviewKey,assistanceReceiptValid,
     deliveryWindow:(scope,round,now)=>{
       const event=read('router_inbox',round,true),root=dueFollowUpRoot(event)
       return selfCheckDeliveryWindow({conversationId:scope,selfCheckEventId:root?.id??round},now,150,true)
@@ -3759,6 +3759,18 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const context=read('sources',destinationSourceId,true)
     if(!isCrossChannelDestinationContext(context,source,conversationId))return null
     return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context,...target}
+  }
+  function assistanceReceiptValid(task,scope,{notificationId,recipientActorId}){
+    const notice=read('notifications',notificationId,true),p=notice?.payload,request=p?.crossChannelRequest
+    if(notice?.kind!=='cross-channel-reply'||notice.state!=='delivered'||!notice.deliveredAt
+      ||request?.conversationId!==scope||!request.eventId||!crossChannelSourceCurrent(request)
+      ||p.artifact||p.crossChannelFileSelection||p.atAll)return false
+    const row=read('router_inbox',request.eventId,true),event=row?.taskEventId&&readEvent(row.taskEventId)
+    return !!(row?.trackOutcome&&row.taskId===task.taskId&&row.conversationId===scope
+      &&event&&event.id===request.effectId&&(event.contextRevision??0)===(task.contextRevision??0)
+      &&outcomeBinding(task,event,scope)
+      &&(p.channelDestination?.type==='chat'?p.actorId===recipientActorId
+        :p.channelDestination?.type==='chat-room'&&p.recipientActorIds?.includes(recipientActorId)))
   }
   function assertCrossChannelReply(id,p,generation,assessmentDelivery){
     const request=p.crossChannelRequest,d=p.channelDestination
