@@ -2981,6 +2981,46 @@ test('minute cutover retires only unheld old patrol, preserving uncertain receip
 })
 
 
+for(const state of ['no notification','unknown','delivered'])test('assistance scan distinguishes '+state+' across checks and restart',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.ensure',{conversationId:'helper-room',sessionId:'helper-router'})
+ await f.plan()
+ const {event}=await f.complete(),task=await f.query('task.get',{taskId:'a'})
+ const outcome=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+ const intent={eventId:outcome.id,destinationScopeId:'helper-room',recipientActorId:'helper-actor'}
+ await f.command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+  collaborators:[{name:'Helper',actorId:'helper-actor',responsibility:'Provide sample'}],
+  nextStep:{action:'Provide sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',waitingFor:'Sample',assistanceIntent:intent}})
+ const existing=()=>f.query('router.inbox',{conversationId:f.conversationId})
+ const pending=async()=>(await existing()).filter(row=>row.selfCheck?.taskReminder?.assistanceGap)
+ const at=Date.now()+60000, tick=now=>f.command('router.self-check.tick',{now})
+ await tick(at);assert.equal((await pending()).length,0)
+ if(state!=='no notification'){
+  const {crossChannelReplyId}=await import('../src/channels/router-task-context.js')
+  const notificationId=crossChannelReplyId(event.id,intent.destinationScopeId)
+  const bound=await f.query('router.cross-channel-request',{conversationId:f.conversationId,eventId:outcome.id})
+  await f.command('notification.prepare',{notificationId,routerGeneration:f.generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
+   payload:{conversationId:intent.destinationScopeId,channelDestination:{channelId:'fixture',conversationId:'helper-room',type:'chat'},actorId:intent.recipientActorId,
+    crossChannelRequest:bound.request,destinationName:'Helper',recipientActorIds:[],text:'Please provide the sample.',replyKind:'substantive',replyPurpose:'task-update'}})
+  const started=await f.command('notification.start',{notificationId})
+  await f.command('notification.receipt',{notificationId,dispatchToken:started.result.notification.dispatchToken,state,
+   ...(state==='delivered'?{receipt:{messageId:'same-original'}}:{})})
+ }
+ await f.command('router.settle',{...scope,operationId:'assistance-original-settle',eventIds:[outcome.id]})
+ await tick(at+60000);assert.equal((await pending()).length,0)
+ await f.reopen();await tick(at+120000)
+ if(state!=='no notification'){
+  assert.equal((await pending()).length,0)
+  assert.deepEqual((await f.query('notification.list')).map(n=>n.state),[state])
+  return
+ }
+ const [gap]=await pending();assert.ok(gap)
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.originalEventId,outcome.id)
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.recipientActorId,'helper-actor')
+ await tick(at+180000);assert.deepEqual((await pending()).map(row=>row.id),[gap.id])
+ assert.equal((await f.query('notification.list')).length,0)
+})
+
 test('current Work collaboration can bind only its delivered receipt for the intended actor',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan()
