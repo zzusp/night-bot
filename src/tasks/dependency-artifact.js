@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {closeSync,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
+import {constants,closeSync,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {isAbsolute,join,relative,resolve,sep} from 'node:path'
 
 const byteLimit=1024*1024
@@ -19,7 +19,10 @@ export function verifyDependencyArtifact(workspaceRoot,taskId,path){
     if(realpathSync(full)!==expected)return
     const original=lstatSync(full)
     if(!original.isFile()||original.nlink!==1||original.size<1||original.size>byteLimit)return
-    fd=openSync(full,'r')
+    // Where supplied by Node/OS, refuse a newly swapped final symlink and
+    // avoid blocking if a non-regular FIFO replaced the observed regular file.
+    const flags=constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0)
+    fd=openSync(full,flags)
     const opened=fstatSync(fd)
     if(!opened.isFile()||opened.nlink!==1||opened.dev!==original.dev||opened.ino!==original.ino||opened.size!==original.size||realpathSync(full)!==expected)return
     const bytes=Buffer.alloc(opened.size)

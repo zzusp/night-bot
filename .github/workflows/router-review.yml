@@ -27,6 +27,7 @@ on:
       - 'test/pi-single-task-official.test.js'
       - 'test/pi-single-task.test.js'
       - 'src/tasks/dependency-artifact.js'
+      - 'src/tasks/execution-context.js'
       - 'test/dependency-artifact.test.js'
       - 'test/pi-router-ledger.test.js'
       - 'test/pi-router-model-input.test.js'
@@ -95,5 +96,5 @@ jobs:
           node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt'
           test/pi-router-inbox-history.test.js
       - run: >-
-          node --test --test-name-pattern 'unrelated host read|cannot infer a background producer exit|ordinary Work considers reusable memory|Work reuses a fitting recovery clue'
+          node --test --test-name-pattern 'unrelated host read|cannot infer a background producer exit|ordinary Work considers reusable memory|Work reuses a fitting recovery clue|native Work checks the selected prerequisite artifact'
           test/pi-single-task-official.test.js test/pi-single-task.test.js
