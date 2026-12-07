@@ -98,6 +98,24 @@ test('a silent partial Work round stays pending until its real follow-up is save
  assert.deepEqual(await query('notification.list'),[])
 })
 
+test('a delegated assessment cannot settle an unchanged incomplete goal without a plan',async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f,scope={conversationId,generation}
+ await f.plan({dependencies:[]})
+ const {event}=await f.complete('a',{result:{action:'blocked',workConclusion:'not-achieved',summary:'Only the first half is verified',evidence:['proof:a'],limitations:[]}})
+ const original=(await query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+ const {result:{reviewEventId}}=await command('router.assessment.request',{...scope,eventId:original.id})
+ const first=(await command('router.settle',{...scope,operationId:'assessment-unhandled',eventIds:[reviewEventId]})).result
+ assert.equal(first.pendingTaskOutcomes?.[0]?.eventId,reviewEventId)
+ const [before,review]=await query('router.batch-events',{conversationId,eventIds:[original.id,reviewEventId]})
+ assert.equal(before.state,'consumed')
+ assert.equal(review.state,'pending')
+ const current=await query('task.get',{taskId:'a'})
+ await command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[current.requirementRevision,current.controlRevision,current.contextRevision??0],nextStep:{
+   action:'Check whether the missing sample is now available',owner:'Router',expectedAt:new Date(Date.now()+60000).toISOString(),estimated:true}})
+ await command('router.settle',{...scope,operationId:'assessment-now-tracked',eventIds:[reviewEventId]})
+ assert.equal((await query('router.batch-events',{conversationId,eventIds:[reviewEventId]}))[0].workDisposition.kind,'following-up')
+})
+
 test('B cancellation notifies Router without unlocking or closing A; independent A can be rearranged',async t=>{
  const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation,sourceId}=f,scope={conversationId,generation}
  await f.plan()
@@ -122,12 +140,19 @@ test('dependency reminder survives restart and precise prerequisite review dispa
  await command('router.self-check.tick',{now})
  const reminder=(await query('router.inbox',{conversationId})).find(row=>row.selfCheck?.taskReminder?.expectedAt===expectedAt)
  assert.ok(reminder)
- const due={...scope,operationId:'premature-reminder',eventIds:[reminder.id],followUpDecisions:[{eventId:reminder.id,decision:'waiting',reason:'The prerequisite is not ready'}]}
- await assert.rejects(command('router.settle',due),{code:'ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED'})
+ const sibling=(await query('router.inbox',{conversationId})).find(row=>row.kind==='source.message')
+ assert.ok(sibling)
+ const due={...scope,operationId:'premature-reminder',eventIds:[reminder.id,sibling.id],followUpDecisions:[{eventId:reminder.id,decision:'waiting',reason:'The prerequisite is not ready'}]}
+ const partial=(await command('router.settle',due)).result
+ assert.deepEqual(partial.pendingTaskOutcomes,[{eventId:reminder.id,taskId:'b',reason:'ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED'}])
+ assert.deepEqual((await query('router.batch-events',{conversationId,eventIds:[reminder.id,sibling.id]})).map(x=>x.state),['pending','consumed'])
  await f.reopen()
  const nextAt=new Date(now+60000).toISOString()
  await command('router.external-progress.follow-up',{...scope,taskId:'b',taskVersion:[1,1,0],nextStep:{...nextStep,expectedAt:nextAt}})
  await command('router.settle',{...scope,operationId:'next-check-recorded',eventIds:[reminder.id]})
+ const timing=await query('router.external-progress.timing',{conversationId,taskId:'b'})
+ assert.equal(timing.deliveryAt,deliveryAt)
+ assert.equal(timing.nextStep.expectedAt,nextAt)
  const {event}=await f.complete('a',{result:{action:'complete',workConclusion:'achieved',summary:'Exact accepted verification',evidence:['proof:a'],limitations:[]}})
  const completed=(await query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
  await command('router.settle',{...scope,operationId:'prerequisite-finished',eventIds:[completed.id]})

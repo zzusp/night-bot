@@ -191,6 +191,9 @@ test('lifecycle categories page real progress, current plans and exceptions with
   'paused':{control:'paused'},'completed-pencil':{status:'completed'},'closed':{status:'closed'},'delivered':{status:'completed',completion:{goalDeliveredAt:'2026-12-01T00:00:00.000Z'}}}
  for(const [taskId,extra] of Object.entries(tasks))put('tasks',taskId,{...base,taskId,updatedAt:'same',...extra})
  for(const taskId of ['queue-ready','queued-dependency','with-plan'])put('wakes','wake:'+taskId,{taskId,state:'pending'})
+ put('dependencies','dep:moved',{taskId:'queue-ready',state:'satisfied',prerequisiteTaskId:'paused',prerequisiteRequirementRevision:1})
+ assert.equal(page({collection:'tasks',state:'progressing',taskId:'queue-ready'}).total,0,'a formerly accepted but now paused prerequisite cannot make its dependent runnable')
+ db.prepare('DELETE FROM dynamic_dependencies WHERE id=?').run('dep:moved')
  for(const taskId of ['queued-dependency','with-plan'])put('dependencies','dep:'+taskId,{taskId,state:'pending'})
  const expectedAt='2026-12-01T00:00:00.000Z'
  db.prepare('INSERT INTO dynamic_task_progress_followup VALUES (?,?)').run('with-plan',JSON.stringify({conversationId:'g',taskVersion:[1,1,0],

@@ -985,7 +985,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return {kind:'not-reported'}
   }
   function workRoundDisposition(row,event){
-    if(!row.trackOutcome||!event||row.assessmentReplacement)return
+    if(!row.trackOutcome||!event)return
     const task=read('tasks',row.taskId,true)
     if(!task||task.metadata?.internalReview||task.metadata?.progressReassessment)return
     // Explicit incomplete Work and technical stops are different from legacy
@@ -1200,8 +1200,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(event.kind==='router.self-check'&&plan.investigation?.eventId===event.id)return {decision:'investigation-accepted'}
     if(selfCheckAcceptedTasks(event.id,[root.taskId]).length)return {decision:'review-accepted'}
     const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body))
-    if(dependencies.length&&current.expectedAt!==root.selfCheck.taskReminder.expectedAt)
-      return {decision:'follow-up-rescheduled'}
+    if(dependencies.length&&current.expectedAt!==root.selfCheck.taskReminder.expectedAt
+      &&current.expectedAt>root.selfCheck.occurrenceAt)return {decision:'follow-up-rescheduled'}
     if(dependencies.length&&dependenciesReady(task)){
       const wake=dependencies.map(edge=>read('wakes',`wake:dependency:${edge.id}:${edge.arrangementRevision}`,true)).find(Boolean)
       if(wake)return {decision:'dependency-continuation-recorded',wakeId:wake.id??wake.wakeId}
@@ -1210,7 +1210,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     // provide the next check after consuming it. Router may replace the date
     // or hand off an authorized check before acknowledging this reminder.
     if(dependencies.some(edge=>edge.state!=='satisfied')&&current.expectedAt<=root.selfCheck.occurrenceAt)
-      fail('ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED')
+      return {decision:'disposition-required',reason:'ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED'}
     if(!decision)fail('ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED')
     return decision
   }
@@ -2760,7 +2760,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }
         if(row.deliveryHold||row.sharedHold)fail('ROUTER_EVENT_DELIVERY_HELD')
         const dueRoot=dueFollowUpRoot(row)
-        if(dueRoot)row.followUpDisposition=settleDueFollowUp(row,dueRoot,followUpDecisions.get(row.id))
+        if(dueRoot){
+          const disposition=settleDueFollowUp(row,dueRoot,followUpDecisions.get(row.id))
+          if(disposition.decision==='disposition-required'){
+            pendingTaskOutcomes.push({eventId:row.id,taskId:dueRoot.taskId,reason:disposition.reason})
+            continue
+          }
+          row.followUpDisposition=disposition
+        }
         const event=row.taskEventId?readEvent(row.taskEventId):null
         const workDisposition=workRoundDisposition(row,event)
         if(workDisposition?.kind==='required'){

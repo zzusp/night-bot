@@ -219,9 +219,23 @@ export function observerPage(db, q, instance) {
   if (!q.summary || ['follow-up','progressing','attention'].includes(q.state)) pendingFollowUp = pendingTaskFollowUp(db)
   // Match these categories before LIMIT/OFFSET. An initial dispatch token
   // does not mean queued work is runnable when its dependency is still open.
+  const dependencyField=field=>`json_extract(dep.body,'$.${field}')`
+  const priorField=field=>`json_extract(prior.body,'$.${field}')`
+  const historical=tableExists(db,'dynamic_completion_evaluations') ? `EXISTS(
+    SELECT 1 FROM dynamic_completion_evaluations assessment WHERE assessment.id=${dependencyField('evaluationId')}
+    AND json_extract(assessment.body,'$.historicalPrerequisite.requirementRevision')=${priorField('requirementRevision')}
+    AND json_extract(assessment.body,'$.historicalPrerequisite.controlRevision')=${priorField('controlRevision')})` : '0'
+  const prerequisiteAvailable=table=>`EXISTS(SELECT 1 FROM ${table} prior
+    WHERE prior.id=${dependencyField('prerequisiteTaskId')}
+    AND ${priorField('status')}='completed' AND ${priorField('control')}='active' AND ${priorField('drained')}=1
+    AND (${priorField('requirementRevision')}=${dependencyField('prerequisiteRequirementRevision')} OR ${historical}))`
+  const availability=taskArchive
+    ? `(${prerequisiteAvailable('dynamic_tasks')} OR ${prerequisiteAvailable('dynamic_archived_tasks')})`
+    : prerequisiteAvailable('dynamic_tasks')
   const waitingDependency=tableExists(db,'dynamic_dependencies') ? `EXISTS(SELECT 1 FROM dynamic_dependencies dep
-    WHERE json_extract(dep.body,'$.taskId')=i.id
-      AND (json_extract(dep.body,'$.state') IS NOT 'satisfied' OR json_extract(dep.body,'$.archiveRestoreHold') IS NOT NULL))` : '0'
+    WHERE ${dependencyField('taskId')}=i.id
+      AND (${dependencyField('state')} IS NOT 'satisfied'
+        OR coalesce(${dependencyField('archiveRestoreHold')},0)<>0 OR NOT ${availability}))` : '0'
   const recovering=`(i.archived=0 AND i.state='interrupted' AND EXISTS(SELECT 1 FROM dynamic_tasks live WHERE live.id=i.id
     AND json_extract(live.body,'$.recovering')=1 AND json_extract(live.body,'$.control')='active'
     AND json_extract(live.body,'$.drained')=0 AND json_extract(live.body,'$.sessionFailure') IS NULL))`
