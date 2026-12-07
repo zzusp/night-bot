@@ -967,7 +967,17 @@ test('DWS live pre-buffer evidence survives interrupted history and duplicate ev
     await eventually(()=>durableTransportRows(h,incoming.messageId).length===1,'duplicate events keep the first durable row',t.signal)
     assert.deepEqual(durableTransportRows(h,incoming.messageId),before)
     await h.absent({...incoming,senderOpenDingTalkId:'unmatched-test-sender'})
-    unavailable.resolve()
+    const resumed=h.restart([])
+    unavailable.reject(Error('only the durable record survives the second history interruption'))
+    await resumed
+    await eventually(()=>h.exactReads.includes(incoming.messageId),'the provider cannot prove the old author by native id',t.signal)
+    const independent={...h.raw,messageId:'trusted-after-unavailable-proof',senderOpenDingTalkId:'human',
+      occurredAt:new Date().toISOString(),text:'Independent verified message'}
+    h.emit(independent)
+    await eventually(async()=>{
+      const sources=(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId===independent.messageId)
+      return sources.length===1&&sources[0].routed===true&&durableTransportRows(h,independent.messageId)[0]?.state==='settled'
+    },'an unresolved exact read does not block an independent trusted live message',t.signal)
     await h.absent({...incoming,senderOpenDingTalkId:'unmatched-test-sender'})
     assert.equal(h.routed.filter(id=>id===incoming.messageId).length,0)
     assert.equal(durableTransportRows(h,incoming.messageId).length,1)
