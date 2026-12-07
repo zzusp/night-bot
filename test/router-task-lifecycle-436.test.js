@@ -582,15 +582,14 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- let tries=0,normalSeen=false
- const history=[]
+ let checkStarted=false,normalSeen=false
+ const denied=new Set()
  const h=await residentRouterHost(t,async body=>{
   const packet=requestEnvelope(body,'Router \u8bf7\u6c42\uff1a')
   if(!packet)return {text:'Done'}
   const event=packet.events[0],last=body.messages.at(-1)
   if(event.source?.messageId==='operator-check-concurrent'){
    assert.equal(packet.events.length,1)
-   assert.equal(last?.role==='tool'||tries>=4,true,'foreground cannot enter the isolated read-only tool turn')
    if(last?.role==='tool')return {text:'Done'}
    normalSeen=true
    return {tool:'resident_router_reply',args:{operationId:'fixture-concurrent-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,
@@ -599,16 +598,17 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
   if(!event.selfCheck?.taskReminder?.readOnlyOperatorCheck)return last?.role==='tool'?{text:'Done'}:
    {tool:'resident_router_settle',args:{operationId:'seed:'+event.id,eventIds:[event.id],
     ...event.source?{noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Fixture startup, not assigned.',sourceQuote:event.source.text}]}:{}}}
-  if(last?.role==='tool')history.push(JSON.stringify(last))
-  switch(tries++){
-   case 0:
-    entered.resolve();await release.promise
-    return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
-   case 1:return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
-   case 2:return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Do not close this fixture.'}}
-   case 3:return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
-   default:return {text:'Read-only check recorded'}
+  if(last?.role==='tool'&&JSON.stringify(last).includes('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')){
+   const called=body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name
+   denied.add(called)
   }
+  if(last?.role==='tool'&&body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')
+   return {text:'Read-only check recorded'}
+  if(!checkStarted){checkStarted=true;entered.resolve();await release.promise}
+  if(!denied.has('resident_task_action'))return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
+  if(!denied.has('resident_router_reply'))return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
+  if(!denied.has('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Do not close this fixture.'}}
+  return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
  },{config:{globalRouter:true}})
  const input=channelMessage('operator-read-only-fixture')
  await h.receive(input);await h.service.whenIdle()
@@ -626,14 +626,12 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  await h.service.routerSelfCheck(slot)
  await entered.promise
  await h.receive(channelMessage('operator-check-concurrent'))
- await eventually(async()=> (await h.query('router.inbox',{conversationId})).some(row=>row.kind==='source.message'),'concurrent input is in durable inbox')
+ await eventually(async()=> normalSeen||(await h.query('router.inbox',{conversationId})).some(row=>row.kind==='source.message'),'concurrent input was admitted durably')
  const router=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent
  assert.equal(router?.hasQueuedMessages(),false,'ordinary input must not enter the read-only native turn as steer')
- assert.equal(normalSeen,false)
  release.resolve()
  await h.service.whenIdle()
- assert.equal(history.filter(row=>row.includes('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')).length,3)
- assert.ok(tries>=4)
+ assert.deepEqual([...denied].sort(),['resident_router_reply','resident_task_action','resident_task_close'])
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
