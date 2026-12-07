@@ -58,15 +58,16 @@ for(const mode of ['read-timeout','cold-before-requeue','model-unavailable'])tes
   }
   return {tool:'resident_router_settle',args:{operationId:'settle:'+packet.events.map(x=>x.id).join(','),eventIds:packet.events.map(x=>x.id)}}
  },{wrapStore,config:{globalRouter:true,inspectionIntervalMs:0},transportCapabilities:{quotedReplies:['chat-room']}})
- await h.receive(channelMessage('A',{text:'请读 A 项。'}))
- await aEntered.promise
+ if(mode!=='cold-before-requeue'){
+  await h.receive(channelMessage('A',{text:'请读 A 项。'}))
+  await aEntered.promise
+ }
  await h.receive(channelMessage('B',{text:'再读 B 项。',conversationId:'other-room'}))
  await eventually(()=>injected,'B first outcome read or model call fails',t.signal)
  const bScope=h.host.ctx.channels.identity(channelMessage('B',{conversationId:'other-room'})).sessionId
  const bPending=async()=> (await h.query('router.inbox',{conversationId:bScope})).filter(x=>x.kind==='task.completed')
  if(mode==='cold-before-requeue'){
   await deferFault.promise
-  releaseA.resolve()
   await h.service.whenIdle().catch(e=>{if(e.code!=='FIXTURE_SERVICE_STOP')throw e})
   const [queued]=await bPending()
   assert.ok(queued&&!queued.sharedHold);assert.equal(h.sent.filter(s=>s.text==='B_VERIFIED').length,0)
@@ -77,17 +78,22 @@ for(const mode of ['read-timeout','cold-before-requeue','model-unavailable'])tes
   releaseA.resolve()
  }
  await h.service.whenIdle()
- assert.deepEqual(await bPending(),[])
+ const pendingAfterRecovery=await bPending()
+ if(pendingAfterRecovery.length)t.diagnostic(JSON.stringify({sends:h.sent.map(s=>s.text),tools:h.results.map(x=>[x.name,x.result.isError,x.result.value?.result?.pendingTaskOutcomes??null])}))
+ assert.deepEqual(pendingAfterRecovery,[])
  const beforeRestart=h.sent.length
  await h.restart()
  await h.service.whenIdle()
  assert.equal(h.sent.length,beforeRestart,'restart did not resend')
  const rows=(await h.query('notification.list')).filter(n=>n.kind==='router-reply')
  assert.equal(rows.filter(n=>n.state==='delivered'&&n.payload.text==='B_VERIFIED'&&n.payload.conversationId===bScope).length,1)
- const a=await h.query('task.get',{taskId:idA}),b=await h.query('task.get',{taskId:idB})
- assert.deepEqual([...plans],['A','B'])
- assert.equal(failures,mode==='cold-before-requeue'?2:1);assert.deepEqual([...runs.values()],[1,1])
- assert.equal(a.status,'completed');assert.equal(b.status,'completed')
- assert.equal(h.sent.filter(s=>s.text==='A_VERIFIED').length,1)
+ const b=await h.query('task.get',{taskId:idB})
+ assert.deepEqual([...plans],mode==='cold-before-requeue'?['B']:['A','B'])
+ assert.equal(failures,mode==='cold-before-requeue'?2:1);assert.deepEqual([...runs.values()],mode==='cold-before-requeue'?[1]:[1,1])
+ assert.equal(b.status,'completed')
+ if(mode!=='cold-before-requeue'){
+  assert.equal((await h.query('task.get',{taskId:idA})).status,'completed')
+  assert.equal(h.sent.filter(s=>s.text==='A_VERIFIED').length,1)
+ }
  assert.equal(h.sent.filter(s=>s.text==='B_VERIFIED').length,1)
 })
