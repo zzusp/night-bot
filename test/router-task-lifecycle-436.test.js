@@ -494,3 +494,123 @@ test('a late reply quoting a delivered question locates and reopens the same clo
  assert.equal((await h.query('source.get',{sourceId:lateSource.sourceId})).text,'验收记录是 R-7。')
  assert.equal(h.sent.length,1)
 })
+
+test('operator attaches precise read-only check without waking Work or replacing live timing; normal clock wakes once after restart',async t=>{
+ const f=await fixture(t),slot=(Math.floor(Date.now()/60000)+2)*60000,at=new Date(slot).toISOString()
+ const versions=new Map()
+ for(const id of ['checks','existing','unrelated']){
+  await f.task(id)
+  const task=await f.query('task.get',{taskId:id})
+  versions.set(id,[task.requirementRevision,task.controlRevision,task.contextRevision??0,task.runSequence??0,task.leaseEpoch??0])
+ }
+ const item=id=>({taskId:id,scope:f.scope.conversationId,version:versions.get(id),expectedAt:at,owner:'Router',action:'Read existing acceptance records'})
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId:'checks',taskVersion:[1,1,0],
+  deliveryAt:new Date(slot+3600000).toISOString(),deliveryAtEstimated:false})
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId:'existing',taskVersion:[1,1,0],
+  nextStep:{action:'Read original plan',owner:'Router',expectedAt:new Date(slot+60000).toISOString(),estimated:true}})
+ const inspect=items=>f.query('router.operator-follow-up.check',{items})
+ const apply=({digest},items)=>f.command('router.operator-follow-up.start',{digest,items})
+ const mixed=[item('checks'),item('existing')]
+ const ineligible=await inspect(mixed)
+ assert.deepEqual(ineligible.counts,{eligible:1,'plan-present':1})
+ await assert.rejects(apply(ineligible,mixed),{code:'ROUTER_OPERATOR_FOLLOW_UP_INELIGIBLE'})
+ assert.equal((await f.query('router.external-progress.timing',{...f.scope,taskId:'checks'})).nextStep,undefined)
+ assert.deepEqual((await inspect([{...item('checks'),scope:'other'}])).counts,{'not-current':1})
+ assert.deepEqual((await inspect([{...item('checks'),version:[...item('checks').version.slice(0,4),item('checks').version[4]+1]}])).counts,{'not-current':1})
+ await assert.rejects(inspect([item('checks'),item('checks')]),{code:'ROUTER_OPERATOR_FOLLOW_UP_ARGUMENT_INVALID'})
+ const items=[item('checks')],preview=await inspect(items)
+ assert.deepEqual(preview.counts,{eligible:1})
+ const taskBefore=await f.query('task.get',{taskId:'checks'})
+ const {result:receipt}=await apply(preview,items)
+ assert.equal(receipt.total,1)
+ assert.deepEqual((await apply(preview,items)).result,receipt)
+ assert.deepEqual(await f.query('task.get',{taskId:'checks'}),taskBefore)
+ assert.equal((await f.query('router.external-progress.timing',{...f.scope,taskId:'checks'})).deliveryAt,new Date(slot+3600000).toISOString())
+ await assert.rejects(apply(preview,[{...items[0],owner:'Another owner'}]),{code:'ROUTER_OPERATOR_FOLLOW_UP_STALE'})
+ assert.equal(await f.tick(slot-1),undefined)
+ await f.reopen()
+ const event=await f.tick(slot)
+ assert.equal(event.taskId,'checks')
+ assert.equal(event.suppressChannelOutcome,true)
+ assert.equal(event.selfCheck.taskReminder.readOnlyOperatorCheck,true)
+ assert.equal(event.selfCheck.taskReminder.expectedAt,at)
+ assert.equal((await f.query('router.operator-follow-up.status',{digest:preview.digest})).total,1)
+ await f.settle(event)
+ await f.tick(slot+120000)
+ assert.equal((await f.query('router.inbox',f.scope)).filter(event=>event.taskId==='checks'&&event.kind==='router.self-check').length,0)
+})
+
+test('operator rejects a newly paused task and preserves a Router plan made between preview and commit',async t=>{
+ const f=await fixture(t),expectedAt=new Date(Date.now()+3600000).toISOString()
+ for(const taskId of ['paused-later','planned-later']){
+  await f.task(taskId)
+  const task=await f.query('task.get',{taskId})
+  const version=[task.requirementRevision,task.controlRevision,task.contextRevision??0,task.runSequence??0,task.leaseEpoch??0]
+  const item={taskId,scope:f.scope.conversationId,version,expectedAt,owner:'Router',action:'Read existing evidence'}
+  const {digest,counts}=await f.query('router.operator-follow-up.check',{items:[item]})
+  assert.deepEqual(counts,{eligible:1})
+  if(item.taskId==='paused-later')await f.command('task.control',{taskId:item.taskId,control:'paused',expectedControlRevision:1})
+  else await f.command('router.external-progress.follow-up',{...f.scope,taskId:item.taskId,taskVersion:[1,1,0],
+   nextStep:{owner:'Reviewer',action:'Check existing owner plan',expectedAt,estimated:false}})
+  await assert.rejects(f.command('router.operator-follow-up.start',{digest,items:[item]}),{code:'ROUTER_OPERATOR_FOLLOW_UP_STALE'})
+ }
+ assert.equal((await f.query('router.external-progress.timing',{...f.scope,taskId:'planned-later'})).nextStep.owner,'Reviewer')
+})
+
+test('operator may replace an exhausted overdue plan but cannot overtake its pending reminder',async t=>{
+ const f=await fixture(t),now=Math.floor(Date.now()/60000)*60000,taskId='overdue-plan'
+ await f.task(taskId)
+ const task=await f.query('task.get',{taskId})
+ const version=[task.requirementRevision,task.controlRevision,task.contextRevision??0,task.runSequence??0,task.leaseEpoch??0]
+ const old={action:'Read old receipt',owner:'Router',expectedAt:new Date(now-60000).toISOString(),estimated:true}
+ const item={...old,action:'Read updated acceptance records',expectedAt:new Date(now+3600000).toISOString(),taskId,scope:f.scope.conversationId,version}
+ delete item.estimated
+ await f.command('router.external-progress.follow-up',{...f.scope,taskId,taskVersion:version.slice(0,3),nextStep:old})
+ const inspect=()=>f.query('router.operator-follow-up.check',{items:[item]})
+ assert.deepEqual((await inspect()).counts,{'plan-present':1},'overdue but still unissued')
+ const event=await f.tick(now)
+ assert.deepEqual((await inspect()).counts,{'plan-present':1},'genuine pending reminder')
+ await f.settle(event)
+ const {digest,counts}=await inspect()
+ assert.deepEqual(counts,{eligible:1},'already handled with no pending successor')
+ await f.command('router.operator-follow-up.start',{digest,items:[item]})
+ assert.equal((await f.query('router.external-progress.timing',{...f.scope,taskId})).nextStep.expectedAt,item.expectedAt)
+})
+
+test('operator follow-up wakes the native Router and cannot resume, send, or close the original task',{timeout:90000},async t=>{
+ const {residentRouterHost,channelMessage,requestEnvelope}=await import('./fixtures/resident-router-host.js')
+ let tries=0
+ const history=[]
+ const h=await residentRouterHost(t,body=>{
+  const packet=requestEnvelope(body,'Router \u8bf7\u6c42\uff1a')
+  if(!packet)return {text:'Done'}
+  const event=packet.events[0],last=body.messages.at(-1)
+  if(!event.selfCheck?.taskReminder?.readOnlyOperatorCheck)return last?.role==='tool'?{text:'Done'}:
+   {tool:'resident_router_settle',args:{operationId:'seed:'+event.id,eventIds:[event.id],
+    ...event.source?{noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Fixture startup, not assigned.',sourceQuote:event.source.text}]}:{}}}
+  if(last?.role==='tool')history.push(JSON.stringify(last))
+  switch(tries++){
+   case 0:return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
+   case 1:return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
+   case 2:return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Do not close this fixture.'}}
+   case 3:return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
+   default:return {text:'Read-only check recorded'}
+  }
+ },{config:{globalRouter:true}})
+ const input=channelMessage('operator-read-only-fixture')
+ await h.receive(input);await h.service.whenIdle()
+ const conversationId=h.host.ctx.channels.identity(input).sessionId,taskId='operator-check-only'
+ const command=(kind,args,id)=>h.store.command({id,kind,args})
+ await command('task.create',{taskId,ownerActorId:'owner',request:'Check fixture evidence',groupId:conversationId,conversationId},'fixture-check-task')
+ const task=await h.query('task.get',{taskId}),slot=(Math.floor(Date.now()/60000)+2)*60000
+ const items=[{taskId,scope:conversationId,version:[task.requirementRevision,task.controlRevision,task.contextRevision??0,task.runSequence??0,task.leaseEpoch??0],
+  action:'Read existing receipts',owner:'Router',expectedAt:new Date(slot).toISOString()}]
+ const {digest}=await h.service.operatorTaskFollowUp({action:'check',items})
+ await h.service.operatorTaskFollowUp({action:'start',digest,items})
+ await h.service.routerSelfCheck(slot)
+ await h.service.whenIdle()
+ assert.equal(history.filter(row=>row.includes('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')).length,3)
+ assert.ok(tries>=4)
+ assert.deepEqual(await h.query('task.get',{taskId}),task)
+ assert.equal(h.sent.length,0)
+})
