@@ -89,6 +89,29 @@ test('intake evidence is deduplicated, scope-bound and cannot authorize a source
  assert.deepEqual(await f.query('notification.list'),[])
 })
 
+test('intake evidence settlement is unavailable after a stale receipt or stronger quote projection',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ const base={conversationId:f.conversationId,scope:'5'.repeat(64),occurredAt:'2026-12-07T02:38:10.000Z'}
+ for(const [position,kind] of ['stale','quote'].entries()){
+  const args={...base,eventKey:String(position+6).repeat(64),nativeId:'fixture-'+kind}
+  f.store.channelIngress.record({...args,payload:{actorVerified:true,text:'Typed read-only candidate'}})
+  f.store.channelIngress.dispose(args.scope,args.eventKey,args.nativeId,'deferred')
+  const {eventId}=(await f.command('router.intake-evidence.enqueue',args)).result
+  const target={conversationId:f.conversationId,eventId}
+  assert.ok(await f.query('router.intake-evidence.read',target))
+  if(kind==='stale')f.store.channelIngress.dispose(args.scope,args.eventKey,args.nativeId,'settled')
+  else f.store.channelIngress.record({...args,eventKey:'f'.repeat(64),payload:{actorVerified:true,text:'Exact provider source',
+    quote:{messageId:'parent-original',text:'must not be admitted'}}})
+  assert.equal(f.store.channelIngress.readDeferred(args.scope,args.eventKey,args.nativeId),undefined)
+  assert.equal(await f.query('router.intake-evidence.read',target),null)
+  await f.command('router.settle',{conversationId:f.conversationId,generation:f.generation,eventIds:[eventId],
+    intakeEvidenceOnly:true,operationId:'evidence-'+kind})
+  const [event]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[eventId]})
+  assert.equal(event.intakeDisposition,'unavailable')
+  assert.equal(event.state,'consumed')
+ }
+})
+
 test('continuation evidence separates existing receipts, a queued wake, a current claim and a paused stale result',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan({dependencies:[]})

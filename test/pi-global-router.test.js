@@ -503,6 +503,8 @@ test('isolated intake native turn excludes its text and assistant echo after res
   await h.service.whenIdle()
   assert.equal((await h.query('source.list')).filter(row=>row.messageId===nativeId&&row.routed).length,1)
   assert.equal(h.sent.length,0)
+  const view=await globalRouterSessionView({executionActivity:true,persistence:h.host.ctx.sessionPersistence})
+  assert.ok(Array.isArray(view.items))
 })
 
 const call=(tool,args)=>({tool,args})

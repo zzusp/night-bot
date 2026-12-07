@@ -2700,8 +2700,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(!residentStore.getGroup(conversationId)||isOwnNotification({groupId:conversationId,messageId:nativeId}))return
       const receipt=store.channelIngress.readDeferred(scope,eventKey,nativeId)
       if(!receipt?.payload.actorVerified||receipt.payload.quote||receipt.payload.recall)return
-      const result=await command('router.intake-evidence.enqueue',{conversationId,scope,eventKey,nativeId,occurredAt:receipt.occurredAt})
-      if(result.result.status==='pending')void hostScheduler(()=>residentRouter.schedule(conversationId)).catch(error=>recordRouterFailure(conversationId,error))
+      const result=await command('router.intake-evidence.enqueue',{conversationId,scope,eventKey,nativeId,occurredAt:receipt.occurredAt},
+        'router-intake-evidence:'+hash([conversationId,scope,eventKey,nativeId]))
+      const [event]=await query('router.batch-events',{conversationId,eventIds:[result.result.eventId]})
+      if(event.state==='pending')void kickGroup(conversationId)
     },
     async sendRouterOperatorMessage({conversationId,requestId,text}){
       if(closed)fail('TASK_SESSION_CLOSED')

@@ -2632,7 +2632,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           }
           row.noTaskDisposition=decision
         }
-        if(row.kind==='router.intake-evidence')row.intakeDisposition='seen-as-evidence'
+        if(row.kind==='router.intake-evidence')row.intakeDisposition=availableIntakeEvidence(row)?'seen-as-evidence':'unavailable'
         row.state='consumed';row.operationId=a.operationId;row.processedGeneration=conversation.generation;row.processedCursor=++conversation.cursor;write('router_inbox',row)
         if(event?.kind==='task.completed')for(const edge of all('dynamic_dependencies',"WHERE json_extract(body,'$.lateCompletionEventId')=?",[event.id]))enqueueInitialDependency(edge,row.id)
       }
@@ -2697,16 +2697,25 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       write('router_rotations',rotation);write('conversations',row);return changed({conversation:row,rotation})
     }
   }
+  function availableIntakeEvidence(event){
+    if(event?.kind!=='router.intake-evidence'||event.state!=='pending'||event.deliveryHold||event.sharedHold)return null
+    const ref=event.intakeEvidence
+    const accepted=db.prepare("SELECT 1 FROM dynamic_sources WHERE json_extract(body,'$.groupId')=? AND json_extract(body,'$.messageId')=? LIMIT 1")
+      .get(event.conversationId,ref.nativeId)
+    if(accepted)return null
+    const receipt=db.prepare(`SELECT body FROM dynamic_channel_ingress AS r
+      WHERE r.scope=? AND r.event_key=? AND r.native_id=? AND r.occurred_at=? AND r.state='deferred'
+      AND NOT EXISTS (SELECT 1 FROM dynamic_channel_ingress AS sibling WHERE sibling.scope=r.scope AND sibling.native_id=r.native_id
+       AND (json_type(sibling.body,'$.quote') IS NOT NULL OR json_type(sibling.body,'$.recall') IS NOT NULL))`)
+      .get(ref.receiptScope,ref.eventKey,ref.nativeId,ref.occurredAt)
+    const payload=receipt&&JSON.parse(receipt.body)
+    if(!payload?.actorVerified||typeof payload.text!=='string'||!payload.text.trim())return null
+    return {untrustedText:payload.text.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,2000),truncated:payload.text.length>2000}
+  }
   function query(q) {
     if(q.kind==='router.intake-evidence.read'){
       const event=read('router_inbox',required(q.eventId),true)
-      if(event?.kind!=='router.intake-evidence'||event.conversationId!==q.conversationId||event.state!=='pending'
-        ||event.deliveryHold||event.sharedHold)return null
-      const ref=event.intakeEvidence
-      const receipt=db.prepare("SELECT body FROM dynamic_channel_ingress WHERE scope=? AND event_key=? AND native_id=? AND occurred_at=? AND state='deferred'").get(ref.receiptScope,ref.eventKey,ref.nativeId,ref.occurredAt)
-      const payload=receipt&&JSON.parse(receipt.body)
-      if(!payload?.actorVerified||payload.quote||payload.recall||typeof payload.text!=='string')return null
-      return {untrustedText:payload.text.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,2000),truncated:payload.text.length>2000}
+      return event?.conversationId===q.conversationId?availableIntakeEvidence(event):null
     }
     if(q.kind.startsWith('router.external-progress.'))return externalProgress.query(q)
     if(q.kind==='router.follow-up.wake'){
