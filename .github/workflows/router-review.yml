@@ -56,7 +56,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: >-
-          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs'
+          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs|multipage ordinary lookup drops earlier|focused refused lookup'
           test/pi-router-readonly-lookup.test.js
       - run: >-
           node --test --test-name-pattern 'DWS commits inbound|DWS failed first commit|DWS live pre-buffer|DWS unresolved origin'

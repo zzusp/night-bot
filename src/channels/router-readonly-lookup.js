@@ -21,7 +21,7 @@ const transientHistory=new Set(['PI_SESSION_CHANGED','PI_SESSION_UNCOMMITTED_TAI
 const summaryErrorCodes=new Set(['AUTH','INVALID_REQUEST','RATE_LIMIT','SERVER','TIMEOUT','TRANSPORT','QUOTA','POLICY_REFUSAL','CONTEXT_WINDOW_EXCEEDED','EMPTY_RESPONSE','ABORTED','PI_AI_ERROR','ROUTER_LOOKUP_MODEL_UNAVAILABLE','ROUTER_LOOKUP_RESULT_INVALID'])
 const missingHistory='本次未读取到完整的已提交执行记录。'
 const ledgerSummary=tasks=>tasks.map(task=>{
- const state=task.status==='completed'?'已完成':task.control==='paused'?'已暂停':(task.status==='closed'||task.control==='cancelled')?'已关闭':task.status==='active'?task.drained===true?'尚未完成，当前执行已停止':'尚未完成，实际运行状态未确认':'状态待确认'
+ const state=task.status==='completed'?'已完成':task.control==='paused'?'已暂停':(task.status==='closed'||task.control==='cancelled')?'已关闭':task.status==='active'?task.drained===true?'尚未完成，当前没有正在进行的执行':'尚未完成，实际运行状态未确认':'状态待确认'
  return `「${task.title?.slice(0,160).trim()||'该任务'}」：${state}。${task.status==='completed'&&task.result?'账本中的完成记录：'+task.result:''}`
 }).join('\n')
 function progressView(progress,{evidencePage,focused}){
@@ -201,8 +201,12 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
   let policyRefused=false
   const summaryFailure=error=>{
    const code=summaryErrorCodes.has(error?.code)?error.code:'ROUTER_LOOKUP_SUMMARY_FAILED'
-   if(code==='POLICY_REFUSAL')policyRefused=true
-   if(!diagnostics.some(row=>row.stage==='summary'))diagnostics.push({stage:'summary',code})
+   if(code==='POLICY_REFUSAL'){
+    policyRefused=true
+    const prior=diagnostics.findIndex(row=>row.stage==='summary')
+    if(prior>=0)diagnostics.splice(prior,1)
+    diagnostics.push({stage:'summary',code})
+   }else if(!diagnostics.some(row=>row.stage==='summary'))diagnostics.push({stage:'summary',code})
    limitations.add('本次有执行详情未汇总，仅确认相应任务的账本记录。')
    return code
   }
@@ -214,11 +218,13 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
    }catch(error){
     signal.throwIfAborted()
     const code=summaryFailure(error)
-    const safeTasks=code==='POLICY_REFUSAL'?page.map(task=>({...task,title:undefined,result:null})):page
-    summaries.push(ledgerSummary(safeTasks).slice(0,700))
+    if(code==='POLICY_REFUSAL')break
+    summaries.push(ledgerSummary(page).slice(0,700))
     if(page.length>1)limitations.add('个别任务的账本详情可能未在摘要中展开。')
    }
   }
+  const policyLimited=()=>({summary:'本次未能核实执行详情。',limitations:[],snapshots,diagnostics})
+  if(policyRefused)return policyLimited()
   let summary=summaries.join('\n'),resultLimitations=[...limitations].slice(0,3)
   if(summary.length>4000){
    // Reduce bounded summaries rather than discarding later tasks to fit the
@@ -240,6 +246,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
     resultLimitations=[...limitations].slice(0,3)
    }
   }
+  if(policyRefused)return policyLimited()
   if(pages.length>1)resultLimitations.push(`本次分批核对了全部 ${tasks.length} 个任务，摘要未必逐项展开。`)
   return {summary,limitations:resultLimitations,snapshots,...!policyRefused&&tasks.some(task=>task.recordedWork)?{includeRecordedWork:true}:{},...history.length?{history}:{},...diagnostics.length?{diagnostics}:{},
    ...!policyRefused?{...linkEvidence.length?{linkEvidence}:{},...linkEvidenceTruncated?{linkEvidenceTruncated}:{} }:{}}

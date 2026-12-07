@@ -514,11 +514,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const lookupSnapshotMatches=(task,snap)=>task.requirementRevision===snap.requirementRevision&&task.controlRevision===snap.controlRevision
     &&(task.contextRevision??0)===snap.contextRevision&&(task.runSequence??0)===snap.runSequence&&task.status===snap.status&&(task.leaseEpoch??0)===snap.leaseEpoch
     &&(snap.drained===undefined||task.drained===snap.drained)
+  const canProjectLookupTask=(task,conversationId)=>!!task&&taskScope(task)===conversationId
+    &&!task.archivedAt&&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
   function recentLookupWork(lookup,taskId){
     if(lookup?.selfCheckEventId||lookup?.arrangement||lookup?.historyCursor||!lookup?.taskIds?.includes(taskId)
       ||!currentMaterialSource(lookup.conversationId,lookup.sourceId,lookup.messageVersion))return null
     const task=read('tasks',taskId,true)
-    if(!task||taskScope(task)!==lookup.conversationId||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired)return null
+    if(!canProjectLookupTask(task,lookup.conversationId))return null
     const prior=db.prepare(`SELECT body FROM dynamic_task_events
       WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.kind')='task.completed'
       AND json_extract(body,'$.runSequence')<=?
@@ -539,7 +541,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const current=currentMaterialSource(row.conversationId,sourceId,messageVersion)
     const valid=current&&Array.isArray(result.snapshots)&&result.snapshots.every(snap=>{
       const task=read('tasks',snap.taskId,true)
-      return task&&taskScope(task)===row.conversationId&&lookupSnapshotMatches(task,snap)
+      return canProjectLookupTask(task,row.conversationId)&&lookupSnapshotMatches(task,snap)
     })
     // Keep durable receipt and event byte-identical; only redact a stale
     // projected callback. The stale summary may also contain a raw link.
@@ -1761,6 +1763,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const snap=prior?.result?.snapshots?.find(item=>item.taskId===taskId)
           if(a.lookupFocus!==undefined||arrangement||!taskId||event?.kind!=='router.lookup.completed'||event.conversationId!==a.conversationId
             ||event.state!=='pending'||event.sharedHold||event.deliveryHold||prior?.state!=='completed'||!prior.lookupFocus
+            ||prior.diagnostics?.some(row=>row.code==='POLICY_REFUSAL')
             ||prior.sourceId!==a.sourceId||prior.messageVersion!==a.messageVersion||!next||!snap||!lookupSnapshotMatches(read('tasks',taskId),snap))
             fail('ROUTER_LOOKUP_HISTORY_SCOPE')
           historyPage={lookupFocus:prior.lookupFocus,historyCursor:next.nextCursor}
@@ -1824,7 +1827,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(a.status==='completed'&&fresh){
         if(typeof a.summary!=='string'||!a.summary.trim()||a.summary.length>4000||!Array.isArray(a.limitations)||a.limitations.length>4||a.limitations.some(text=>typeof text!=='string'||text.length>300)||!Array.isArray(a.snapshots)||a.snapshots.length!==lookup.taskIds.length||new Set(a.snapshots.map(row=>row.taskId)).size!==a.snapshots.length)fail('ROUTER_LOOKUP_RESULT_INVALID')
         const acceptedIds=new Set(lookup.taskIds)
-        for(const snap of a.snapshots){const task=read('tasks',snap.taskId,true);if(!acceptedIds.has(snap.taskId)||!task||(lookup.selfCheckEventId?selfScope(task):taskScope(task))!==a.conversationId)fail('ROUTER_LOOKUP_SCOPE');if(!lookupSnapshotMatches(task,snap))lookup.state='stale'}
+        for(const snap of a.snapshots){const task=read('tasks',snap.taskId,true);if(!acceptedIds.has(snap.taskId)||!task||(lookup.selfCheckEventId?selfScope(task):taskScope(task))!==a.conversationId)fail('ROUTER_LOOKUP_SCOPE');if(!lookupSnapshotMatches(task,snap)||!lookup.selfCheckEventId&&!canProjectLookupTask(task,a.conversationId))lookup.state='stale'}
         if(lookup.mode==='evidence-page'&&a.nextCursor!==null&&(typeof a.nextCursor!=='string'||!a.nextCursor||a.nextCursor.length>300||a.nextCursor===lookup.cursor))fail('ROUTER_LOOKUP_RESULT_INVALID')
         if(a.linkEvidenceTruncated!==undefined&&(a.linkEvidenceTruncated!==true||lookup.selfCheckEventId||lookup.arrangement))fail('ROUTER_LOOKUP_RESULT_INVALID')
         if(a.linkEvidence!==undefined&&(lookup.selfCheckEventId||lookup.arrangement||!Array.isArray(a.linkEvidence)
@@ -1835,9 +1838,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||a.history.some(item=>!item||!acceptedIds.has(item.taskId)||typeof item.nextCursor!=='string'||!item.nextCursor||item.nextCursor.length>300||item.nextCursor===lookup.historyCursor)))
           fail('ROUTER_LOOKUP_RESULT_INVALID')
         if(a.includeRecordedWork!==undefined&&(a.includeRecordedWork!==true||lookup.selfCheckEventId||lookup.arrangement))fail('ROUTER_LOOKUP_RESULT_INVALID')
-        const recordedWork=lookup.state==='completed'&&a.includeRecordedWork===true&&!lookup.diagnostics?.some(row=>row.code==='POLICY_REFUSAL')
+        const refused=!lookup.selfCheckEventId&&lookup.diagnostics?.some(row=>row.code==='POLICY_REFUSAL')
+        const recordedWork=lookup.state==='completed'&&a.includeRecordedWork===true&&!refused
           ?lookup.taskIds.slice(0,6).map(taskId=>recentLookupWork(lookup,taskId)).filter(Boolean):[]
-        if(lookup.state==='completed')lookup.result={summary:a.summary,limitations:a.limitations,snapshots:a.snapshots,
+        if(lookup.state==='completed')lookup.result=refused
+          ?{summary:'本次未能核实执行详情。',limitations:[],snapshots:a.snapshots}
+          :{summary:a.summary,limitations:a.limitations,snapshots:a.snapshots,
           ...recordedWork.length?{recordedWork}:{},
           ...a.history?.length?{history:a.history.map(({taskId,nextCursor})=>({taskId,nextCursor}))}:{},
           ...a.linkEvidenceTruncated?{linkEvidenceTruncated:true}:{},
