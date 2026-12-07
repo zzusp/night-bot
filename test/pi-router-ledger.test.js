@@ -3015,5 +3015,6 @@ test('current Work collaboration can bind only its delivered receipt for the int
  await f.reopen()
  const current=await f.query('router.reply-history',{conversationId,notificationId})
  assert.equal(current.replies[0].state,'delivered')
+ assert.deepEqual(current.replies[0].recipientActorIds,[actorId])
  assert.equal((await f.query('notification.list')).length,1)
 })
