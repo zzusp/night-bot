@@ -1340,7 +1340,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const originId=outcomeOriginId(task),origin=originId&&read('sources',originId,true)
       const original=origin?.sourceId&&{sourceId:origin.sourceId,messageVersion:origin.version,actorId:origin.actorId}
       const readOnlyOperatorCheck=externalProgress.reminderMetadata(task_id,plan).operatorCheck===true
-      const event=enqueue(scope,taskReminderId(task_id,step),{kind:'router.self-check',taskId:task_id,
+      const checkStep=follow.nextStep.assistanceIntent||follow.nextStep.assistanceReceipt?{...step,assistancePlan:followUpStepId(follow.nextStep)}:step
+      const event=enqueue(scope,taskReminderId(task_id,checkStep),{kind:'router.self-check',taskId:task_id,
         ...readOnlyOperatorCheck?{suppressChannelOutcome:true}:{},
         selfCheck:{occurrenceAt:at,plannedAt:step.expectedAt,taskIds:[task_id],followUpPlanId:followUpStepId(follow.nextStep),taskReminder:{...step,...readOnlyOperatorCheck?{readOnlyOperatorCheck:true}:{},title:evidenceText(task.title,160),...original?{original}:{}}}})
       externalProgress.markReminderSent(task_id)

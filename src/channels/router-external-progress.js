@@ -117,6 +117,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
        AND json_extract(body,'$.nextStep.action')=json_extract(excluded.body,'$.nextStep.action')
        AND json_extract(body,'$.nextStep.owner')=json_extract(excluded.body,'$.nextStep.owner')
        AND json_extract(body,'$.nextStep.assistanceReceipt') IS json_extract(excluded.body,'$.nextStep.assistanceReceipt')
+       AND json_extract(body,'$.nextStep.assistanceIntent') IS json_extract(excluded.body,'$.nextStep.assistanceIntent')
      THEN json_set(excluded.body,'$.reminderSent',1) ELSE json_remove(excluded.body,'$.reminderSent') END`)
    .run(taskId,JSON.stringify(record))
  const consumed=(readId,taskId)=>!!readId&&!!db.prepare('SELECT 1 FROM dynamic_external_progress_consumed WHERE read_id=? AND task_id=?').get(readId,taskId)
