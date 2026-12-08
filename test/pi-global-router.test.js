@@ -2059,7 +2059,7 @@ test('the authenticated historical review applies each decision once, without se
  const timing=await h.query('router.external-progress.timing',{conversationId:STANDALONE_SELF_CHECK_SCOPE,taskId:ids.wait})
  assert.equal(timing.nextStep.action,'Check acceptance record')
  assert.equal(timing.nextStep.owner,'Router')
- assert.equal(timing.nextStep.waitKind,'external-progress')
+ assert.equal(timing.nextStep.waitKind,'scheduled')
  assert.equal(timing.nextStep.expectedAt,'2099-01-01T00:00:00.000Z')
  assert.ok((await h.query('task.get',{taskId:ids.deliver})).completion.goalDeliveredAt)
  assert.equal((await h.query('task.get',{taskId:ids.close})).status,'closed')
