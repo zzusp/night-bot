@@ -662,10 +662,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         original=args.reusableObjective===undefined&&args.relatedSubject===undefined?await source(args.sourceId,args.messageVersion,true):await learningSource(args,exec)
       }
       if(original.routeReceipt?.kind==='router')await source(args.sourceId,args.messageVersion)
-      const admittedTasks=await Promise.all(args.tasks.map(async task=>task.internalReviewOf?
-        {...task,internalReviewOf:{taskId:task.internalReviewOf.taskId,taskVersion:currentTaskVersion(await latestRouterTask(task.internalReviewOf.taskId))}}:task))
+      const admittedTasks=args.tasks.map(task=>task.internalReviewOf?
+        {...task,internalReviewOf:{taskId:task.internalReviewOf.taskId}}:task)
       const tasks=admittedTasks.map(task=>{if(task.quote&&!original.text.includes(task.quote))fail('ROUTER_SOURCE_QUOTE_INVALID');const handoff=requiresHandoff(task.handoff);return {...task,handoff,groupId:conversationId,ownerActorId:original.actorId,sourceRefs:[...new Set([original.sourceId,...(task.sourceRefs??[])])],request:handoff,metadata:{authorizationSourceId:original.sourceId,...(!binding.global?(()=>{const context=agentCtx.get('channels').groupContext(conversationId);return context?{channelType:context.type,memoryGroupId:context.memoryGroupId}:{}})():{})}}})
-      const result=await command('router.plan',{conversationId,generation,...args,tasks,operationId:residentOperationId(conversationId,args.operationId)})
+      const result=await command('router.plan',{conversationId,generation,...args,tasks,useCurrentTask:true,operationId:residentOperationId(conversationId,args.operationId)})
       if(result.result?.status!=='reused')await applyTaskAction({kind:'materialize',tasks:result.result?.tasks??tasks,source:original})
       return routerTaskReceipt(result)
     }},

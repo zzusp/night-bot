@@ -2902,10 +2902,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const reviewOf=a.tasks[0].internalReviewOf
       let internalReviewParent=selfCheckParent
       if(a.tasks.some(task=>task.internalReviewOf!==undefined)){
-        if(!internalReview||check||!reviewOf?.taskId||!Array.isArray(reviewOf.taskVersion)||reviewOf.taskVersion.length!==3)fail('ROUTER_WORK_PLAN_INVALID')
+        if(!internalReview||check||!reviewOf?.taskId||a.useCurrentTask!==true&&(!Array.isArray(reviewOf.taskVersion)||reviewOf.taskVersion.length!==3))fail('ROUTER_WORK_PLAN_INVALID')
         internalReviewParent=read('tasks',reviewOf.taskId,true)
         if(!selfCheckReviewCandidate(internalReviewParent)||selfScope(internalReviewParent)!==a.conversationId
-          ||![internalReviewParent.requirementRevision,internalReviewParent.controlRevision,internalReviewParent.contextRevision??0]
+          ||a.useCurrentTask!==true&&![internalReviewParent.requirementRevision,internalReviewParent.controlRevision,internalReviewParent.contextRevision??0]
             .every((part,i)=>part===reviewOf.taskVersion[i]))fail('DYNAMIC_TASK_REVISION_STALE')
       }
       const collaborative=a.tasks.some(task=>task.workRole!==undefined||task.reportsFinal!==undefined)
@@ -2954,7 +2954,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           delete metadata.channelType;delete metadata.memoryGroupId
           metadata.routerOwned=true
         }
-        const result=reduce('task.create',{...taskInput,metadata:{...metadata,work,...check?{selfCheckParent:{eventId:check.eventId,taskId:check.taskId,requirementRevision:check.expectedRequirementRevision,controlRevision:check.expectedControlRevision}}:{}},...handoff===undefined?{}:{request:handoff},groupId:standalone||routerOwned?undefined:source.groupId,ownerActorId:source.actorId,sourceRefs:[...new Set([...(input.sourceRefs ?? []),source.sourceId])],operationId:a.operationId},`${commandId}:${input.taskId}`)
+        const result=reduce('task.create',{...taskInput,metadata:{...metadata,work,...check?{selfCheckParent:{eventId:check.eventId,taskId:check.taskId,requirementRevision:selfCheckParent.requirementRevision,controlRevision:selfCheckParent.controlRevision}}:{}},...handoff===undefined?{}:{request:handoff},groupId:standalone||routerOwned?undefined:source.groupId,ownerActorId:source.actorId,sourceRefs:[...new Set([...(input.sourceRefs ?? []),source.sourceId])],operationId:a.operationId},`${commandId}:${input.taskId}`)
         const task=result.result.task
         if(deliveryAt!==undefined||followUpAt!==undefined||nextStep!==undefined)externalProgress.setDelivery(task,a.conversationId,{deliveryAt,deliveryAtEstimated,followUpAt,nextStep})
         if(routerOwned)write('router_work_routes',{id:task.taskId,conversationId:conversation.id})
@@ -3044,7 +3044,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(!origin||source.sourceId!==origin.sourceId||source.retracted||source.actorId!==task.ownerActorId)
           fail('ROUTER_OUTCOME_CONTINUATION_SCOPE')
         sourceOf(a)
-        if(a.continuation.expectedContextRevision!==undefined&&a.continuation.expectedContextRevision!==(task.contextRevision??0))
+        if(a.useCurrentTask!==true&&a.continuation.expectedContextRevision!==undefined&&a.continuation.expectedContextRevision!==(task.contextRevision??0))
           fail('DYNAMIC_TASK_REVISION_STALE')
         continuationOutcome=event
         outcomeContinuation=optionalContinuation(a.continuation.text,row.id)
