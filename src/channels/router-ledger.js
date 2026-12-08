@@ -12,7 +12,7 @@ import {checkArrangementRange,queryArrangementHistory} from './router-arrangemen
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
 import {containsSecret} from '../memory/format.js'
-import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,purposeReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,queryWorkCurrentSource,queryWorkSourceHistory,queryRouterInboxHistory,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -1018,7 +1018,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const notice=read('notifications',id,true),p=notice?.payload,b=p?.completionBinding??p?.blockedBinding
       if(b?.eventId===event.id&&b.taskId===task.taskId&&p.conversationId===row.conversationId&&(!p.taskDelivery||p.taskDelivery.taskId===task.taskId))return {kind:'notification-frozen',notificationId:id}
     }
-    const cross=!row.assessmentReplacement&&all('dynamic_notifications',"WHERE json_extract(body,'$.kind')='cross-channel-reply' AND json_extract(body,'$.payload.crossChannelRequest.effectId')=? LIMIT 1",[event.id])[0]
+    const cross=!row.assessmentReplacement&&all('dynamic_notifications',"WHERE json_extract(body,'$.kind')='cross-channel-reply' AND json_extract(body,'$.payload.crossChannelRequest.effectId')=? AND json_extract(body,'$.payload.replyPurpose') IS NOT 'assistance-request' LIMIT 1",[event.id])[0]
     if(cross)return {kind:'notification-frozen',notificationId:cross.id}
     if(row.conversationId===GLOBAL_ROUTER_SCOPE&&scheduledSource(task)){
       const scheduleNotice=db.prepare(`SELECT id FROM dynamic_notifications
@@ -4282,7 +4282,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!row?.trackOutcome||row.taskId!==task.taskId||row.conversationId!==scope||row.sharedHold||row.deliveryHold
       ||!event||event.suppressChannelOutcome||(event.contextRevision??0)!==(task.contextRevision??0)
       ||!outcomeBinding(task,event,scope))return
-    return {notificationId:crossChannelReplyId(event.id,intent.destinationScopeId),row}
+    const legacyId=crossChannelReplyId(event.id,intent.destinationScopeId)
+    const id=purposeReplyId(legacyId,'assistance-request')
+    return {notificationId:read('notifications',id,true)?id:legacyId,row}
   }
   function assistanceSendGapReason(task,scope,intent,binding){
     const notice=read('notifications',binding.notificationId,true)
@@ -4293,12 +4295,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function assistanceIntentValid(task,scope,intent){
     return crossChannelRequest(scope,intent.eventId)&&assistanceIntentBinding(task,scope,intent)?.notificationId
   }
-  function assistanceReceiptValid(task,scope,{notificationId,recipientActorId}){
+  function assistanceReceiptValid(task,scope,{notificationId,recipientActorId},requirePurpose=false){
     const notice=read('notifications',notificationId,true),p=notice?.payload,request=p?.crossChannelRequest
+    if(requirePurpose&&p?.replyPurpose!=='assistance-request')return false
     if(notice?.kind==='router-reply'){
-      const binding=p?.completionBinding,event=binding?.eventId&&readEvent(binding.eventId)
+      const binding=p?.completionBinding??p?.blockedBinding,event=binding?.eventId&&readEvent(binding.eventId)
       return notice.state==='delivered'&&!!notice.deliveredAt&&p.conversationId===scope&&!p.atAll
-        &&binding?.taskId===task.taskId&&binding.commandId===task.completion?.commandId
+        &&binding?.taskId===task.taskId
         &&!!event&&(event.contextRevision??0)===(task.contextRevision??0)&&outcomeBinding(task,event,scope)
         &&(p.recipientActorIds?.includes(recipientActorId)||p.replyToActorId===recipientActorId)
     }
@@ -4319,6 +4322,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const current=crossChannelRequest(request.conversationId,request.eventId,request.destinationSourceId)
     const group=d.type==='chat-room',recipients=p.recipientActorIds
     const files=p.crossChannelFileSelection&&current?crossChannelFiles(request,current.source,p.crossChannelFileSelection):undefined
+    const assistance=p.replyPurpose==='assistance-request'
+    const event=assistance&&read('router_inbox',request.eventId,true)
+    if(assistance&&(!event?.trackOutcome||!event.taskEventId||p.crossChannelFileSelection||p.atAll||p.replyToMessageId
+      ||group&&recipients?.length!==1))fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
     if(!current||digest(request)!==digest(current.request)||typeof p.destinationName!=='string'||!p.destinationName.trim()
       ||p.conversationId===request.conversationId||typeof p.conversationId!=='string'||typeof p.text!=='string'||!p.text.trim()
       ||typeof d.channelId!=='string'||typeof d.conversationId!=='string'||!['chat','chat-room'].includes(d.type)
@@ -4330,7 +4337,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         :p.replyToActorId!==undefined||p.crossChannelQuoteVersion!==undefined)
       ||p.sourceId||p.sourceRef||p.sourceMessageId||p.taskDelivery||p.completionBinding||p.blockedBinding
       ||(p.crossChannelFileSelection?(!files||digest(files)!==digest(p.artifactFiles??null)):p.artifactFiles!==undefined)
-      ||id!==reassessedReplyId(crossChannelReplyId(request.effectId,p.conversationId),assessmentDelivery?.replacementId))
+      ||id!==reassessedReplyId(purposeReplyId(crossChannelReplyId(request.effectId,p.conversationId),p.replyPurpose),assessmentDelivery?.replacementId))
       fail('ROUTER_CROSS_CHANNEL_REPLY_INVALID')
   }
   function assertReplySource({conversationId,generation,sourceId,messageVersion}) {

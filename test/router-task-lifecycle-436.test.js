@@ -438,7 +438,7 @@ test('a late reply quoting a delivered question locates and reopens the same clo
     tasks:[{taskId:'late-work',title:'核对记录',objective:'核对验收记录',requirements:[],handoff:'按原目标核对验收记录。'}]}}
   }
   if(event.kind==='task.completed'&&runs===1&&!last)return {tool:'resident_router_reply',args:{operationId:'late-question',sourceId:origin.sourceId,messageVersion:origin.version,
-   outcomeEventId:event.taskEventId,replyPurpose:'task-update',text:question}}
+   outcomeEventId:event.taskEventId,replyPurpose:'assistance-request',recipientActorIds:[origin.actorId],text:question}}
   if(s&&['on-time','late-status','late-evidence'].includes(s.messageId)){
    if(last==='resident_task_action')return settle()
    const context=JSON.parse(requestText(body).flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
@@ -669,4 +669,72 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
+})
+test('a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
+ const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
+ const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
+ let source,sessionId,rounds=0,notificationApplied=false,followed=false,h
+ h=await residentRouterHost(t,async body=>{
+  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  if(requestTools(body).includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
+   assert.equal(input.task.taskId,taskId)
+   sessionId??=input.task.sessionId
+   assert.equal(input.task.sessionId,sessionId)
+   if(++rounds===1)return {tool:'task_result',args:{decision:{action:'complete',summary:'Initial review completed.',evidence:[],limitations:[]}}}
+   notificationApplied=requestText(body).some(text=>text.includes(notified))
+   assert.equal(notificationApplied,true)
+   return {tool:'task_result',args:{decision:{action:'blocked',summary:'The new notice did not supply the required sample.',evidence:[],limitations:['The required sample is missing.']}}}
+  }
+  const batch=requestEnvelope(body,'Router 请求：')
+  if(!batch||last==='resident_router_settle')return {text:'Done'}
+  const event=batch.events.find(row=>row.source)??batch.events[0]
+  const settle=()=>({tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:batch.events.map(item=>item.id)}})
+  if(event.source?.messageId==='start-notification-work'){
+   source=event.source
+   if(last==='resident_task_plan')return settle()
+   return {tool:'resident_task_plan',args:{operationId:'plan',sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
+     tasks:[{taskId,title:'Verify release sample',objective:'Verify the release sample',requirements:[],handoff:'Verify the release sample.'}]}}
+  }
+  if(event.source?.messageId==='fresh-release-notice'){
+   assert.equal(h.sent.length,0,'the notification does not itself authorize a send')
+   if(last==='resident_task_action')return settle()
+   return {tool:'resident_task_action',args:{taskId,kind:'supplement',operationId:'notification',
+     sourceId:event.source.sourceId,messageVersion:event.source.version,handoff:notified}}
+  }
+  if(event.taskId!==taskId||event.taskEvent?.result?.workConclusion!=='not-achieved')return settle()
+  assert.equal(notificationApplied,true)
+  const reply=(operationId,replyPurpose,text)=>({tool:'resident_router_reply',args:{
+   operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[source.actorId]}})
+  const plan=notificationId=>({tool:'resident_progress_follow_up',args:{taskId,operationId:'follow-up:'+notificationId,
+   collaborators:[{actorId:source.actorId,name:'Release owner',responsibility:'Provide the sample'}],
+   nextStep:{action:'Check the supplied release sample',owner:'Release owner',expectedAt:new Date(Date.now()+7200000).toISOString(),estimated:true,
+     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
+  if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
+  if(last==='resident_router_reply'){
+   const notices=(await h.query('notification.list')).filter(item=>item.payload.completionBinding?.eventId===event.taskEventId)
+   const notice=notices.find(item=>item.payload.replyPurpose==='assistance-request')??notices.find(item=>item.payload.replyPurpose==='task-update')
+   assert.ok(notice)
+   await eventually(async()=>(await h.query('notification.get',{notificationId:notice.id}))?.state==='delivered','fixture transport acknowledgment')
+   return plan(notice.id)
+  }
+  if(last==='resident_progress_follow_up'){
+   const value=JSON.stringify(body.messages.at(-1).content)
+   if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
+     return reply('help','assistance-request','Please provide the release sample so I can finish the check.')
+   assert.match(value,/Release owner/)
+   followed=true
+  }
+  return settle()
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('start-notification-work',{text:'Verify the release sample.'}))
+ await h.service.whenIdle()
+ await h.receive(channelMessage('fresh-release-notice',{text:notified}))
+ await h.service.whenIdle()
+ assert.equal(rounds,2)
+ assert.equal(followed,true)
+ assert.equal(h.sent.length,2)
+ const notices=(await h.query('notification.list')).filter(item=>item.state==='delivered')
+ assert.deepEqual(notices.map(item=>item.payload.replyPurpose).sort(),['assistance-request','task-update'])
 })

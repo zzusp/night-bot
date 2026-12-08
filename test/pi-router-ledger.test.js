@@ -3558,8 +3558,9 @@ test('current Work collaboration can bind only its delivered receipt for the int
  const conversationId=f.conversationId,generation=f.generation
  const bound=await f.query('router.cross-channel-request',{conversationId,eventId:outcome.id})
  assert.ok(bound)
- const {crossChannelReplyId}=await import('../src/channels/router-task-context.js')
- const destination='fixture-assistance-target',notificationId=crossChannelReplyId(event.id,destination)
+ const {crossChannelReplyId,purposeReplyId}=await import('../src/channels/router-task-context.js')
+ const destination='fixture-assistance-target',ordinaryId=crossChannelReplyId(event.id,destination),
+  notificationId=purposeReplyId(ordinaryId,'assistance-request')
  const actorId='fixture-helper'
  const args={conversationId,generation,taskId:'a',taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0]}
  const plan=recipientActorId=>({
@@ -3568,9 +3569,15 @@ test('current Work collaboration can bind only its delivered receipt for the int
    waitKind:'reply',waitingFor:'Authorized sample',assistanceReceipt:{notificationId,recipientActorId}}
  })
  await assert.rejects(f.command('router.external-progress.follow-up',plan(actorId)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
- await f.command('notification.prepare',{notificationId,routerGeneration:generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
+ const prepare=(id,replyPurpose,text)=>f.command('notification.prepare',{notificationId:id,routerGeneration:generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
   payload:{conversationId:destination,channelDestination:{channelId:'fixture',conversationId:destination,type:'chat'},actorId,
-   crossChannelRequest:bound.request,destinationName:'Helper',recipientActorIds:[],text:'Please provide the sample.',replyKind:'substantive',replyPurpose:'task-update'}})
+   crossChannelTargetKey:'a'.repeat(64),crossChannelRequest:bound.request,destinationName:'Helper',recipientActorIds:[],text,replyKind:'substantive',replyPurpose}})
+ await prepare(ordinaryId,'task-update','Verification is in progress.')
+ const ordinary=(await f.command('notification.start',{notificationId:ordinaryId})).result.notification
+ await f.command('notification.receipt',{notificationId:ordinaryId,dispatchToken:ordinary.dispatchToken,state:'delivered',receipt:{messageId:'ordinary-message'}})
+ const old=plan(actorId);old.nextStep.assistanceReceipt.notificationId=ordinaryId
+ await assert.rejects(f.command('router.external-progress.follow-up',old),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await prepare(notificationId,'assistance-request','Please provide the sample.')
  await assert.rejects(f.command('router.external-progress.follow-up',plan(actorId)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
  const started=await f.command('notification.start',{notificationId})
  const dispatchToken=started.result.notification.dispatchToken
@@ -3584,7 +3591,7 @@ test('current Work collaboration can bind only its delivered receipt for the int
  const current=await f.query('router.reply-history',{conversationId,notificationId})
  assert.equal(current.replies[0].state,'delivered')
  assert.deepEqual(current.replies[0].recipientActorIds,[actorId])
- assert.equal((await f.query('notification.list')).length,1)
+ assert.equal((await f.query('notification.list')).length,2)
 })
 
 test('a held assistance gap does not block a different conversation across restart',async t=>{
