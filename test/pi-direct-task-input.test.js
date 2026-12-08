@@ -6,13 +6,13 @@ import {executionContext} from '../src/tasks/execution-context.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
 
-for(const mode of ['completed','waiting','running','racing'])test('operator input is accepted once into the exact existing '+mode+' Pi task, with native files and no channel reply',{timeout:nativeTestTimeout(60000)},async t=>{
+for(const mode of ['completed','waiting','running','racing','stale-binding'])test('operator input is accepted once into the exact existing '+mode+' Pi task, with native files and no channel reply',{timeout:nativeTestTimeout(60000)},async t=>{
  const taskId='direct-input-task',followup='  Follow up directly in the existing execution, using the local note.\n'
- const active=['running','racing'].includes(mode)
+ const active=['running','racing','stale-binding'].includes(mode),race=['racing','stale-binding'].includes(mode)
  const content='synthetic task note',requestId='direct-input-1'
  const started=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve())
  let original,runs=0,modelAttachment,muted=0,initialReply=false,h
- const routed=[]
+ const routed=[],submissions=[]
  h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body)
   if(tools.includes('task_result')){
@@ -21,7 +21,7 @@ for(const mode of ['completed','waiting','running','racing'])test('operator inpu
    if(runs===1&&active){started.resolve();await release.promise;return {tool:'read',args:{path:'work/synthetic-missing.txt'}}}
    if(runs>1&&!modelAttachment){
     const input=messages.filter(text=>text.startsWith('{')).map(text=>{try{return JSON.parse(text)}catch{return null}}).find(value=>value?.updates?.some(row=>row.text===followup))
-    if(mode==='racing'&&!input)return {text:'Return from the old turn without a conclusion.'}
+    if(race&&!input)return {text:'Return from the old turn without a conclusion.'}
     assert.ok(input,'actual Pi receives the direct Web update')
     modelAttachment=input.materials?.flatMap(mat=>mat.resources??[]).find(resource=>resource.file?.name==='note.txt')
     assert.equal(modelAttachment?.status,'read')
@@ -47,7 +47,13 @@ for(const mode of ['completed','waiting','running','racing'])test('operator inpu
   const quiet=input.events.find(event=>event.suppressChannelOutcome)
   if(quiet&&muted++===0)return {tool:'resident_router_reply',args:{operationId:'blocked-original-channel',outcomeEventId:quiet.taskEventId,sourceId:original.sourceId,messageVersion:original.version,text:'Must stay web only'}}
   return {tool:'resident_router_settle',args:{operationId:'settle:'+input.events.map(event=>event.id).join(','),eventIds:input.events.map(event=>event.id)}}
- },{strictModelDecisions:true})
+ },{strictModelDecisions:true,...mode==='stale-binding'?{wrapStore:store=>({...store,command(command){
+   if(command.kind==='task.supplement'&&command.args.webTaskInput){
+     submissions.push({id:command.id,live:!!command.args.liveBinding})
+     if(submissions.length===1)throw Object.assign(new Error('Fixture: lease ended before commit'),{code:'DYNAMIC_TASK_LEASE_STALE'})
+   }
+   return store.command(command)
+ }})}:{}})
  await h.receive(channelMessage('direct-input-original'));if(active)await started.promise;else await h.service.whenIdle()
  const task=await h.query('task.get',{taskId}); assert.equal(runs,1);assert.equal(task.status,mode==='completed'?'completed':'active');const originalCount=h.sent.length
  const attachment=await h.host.ctx.attachments.saveFile({name:'note.txt',data:Buffer.from(content)})
@@ -56,13 +62,14 @@ for(const mode of ['completed','waiting','running','racing'])test('operator inpu
  const acceptance=h.service.sendTaskInput(args)
  let receipt
  try{
-  if(mode==='racing'){
+  if(race){
    await eventually(async()=>await h.service.taskInputReceipt({taskId,requestId}),'direct input durably committed before existing model finishes',t.signal)
    release.resolve()
   }
   receipt=await acceptance
  }finally{release.resolve()}
  assert.deepEqual(receipt,{taskId,requestId,sessionId:task.sessionId,status:'accepted'})
+ if(mode==='stale-binding')assert.deepEqual(submissions,[{id:submissions[0].id,live:true},{id:submissions[0].id,live:false}])
  assert.deepEqual(await h.service.sendTaskInput(args),receipt)
  assert.deepEqual(await h.service.taskInputReceipt({taskId,requestId}),receipt)
  await assert.rejects(h.service.sendTaskInput({...args,text:'different payload'}),{code:'DYNAMIC_COMMAND_ID_CONFLICT'})
@@ -71,7 +78,7 @@ for(const mode of ['completed','waiting','running','racing'])test('operator inpu
  assert.equal(finished.sessionId,task.sessionId)
  assert.equal(finished.status,'completed')
  if(mode==='running')assert.equal(finished.leaseEpoch,task.leaseEpoch,'live follow-up uses the active Pi lease without restart')
- if(mode==='racing')assert.ok(runs>=2)
+ if(race)assert.ok(runs>=2)
  else assert.equal(runs,2)
  assert.equal(await readFile(modelAttachment.path,'utf8'),content)
  assert.ok(!routed.includes(followup),'direct operator message is never submitted to Router')

@@ -831,8 +831,9 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       }
       const supplementWakeId=`wake:${commandId}`
       const inputPolicy=a.routerInputPolicy??task.metadata?.routerInputPolicy
-      if(a.liveBinding!==undefined)(task.liveSupplements??=[]).push({messageId,wakeId:supplementWakeId,fromContextRevision:previousContextRevision,contextRevision:task.contextRevision,leaseEpoch:task.leaseEpoch,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,...inputPolicy?{inputPolicy}:{},sourceRefs:clone(task.sourceRefs??[]),sourceSnapshots:(a.currentInput?.sourceId?[a.currentInput.sourceId]:(task.sourceRefs??[])).map(id=>{const {stages,...source}=get('dynamic_sources',id);return clone(source)}),request:task.request,text:message,...(task.currentInput?{currentInput:clone(task.currentInput)}:{}),state:'pending'})
+      if(a.liveBinding!==undefined)(task.liveSupplements??=[]).push({messageId,wakeId:supplementWakeId,fromContextRevision:previousContextRevision,contextRevision:task.contextRevision,leaseEpoch:task.leaseEpoch,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,...inputPolicy?{inputPolicy}:{},sourceRefs:clone(task.sourceRefs??[]),sourceSnapshots:(a.currentInput?.sourceId?[a.currentInput.sourceId]:(task.sourceRefs??[])).map(id=>{const {stages,...source}=get('dynamic_sources',id);return clone(source)}),request:task.request,text:message,...a.routerContinuation?{routerContinuation:a.routerContinuation}:{},...(task.currentInput?{currentInput:clone(task.currentInput)}:{}),state:'pending'})
       saveTask(task); wake(task.taskId, kind, { messageId, contextRevision: task.contextRevision,
+        ...a.routerContinuation?{routerContinuation:a.routerContinuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision}:{},
         ...(reviewSources.length ? { humanRequestId: request.requestId, sourceIds: reviewSources.map(source => source.sourceId) } : {}) }, supplementWakeId)
       return changed({ task })
     }

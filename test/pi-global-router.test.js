@@ -2670,7 +2670,7 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
   const input=taskInput(body)
   if(!input||last==='task_result')return {text:'Idle'}
   sessions.add(input.task.sessionId)
-  if(workTurns===1)applied=input.routerContinuation
+  if(workTurns===1)applied=input.routerContinuation??input.updates?.filter(row=>row.text===nextStep)
   return ++workTurns===1?call('task_result',{decision:{action:'blocked',summary:'Primary fixture unavailable.',evidence:[],limitations:[]}})
    :decision('Verified alternative fixture.')
  },{config:{globalRouter:true},wrapStore(store){
@@ -3338,12 +3338,12 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  await run({selfCheckEventId:'reminder'})
  const {sameGoal,...handoff}=args
  await registered.get('resident_task_action').execute({...handoff,kind:'supplement',eventId:'reminder'},exec)
- assert.deepEqual(applied[0].continuation,{eventId:'outcome',text:args.continuation,expectedContextRevision:0})
+ assert.deepEqual(applied[0].taskInput,{eventId:'outcome',text:args.continuation})
  assert.deepEqual(applied[1].taskInput,{eventId:'reminder',text:args.continuation})
  assert.equal(applied[1].kind,'supplement')
  assert.equal(applied[1].operationId,applied[2].operationId)
  assert.deepEqual(continued,[])
- for(const [extra,code] of [[{continuationOutcomeId:'reminder'},'ROUTER_OUTCOME_CONTINUATION_SCOPE'],
+ for(const [extra,code] of [[{continuationOutcomeId:'missing'},'ROUTER_OUTCOME_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'held-reminder'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'unrelated'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'reminder',continuationOutcomeId:'outcome'},'ROUTER_CONTINUATION_SOURCE_CONFLICT']])

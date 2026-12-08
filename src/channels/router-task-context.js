@@ -208,7 +208,7 @@ export async function routerTaskContext(query,conversationId,taskId,{completionE
 }
 
 export const taskInputEventMatches=(event,taskId)=>event?.state==='pending'&&event.kind!=='source.message'&&!event.sharedHold&&!event.deliveryHold
-  &&(event.taskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
-    ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId)
-    ||event.externalProgress?.reassessment?.taskId===taskId
-    ||event.externalProgress?.observations?.some(item=>item.taskId===taskId&&item.status==='changed'))
+  &&(event.kind==='router.external-progress.completed'?(event.externalProgress?.reassessment?.taskId===taskId
+    ||event.externalProgress?.observations?.some(item=>item.taskId===taskId&&item.status==='changed')):
+    event.taskId===taskId||event.schedule?.targetTaskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
+    ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId))

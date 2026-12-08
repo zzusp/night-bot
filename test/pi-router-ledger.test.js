@@ -3721,6 +3721,15 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  await f.command('router.task-action',note)
  assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakes)
  const claim=(await f.command('task.claim',{taskId:'a'})).result
+ const feedbackId='new-failed-review',db=new DatabaseSync(f.dbPath)
+ try{db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)').run(feedbackId,JSON.stringify({
+   id:feedbackId,kind:'router.self-check.completed',state:'pending',conversationId:scope.conversationId,taskId:'a',lookupResult:{state:'failed'}
+ }))}finally{db.close()}
+ const received=(await f.command('router.task-action',{...note,operationId:'live-failed-review',hostLiveBinding:claim.binding,
+   taskInput:{eventId:feedbackId,text:'The verification call failed; continue inspecting the candidate.'}})).result
+ assert.equal(received.task.leaseEpoch,claim.binding.leaseEpoch)
+ assert.equal(received.task.liveSupplements.at(-1).routerContinuation.sourceOutcome,'failed')
+ assert.ok((await f.query('wake.list',{taskId:'a'})).some(wake=>wake.id===received.wakeId&&wake.payload.routerContinuation.sourceOutcome==='failed'))
  const freshId='actual-new-message'
  await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'alice',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
  const input={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:freshId,messageVersion:1,operationId:'fresh-input',
@@ -3736,4 +3745,26 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  await f.command('task.control',{taskId:'b',control:'paused',expectedControlRevision:1})
  await assert.rejects(f.command('router.task-action',{...input,operationId:'no-implied-resume',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_STOPPED/)
  assert.equal((await f.query('task.get',{taskId:'b'})).control,'paused')
+})
+test('new task input cannot revive delivered, uncertain or explicitly stopped Work without authorization',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a')
+ await f.complete('b',{result:{action:'blocked',summary:'An operation could not be reconciled',limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']}})
+ const outcome=(await f.query('router.inbox',scope)).find(row=>row.taskId==='a'&&row.kind==='task.completed')
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.completion.goalDeliveredAt','2026-12-08T00:00:00Z') WHERE id='a'").run()}
+ finally{db.close()}
+ const move=(taskId,sourceId,operationId,taskInput)=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,
+   action:{taskId},operationId,sourceId,messageVersion:1,taskInput})
+ await assert.rejects(move('a',f.sourceId,'old-result',{eventId:outcome.id,text:'Repeat the old work.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const ingress=async(id,actorId)=>f.command('source.record-direct',{routeDirect:true,source:{sourceId:id,groupId:scope.conversationId,messageId:id,
+   actorId,version:1,channel:'im',text:'Request a different verification under the same goal.'},conversation:{conversationId:scope.conversationId}})
+ await ingress('observer-message','bob')
+ await assert.rejects(move('a','observer-message','observer-reopen',{text:'Repeat after the observer asked.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ await ingress('actual-owner-request','alice')
+ await assert.rejects(move('b','actual-owner-request','uncertain-reopen',{text:'Resume without duplicating the uncertain operation.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const {task}= (await move('a','actual-owner-request','owner-reopen',{text:'Perform the newly requested verification.'})).result
+ assert.equal(task.status,'active')
+ assert.equal(task.currentInput.sourceId,'actual-owner-request')
 })

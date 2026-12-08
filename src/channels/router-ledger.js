@@ -2995,17 +2995,21 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.control==='cancelled'&&!closedByRouter
         ||!['reference','supplement','reopen'].includes(a.relation))fail('ROUTER_INBOX_LINK_SCOPE')
       const existing=sourceLinks.all(a.conversationId,source.sourceId,source.version).map(row=>JSON.parse(row.body))
-      const relation='inbox-'+a.relation
-      if(existing.some(row=>row.taskId===task.taskId&&row.relation===relation))return changed({status:'already-linked',taskId:task.taskId})
+      const autoInput=a.useCurrentTask===true&&a.relation!=='reference'
+      const reopening=autoInput?closedByRouter||task.status==='completed':a.relation==='reopen'
+      const relation='inbox-'+(autoInput?(reopening?'reopen':'supplement'):a.relation)
+      if(existing.some(row=>row.taskId===task.taskId&&(row.relation===relation||autoInput&&['inbox-reopen','inbox-supplement'].includes(row.relation))))return changed({status:'already-linked',taskId:task.taskId})
       if(a.relation==='reference'){
         link(task,source,relation)
         return changed({status:'linked',taskId:task.taskId,taskStatus:task.status,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0,drained:task.drained===true,
           ...task.drained&&task.completion?.result?.summary?{summary:evidenceText(task.completion.result.summary,1200)}:{}})
       }
-      const reopening=a.relation==='reopen'
       const validState=reopening?closedByRouter||task.status==='completed'&&task.control==='active':task.status==='active'&&task.control==='active'
       if(!a.handoff||!validState||source.resources?.length
-        ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length)
+        ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length
+          ||autoInput&&(source.actorId!==task.ownerActorId||task.effectReconciliations?.some(effect=>effect.state==='prepared')
+            ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+              ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))
         ||a.useCurrentTask!==true&&(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0)))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
       const text=normalizeRouterHandoff(a.handoff)
@@ -3027,9 +3031,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ...(a.kind==='task.arrange'?{expectedArrangementRevision:task.arrangementRevision??1}:{})}}
       }
       if(a.taskInput){
-        const {text:raw,eventId}=a.taskInput,internal=eventId!==undefined
+        const {text:raw,eventId,watchId}=a.taskInput,internal=eventId!==undefined
         const event=internal&&read('router_inbox',eventId,true)
-        if(internal&&(!taskInputEventMatches(event,task.taskId)||event.conversationId!==a.conversationId))fail('ROUTER_TASK_INPUT_SCOPE')
+        const currentEvent=event?.kind==='router.external-progress.completed'?{...event,externalProgress:externalEvidence(event)}:event
+        if(internal&&(event?.conversationId!==a.conversationId||!taskInputEventMatches(currentEvent,task.taskId)
+          ||watchId!==undefined&&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===watchId&&item.status==='changed')
+          ||event.kind==='router.schedule'&&(event.continuations?.count>0||boundScheduleTask(event,a.conversationId).taskId!==task.taskId)))fail('ROUTER_TASK_INPUT_SCOPE')
         const source=read('sources',required(a.sourceId),true),message=source&&sourceMessageEvent(source)
         if(!source||source.version!==a.messageVersion||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source)
           ||source.channel==='internal'||selfScope(task)!==a.conversationId
@@ -3037,28 +3044,37 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             (source.groupId!==a.conversationId||message?.state!=='pending'||message.sharedHold||message.deliveryHold)))
           fail('ROUTER_TASK_INPUT_SCOPE')
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'
+        if(reopening&&(internal&&(taskGoalDelivered(task)||currentEvent.kind==='router.external-progress.completed'
+            &&!(watchId===undefined&&currentEvent.externalProgress?.reassessment?.taskId===task.taskId&&currentEvent.externalProgress.reassessment.canContinue)
+            &&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.status==='changed'
+              &&item.canContinue&&(watchId===undefined||item.watchId===watchId)))
+          ||!internal&&source.actorId!==task.ownerActorId
+          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))fail('ROUTER_TASK_INPUT_STOPPED')
         if(task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.recovering
           ||task.control!=='active'&&!(reopening&&task.closeKind==='not-pursuing')
           ||!reopening&&task.status!=='active'||reopening&&(!task.drained||blockers(task.taskId).operations.length
             ||task.effectReconciliations?.some(effect=>effect.state==='prepared')))fail('ROUTER_TASK_INPUT_STOPPED')
         const text=normalizeRouterHandoff(raw),input={id:a.operationId,text,sourceId:source.sourceId,messageVersion:source.version}
         const outcome=internal&&event.taskEventId&&readEvent(event.taskEventId)
-        const note=reopening&&internal&&optionalContinuation(text,eventId)
+        const note=internal&&optionalContinuation(text,eventId)
+        if(note&&event.lookupResult?.state&&event.lookupResult.state!=='completed')note.sourceOutcome=event.lookupResult.state
         if(note&&outcome?.kind==='task.completed'&&outcomeBinding(task,outcome,a.conversationId)&&!isAchievedWorkOutcome(outcome))
           note.reviewReturnStreak=reviewReturnStreak(task,outcome)+1
         const result=reduce(reopening?'task.reopen':'task.supplement',{taskId:task.taskId,messageId:a.operationId,operationId:a.operationId,text,
           expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
           currentInput:input,routerInputPolicy:ROUTER_HANDOFF_POLICY,sourceRefs:[...new Set([...task.sourceRefs,source.sourceId])],
-          ...reopening?{sameGoal:true,...note?{routerContinuation:note}:{}}:a.hostLiveBinding?{liveBinding:a.hostLiveBinding}:{}},commandId,{routerScheduling:true})
+          ...note?{routerContinuation:note}:{},...reopening?{sameGoal:true}:a.hostLiveBinding?{liveBinding:a.hostLiveBinding}:{}},commandId,{routerScheduling:true})
         if(!internal){recordRouterHandoff(result.result.task,source,a.operationId,text);link(result.result.task,source,reopening?'task.reopen':'task.supplement')}
         if(!reopening&&task.inspection?.pending)Object.assign(result.result.task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:a.operationId})
         saveTask(result.result.task)
         if(!reopening){const reuseConversations=endChangedReuse(result.result.task);if(reuseConversations.length)result.result.reuseConversations=reuseConversations}
-        const wakeId='wake:'+commandId
-        if(event&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
+        const wake=read('wakes','wake:'+commandId,true)
+        const wakeId=wake?.taskId===task.taskId?wake.id??wake.wakeId:undefined
+        if(wakeId&&event&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
         taskEvent({id:'task-changed:'+commandId,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,
           ...internal?{}:{sourceId:source.sourceId,messageVersion:source.version}})
-        return changed({...result.result,wakeId})
+        return changed({...result.result,...wakeId?{wakeId}:{}})
       }
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')
