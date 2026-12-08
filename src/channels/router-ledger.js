@@ -901,7 +901,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     saveTask(task);link(task,source,'task.arrange',action.quote)
     for(const row of dependencies)if(row.lateCompletionEventId)enqueueInitialDependency(row)
     taskEvent({id:`task-arranged:${commandId}`,kind:'task.arranged',taskId:task.taskId,operationId,sourceId:source.sourceId,messageVersion:source.version,previousArrangementRevision,arrangementRevision:task.arrangementRevision,previousDependencies,previousEvaluations,dependencies})
-    wake(task.taskId,'task.arrange',{arrangementRevision:task.arrangementRevision},`wake:${commandId}`)
+    if(task.status!=='completed')wake(task.taskId,'task.arrange',{arrangementRevision:task.arrangementRevision},`wake:${commandId}`)
     return changed({task,dependencies})
   }
   const reassessmentInFlight=(taskId)=>{
@@ -1535,6 +1535,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&wake.leaseEpoch===task.leaseEpoch
       &&(interruptionIsCurrent(task)||inspectionHoldsExecution(task)&&task.inspection.reason==='host-restart')
   }
+  function postCompletionArrangementWake(task,wake){
+    return task.status==='completed'&&task.drained===true&&!!task.completion?.at
+      &&wake.kind==='task.arrange'&&wake.state==='pending'&&wake.leaseEpoch===null
+      &&Object.keys(wake.payload??{}).length===1&&Number.isSafeInteger(wake.payload?.arrangementRevision)
+      &&wake.createdAt>=task.completion.at
+  }
   function taskStateGap(task,now){
     if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
@@ -1543,7 +1549,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
     if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
-      .some(wake=>!claimedInterruptedReopen(task,wake)))return
+      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)))return
     if(currentPeerPark(task)||heldDependencies.all(task.taskId).some(({body})=>{
       const edge=JSON.parse(body)
       return !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
@@ -2292,7 +2298,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const reopening=!incident&&a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed'
           &&task.control==='active'&&task.drained&&!!task.completion&&!taskGoalDelivered(task)
         if(!(reopening||a.kind==='resume'&&selfCheckIdleCandidate(task))||!dependenciesReady(task)||blockers(task.taskId).operations.length
-          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!(stateGap&&claimedInterruptedReopen(task,wake))||((task.lastDecision?.at??'')<=wake.createdAt
+          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!postCompletionArrangementWake(task,wake)&&!(stateGap&&claimedInterruptedReopen(task,wake))||((task.lastDecision?.at??'')<=wake.createdAt
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)

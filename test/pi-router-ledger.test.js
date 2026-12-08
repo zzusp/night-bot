@@ -3987,3 +3987,54 @@ for(const kind of ['review','external'])for(const newerFirst of [true,false])tes
  assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
  assert.equal((await f.query('task.get',{taskId})).status,'completed')
 })
+
+for(const legacy of [false,true])test('Completed task arrangement leaves the result auditable and can reopen the same task: '+legacy,async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const {event}=await f.complete()
+ const scope={conversationId:f.conversationId,generation:f.generation}
+ const before=await f.query('task.get',{taskId:'a'})
+ const result=(await f.query('router.inbox',scope)).find(row=>row.taskEventId===event.id)
+ const arrangement=await f.command('router.task-action',{...scope,sourceId:f.sourceId,messageVersion:1,operationId:'arrange-completed',kind:'task.arrange',
+   action:{taskId:'a',expectedRequirementRevision:before.requirementRevision,expectedControlRevision:before.controlRevision,
+     expectedArrangementRevision:before.arrangementRevision,dependencies:[]}})
+ const task=await f.query('task.get',{taskId:'a'})
+ assert.equal(task.status,'completed')
+ assert.equal(task.arrangementRevision,before.arrangementRevision+1)
+ assert.equal(task.completion.commandId,before.completion.commandId)
+ assert.equal(arrangement.result.task.taskId,'a')
+ const db=new DatabaseSync(f.dbPath)
+ try{
+  db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold',json_object('code','ROUTER_SHARED_EFFECT_UNKNOWN')) WHERE id=?").run(result.id)
+  if(legacy){
+   const id='legacy-arrange-wake'
+   const wake={id,wakeId:id,taskId:'a',kind:'task.arrange',state:'pending',leaseEpoch:null,
+     createdAt:new Date(Date.parse(task.completion.at)+1).toISOString(),payload:{arrangementRevision:task.arrangementRevision}}
+   db.prepare('INSERT OR REPLACE INTO dynamic_wakes(id,body) VALUES (?,?)').run(id,JSON.stringify(wake))
+  }else{
+   assert.ok(!(await f.query('wake.list',{taskId:'a'})).some(wake=>wake.kind==='task.arrange'&&wake.state!=='acked'))
+  }
+ }finally{db.close()}
+ if(legacy){
+  const id='pending-work-wake'
+  const wake={id,wakeId:id,taskId:'a',kind:'task.reopen',state:'pending',leaseEpoch:null,
+    createdAt:new Date(Date.parse(task.completion.at)+1).toISOString(),payload:{}}
+  const db=new DatabaseSync(f.dbPath)
+  try{
+   db.prepare('INSERT INTO dynamic_wakes(id,body) VALUES (?,?)').run(id,JSON.stringify(wake))
+   await f.command('router.self-check.tick',{now:Date.now()+120000})
+   assert.ok(!(await f.query('router.inbox',scope)).some(row=>row.selfCheck?.taskStateGap?.taskId==='a'))
+   db.prepare('DELETE FROM dynamic_wakes WHERE id=?').run(id)
+  }finally{db.close()}
+ }
+ await f.command('router.self-check.tick',{now:Date.now()+240000})
+ const gap=(await f.query('router.inbox',scope)).find(row=>row.selfCheck?.taskStateGap?.taskId==='a')
+ assert.equal(gap?.selfCheck.taskStateGap.reason,'held-current-result')
+ const reopened=(await f.command('router.self-check.continue',{...scope,eventId:gap.id,taskId:'a',kind:'reopen',
+   sameGoal:true,expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
+   operationId:'reopen-arranged-original',continuation:'Continue the original verification.'})).result
+ assert.equal(reopened.task.sessionId,task.sessionId)
+ assert.equal(reopened.task.status,'active')
+ assert.equal(reopened.task.runSequence,task.runSequence+1)
+ assert.equal((await f.query('wake.list',{taskId:'a'})).filter(wake=>wake.kind==='task.reopen'&&wake.state==='pending').length,1)
+})
