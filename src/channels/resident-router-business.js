@@ -538,12 +538,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const dependencies=Array.isArray(dependencyRead)?dependencyRead:dependencyRead.dependencies
         const timing=externalProgress?await query('router.external-progress.timing',{conversationId:targetScope,taskId:args.taskId}):undefined
         const internalWorkReceipt=task.metadata?.progressReassessment?await query('router.internal-work.receipt',{conversationId:targetScope,taskId:task.taskId}):undefined
-        if(args.detail!=='full'){await current(exec);return {task:routerTaskSummary(task),dependencies,...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{}}}
+        const pendingReview=task.status==='completed'&&(await query('router.task-review-status',{taskIds:[task.taskId]})).includes(task.taskId)
+        if(args.detail!=='full'){await current(exec);return {task:{...routerTaskSummary(task),...pendingReview?{pendingReview:true}:{}},dependencies,...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{}}}
         const team=await query('router.team-outcome',{conversationId:targetScope,taskId:task.taskId})
         const reportedFiles=await query('task.reported-delivery-files',{taskId:task.taskId,conversationId:targetScope,requirementRevision:task.requirementRevision})
         const reportedFileHistory=reportedFiles.filter(file=>file.requirementRevision<task.requirementRevision)
         await current(exec)
-        return {task,dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?{team}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
+        return {task:{...task,...pendingReview?{pendingReview:true}:{}},dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?{team}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
       }
       if(['full','handoff'].includes(args.detail))fail('ROUTER_TASK_DETAIL_REQUIRES_ID')
       const tasks=await query('router.work-list',{conversationId}),offset=args.offset??0,limit=args.limit??10
