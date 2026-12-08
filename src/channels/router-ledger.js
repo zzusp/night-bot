@@ -3028,7 +3028,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(!a.handoff||!validState||source.resources?.length
         ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length
           ||autoInput&&(source.actorId!==task.ownerActorId||task.effectReconciliations?.some(effect=>effect.state==='prepared')
-            ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+            ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
               ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))
         ||a.useCurrentTask!==true&&(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0)))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
@@ -3070,7 +3070,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             &&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.status==='changed'
               &&item.canContinue&&(watchId===undefined||item.watchId===watchId)))
           ||!internal&&source.actorId!==task.ownerActorId
-          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+          ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
             ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))fail('ROUTER_TASK_INPUT_STOPPED')
         if(task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.recovering
           ||task.control!=='active'&&!(reopening&&task.closeKind==='not-pursuing')
@@ -3118,7 +3118,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||task.status!=='completed'||task.control!=='active'||!task.drained||task.recovering
           ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||blockers(task.taskId).operations.length
           ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
-          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+          ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
             ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))fail('ROUTER_TASK_INPUT_STOPPED')
       }
       if(!['task.supplement','task.resume','task.revise','task.reopen','task.control','task.arrange'].includes(a.kind))fail('ROUTER_TASK_ACTION_INVALID')
