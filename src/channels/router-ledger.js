@@ -1403,7 +1403,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function waitBindingGap(task,follow){
     const step=follow?.nextStep
     if(!reminderOpen(task)||!step)return
-    if(task.status==='active'&&!interruptionIsCurrent(task)&&!inspectionHoldsExecution(task)&&!(task.runSequence>0))return
+    if(task.status==='active'&&!interruptionIsCurrent(task)&&!inspectionHoldsExecution(task))return
     if(step.waitKind==null)return 'missing-wait-kind'
     if(!followUpWaitKinds.includes(step.waitKind))return 'invalid-wait-kind'
     if(step.waitKind==='reply'&&!step.assistanceIntent&&!step.assistanceReceipt)return 'missing-assistance-receipt'
@@ -1415,7 +1415,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     })
     if(!bound)return 'unbound-prerequisite'
   }
-  const waitBindingGapIdentity=(taskId,step,planId)=>hash([taskId,step.version,planId])
   function waitBindingGapInFlight(){
     const active=db.prepare(`SELECT body FROM dynamic_router_inbox INDEXED BY dynamic_router_background_self_check_queue_v2
       WHERE ${deliverableQueueRow} AND ${selfCheckQueueRow} AND json_type(body,'$.selfCheck.taskReminder.waitBindingGap')='text'`)
@@ -1434,7 +1433,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const reason=step&&waitBindingGap(task,follow)
       if(!reason)continue
       const planId=followUpStepId(follow.nextStep)
-      const key=waitBindingGapIdentity(task_id,step,planId)
+      const key=hash([task_id,step.version,planId])
       const firstId='wait-binding-gap:'+key
       const first=inboxByEvent(scope,firstId)
       const retryId='wait-binding-gap-recheck:'+key
@@ -1458,7 +1457,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function taskStateGap(task,now){
     if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
-    if(!scope||!viewExternalTask(task.taskId,scope))return
+    if(!scope||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope))return
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
@@ -1545,11 +1544,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const gap=!readOnlyOperatorCheck&&waitBindingGap(task,follow)
       if(gap&&gapInFlight)continue
       const checkStep=follow.nextStep.assistanceIntent||follow.nextStep.assistanceReceipt?{...step,assistancePlan:followUpStepId(follow.nextStep)}:step
-      const planId=followUpStepId(follow.nextStep)
-      const eventId=gap?'wait-binding-gap:'+waitBindingGapIdentity(task_id,step,planId):taskReminderId(task_id,checkStep)
-      const event=enqueue(scope,eventId,{kind:'router.self-check',taskId:task_id,
+      const event=enqueue(scope,taskReminderId(task_id,checkStep),{kind:'router.self-check',taskId:task_id,
         ...readOnlyOperatorCheck?{suppressChannelOutcome:true}:{},
-        selfCheck:{occurrenceAt:at,plannedAt:step.expectedAt,taskIds:[task_id],followUpPlanId:planId,taskReminder:{...step,...readOnlyOperatorCheck?{readOnlyOperatorCheck:true}:{},...gap?{waitBindingGap:gap}:{},title:evidenceText(task.title,160),...original?{original}:{}}}})
+        selfCheck:{occurrenceAt:at,plannedAt:step.expectedAt,taskIds:[task_id],followUpPlanId:followUpStepId(follow.nextStep),taskReminder:{...step,...readOnlyOperatorCheck?{readOnlyOperatorCheck:true}:{},...gap?{waitBindingGap:gap}:{},title:evidenceText(task.title,160),...original?{original}:{}}}})
       externalProgress.markReminderSent(task_id)
       if(event.state==='pending'){
         conversations.add(scope)
