@@ -242,9 +242,11 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
       ...(a.deliveryAt===undefined?{}:{deliveryAt:a.deliveryAt===null?null:zonedStamp(a.deliveryAt),deliveryGoal:progressGoalKey(task),deliveryRequirement:task.requirementRevision,deliveryAtEstimated:a.deliveryAtEstimated===true})}
     const intent=record.nextStep?.assistanceIntent
     if(intent&&(a.nextStep!==undefined||a.collaborators!==undefined)){
+      const sameIntent=hash(intent)===hash(prior?.nextStep?.assistanceIntent??null)
       if(!record.collaborators?.some(person=>person.actorId===intent.recipientActorId&&person.name===record.nextStep.owner)
-        ||!(record.assistanceExpectedNotificationId=assistanceIntentValid?.(task,a.conversationId,intent)))fail('ROUTER_ASSISTANCE_INTENT_UNVERIFIED')
-      if(hash(intent)!==hash(prior?.nextStep?.assistanceIntent??null)){
+        ||!(record.assistanceExpectedNotificationId=assistanceIntentValid?.(task,a.conversationId,intent,
+          sameIntent?prior.assistanceExpectedNotificationId:undefined)))fail('ROUTER_ASSISTANCE_INTENT_UNVERIFIED')
+      if(!sameIntent){
         record.assistanceRegisteredAt=new Date().toISOString()
         delete record.assistanceMissingSeenAt
         delete record.assistanceNoticeId

@@ -210,7 +210,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     if(!eventId||args.taskDelivery)return
     const events=(await currentEvents(actor)).filter(pendingOutcome)
     const matchesOrigin=target=>target&&args.sourceId===target.original.sourceId&&args.messageVersion===target.original.version
-      &&(assistance?args.recipientActorIds?.length===1:!args.recipientActorIds||args.recipientActorIds.length===1&&args.recipientActorIds[0]===target.original.actorId)
+      &&(!args.recipientActorIds&&!assistance||args.recipientActorIds?.length===1&&args.recipientActorIds[0]===target.original.actorId)
     let event=events.find(row=>row.taskEventId===eventId),target
     if(event)target=await textOutcomeTarget(event)
     else if(recoverMissing){

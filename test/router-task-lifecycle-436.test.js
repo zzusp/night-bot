@@ -673,7 +673,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
 test('a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
  const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
- let source,sessionId,rounds=0,notificationApplied=false,followed=false,h
+ let source,sessionId,rounds=0,notificationApplied=false,followed=false,wrongRecipientRejected=false,h
  h=await residentRouterHost(t,async body=>{
   const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
   if(requestTools(body).includes('task_result')){
@@ -705,14 +705,18 @@ test('a task notification reaches original Work before Router sends assistance a
   }
   if(event.taskId!==taskId||event.taskEvent?.result?.workConclusion!=='not-achieved')return settle()
   assert.equal(notificationApplied,true)
-  const reply=(operationId,replyPurpose,text)=>({tool:'resident_router_reply',args:{
-   operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[source.actorId]}})
+  const reply=(operationId,replyPurpose,text,recipientActorId=source.actorId)=>({tool:'resident_router_reply',args:{
+   operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[recipientActorId]}})
   const plan=notificationId=>({tool:'resident_progress_follow_up',args:{taskId,operationId:'follow-up:'+notificationId,
    collaborators:[{actorId:source.actorId,name:'Release owner',responsibility:'Provide the sample'}],
    nextStep:{action:'Check the supplied release sample',owner:'Release owner',expectedAt:new Date(Date.now()+7200000).toISOString(),estimated:true,
      waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
   if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
   if(last==='resident_router_reply'){
+   if(JSON.stringify(body.messages.at(-1).content).includes('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')){
+     wrongRecipientRejected=true
+     return reply('help','assistance-request','Please provide the release sample so I can finish the check.')
+   }
    const notices=(await h.query('notification.list')).filter(item=>item.payload.completionBinding?.eventId===event.taskEventId)
    const notice=notices.find(item=>item.payload.replyPurpose==='assistance-request')??notices.find(item=>item.payload.replyPurpose==='task-update')
    assert.ok(notice)
@@ -722,7 +726,7 @@ test('a task notification reaches original Work before Router sends assistance a
   if(last==='resident_progress_follow_up'){
    const value=JSON.stringify(body.messages.at(-1).content)
    if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
-     return reply('help','assistance-request','Please provide the release sample so I can finish the check.')
+     return reply('wrong-help','assistance-request','Please provide the release sample.','unrelated-participant')
    assert.match(value,/Release owner/)
    followed=true
   }
@@ -734,6 +738,7 @@ test('a task notification reaches original Work before Router sends assistance a
  await h.service.whenIdle()
  assert.equal(rounds,2)
  assert.equal(followed,true)
+ assert.equal(wrongRecipientRejected,true)
  assert.equal(h.sent.length,2)
  const notices=(await h.query('notification.list')).filter(item=>item.state==='delivered')
  assert.deepEqual(notices.map(item=>item.payload.replyPurpose).sort(),['assistance-request','task-update'])

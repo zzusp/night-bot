@@ -1339,7 +1339,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(reminder.waitBindingGap&&(!task||waitBindingGap(task,follow)!==reminder.waitBindingGap
         ||followUpStepId(follow.nextStep)!==event.selfCheck.followUpPlanId))return false
       if(reminder.assistanceGap){
-        const intent=follow?.nextStep?.assistanceIntent,binding=intent&&assistanceIntentBinding(task,event.conversationId,intent)
+        const intent=follow?.nextStep?.assistanceIntent,binding=intent&&assistanceIntentBinding(task,event.conversationId,intent,follow.assistanceExpectedNotificationId)
         if(!binding||binding.notificationId!==reminder.assistanceGap.expectedNotificationId||followUpStepId(follow.nextStep)!==event.selfCheck.followUpPlanId)return false
         if(assistanceSendGapReason(task,event.conversationId,intent,binding)!==reminder.assistanceGap.reason)return false
       }
@@ -1420,7 +1420,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const saved=JSON.parse(body),task=read('tasks',task_id,true),scope=selfScope(task)
       if(!task||!scope)continue
       const plan=externalProgress.followUp(task,scope,body),step=reminderStep(task,plan),intent=plan?.nextStep?.assistanceIntent
-      const binding=intent&&assistanceIntentBinding(task,scope,intent)
+      const binding=intent&&assistanceIntentBinding(task,scope,intent,plan.assistanceExpectedNotificationId)
       if(binding&&!step)continue
       const reason=binding&&assistanceSendGapReason(task,scope,intent,binding)
       if(!binding||binding.row.state!=='consumed'||!reason){
@@ -1452,7 +1452,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(step.waitKind==='reply'){
       const scope=selfScope(task),proof=step.assistanceReceipt
       if(proof)return assistanceReceiptValid(task,scope,proof)?undefined:'missing-assistance-receipt'
-      const intent=step.assistanceIntent,binding=intent&&assistanceIntentBinding(task,scope,intent)
+      const intent=step.assistanceIntent,binding=intent&&assistanceIntentBinding(task,scope,intent,follow.assistanceExpectedNotificationId)
       if(!binding)return 'missing-assistance-receipt'
       if(!assistanceSendGapReason(task,scope,intent,binding))return
       const audit=follow.assistanceNoticeId&&read('router_inbox',follow.assistanceNoticeId,true)
@@ -1600,7 +1600,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(!step||step.expectedAt>at)continue
       const intent=follow.nextStep.assistanceIntent
       if(intent){
-        const binding=assistanceIntentBinding(task,scope,intent)
+        const binding=assistanceIntentBinding(task,scope,intent,follow.assistanceExpectedNotificationId)
         if(!binding||!assistanceReceiptValid(task,scope,{notificationId:binding.notificationId,recipientActorId:intent.recipientActorId}))continue
       }
       const originId=outcomeOriginId(task),origin=originId&&read('sources',originId,true)
@@ -4276,7 +4276,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!isCrossChannelDestinationContext(context,source,conversationId))return null
     return {request:{...request,destinationSourceId,destinationSourceVersion:context.version},source,destinationSource:context,...target}
   }
-  function assistanceIntentBinding(task,scope,intent){
+  function assistanceIntentBinding(task,scope,intent,previousId){
     if(!task||intent.destinationScopeId===scope||!read('conversations',intent.destinationScopeId,true)||!viewExternalTask(task.taskId,scope))return
     const row=read('router_inbox',intent.eventId,true),event=row?.taskEventId&&readEvent(row.taskEventId)
     if(!row?.trackOutcome||row.taskId!==task.taskId||row.conversationId!==scope||row.sharedHold||row.deliveryHold
@@ -4284,7 +4284,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ||!outcomeBinding(task,event,scope))return
     const legacyId=crossChannelReplyId(event.id,intent.destinationScopeId)
     const id=purposeReplyId(legacyId,'assistance-request')
-    return {notificationId:read('notifications',id,true)?id:legacyId,row}
+    const historical=previousId===legacyId&&read('notifications',legacyId,true)
+    return {notificationId:historical&&!read('notifications',id,true)?legacyId:id,row}
   }
   function assistanceSendGapReason(task,scope,intent,binding){
     const notice=read('notifications',binding.notificationId,true)
@@ -4292,8 +4293,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(notice.state==='delivered'&&!assistanceReceiptValid(task,scope,{notificationId:binding.notificationId,recipientActorId:intent.recipientActorId}))return 'recipient-or-request-mismatch'
     if(notice.state==='failed'&&notice.deliveryError?.knownNotSent===true&&notice.deliveryError.retryable===false)return 'known-not-sent'
   }
-  function assistanceIntentValid(task,scope,intent){
-    return crossChannelRequest(scope,intent.eventId)&&assistanceIntentBinding(task,scope,intent)?.notificationId
+  function assistanceIntentValid(task,scope,intent,previousId){
+    return crossChannelRequest(scope,intent.eventId)&&assistanceIntentBinding(task,scope,intent,previousId)?.notificationId
   }
   function assistanceReceiptValid(task,scope,{notificationId,recipientActorId},requirePurpose=false){
     const notice=read('notifications',notificationId,true),p=notice?.payload,request=p?.crossChannelRequest
