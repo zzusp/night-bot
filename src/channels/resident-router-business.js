@@ -692,9 +692,19 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         &&admitted.find(event=>event.id===legacyIds[0]&&!event.selfCheck?.historicalReview&&taskInputEventMatches(event,task.taskId)
           &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId
             &&item.watchId===args.watchId&&item.status==='changed')))
-      const readbackHandoff=admitted.some(event=>event.kind==='router.lookup.completed'&&event.lookupResult?.sourceId===args.sourceId
-        &&event.lookupResult?.messageVersion===args.messageVersion)
-      const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined&&!readbackHandoff
+      const messageHandoff=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
+      const readbackHandoff=messageHandoff&&admitted.find(event=>event.kind==='router.lookup.completed'&&!event.sharedHold&&!event.deliveryHold
+        &&event.lookupResult?.state==='completed'&&event.lookupResult.sourceId===args.sourceId
+        &&event.lookupResult.messageVersion===args.messageVersion&&event.lookupResult.snapshots?.some(snapshot=>snapshot.taskId===task.taskId))
+      const freshSameGoal=messageHandoff&&!readbackHandoff
+      if(readbackHandoff){
+        const original=await source(args.sourceId,args.messageVersion,true)
+        if(original.actorId!==task.ownerActorId||task.completion?.goalDeliveredAt
+          ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
+          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))
+          throw routerPreexecutionFailure('ROUTER_TASK_INPUT_STOPPED')
+      }
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||legacyEvent||freshSameGoal){
         const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
         if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
