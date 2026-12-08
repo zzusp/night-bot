@@ -1036,6 +1036,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&(args.scheduleId===undefined||event.schedule.scheduleId===args.scheduleId)
       &&(tool.name!=='resident_task_action'||args.eventId===undefined||args.eventId===event.id))
     const timed=timedEvents.length===1?timedEvents[0]:undefined
+    if(tool.name==='resident_task_action'&&!timed&&['resume','reopen'].includes(args.kind)
+      &&admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId))
+      throw routerPreexecutionFailure('ROUTER_SCHEDULE_EVENT_REQUIRED','Choose the intended scheduled occurrence for this task.')
     if(timed&&args.taskId===timed.schedule.targetTaskId){
       if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
         &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
