@@ -692,7 +692,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         &&admitted.find(event=>event.id===legacyIds[0]&&!event.selfCheck?.historicalReview&&taskInputEventMatches(event,task.taskId)
           &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId
             &&item.watchId===args.watchId&&item.status==='changed')))
-      const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
+      const readbackHandoff=admitted.some(event=>event.kind==='router.lookup.completed'&&event.lookupResult?.sourceId===args.sourceId
+        &&event.lookupResult?.messageVersion===args.messageVersion)
+      const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined&&!readbackHandoff
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||legacyEvent||freshSameGoal){
         const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
         if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
