@@ -4,7 +4,7 @@ import {createExternalProgressJobs} from '../../src/channels/router-external-pro
 import {createWorkLearningQueue,workLearningCandidate} from '../../src/memory/work-learning.js'
 import {withRouterPrinciplesVersion} from '../../src/settings/execution-principles.js'
 import {createRouterOutcomeAssessment} from '../../src/channels/router-outcome-assessment.js'
-import {crossChannelReplyId,reassessedReplyId,purposeReplyId} from '../../src/channels/router-task-context.js'
+import {crossChannelReplyId,reassessedReplyId,purposeReplyId,outcomeOriginId} from '../../src/channels/router-task-context.js'
 import {observeContinuationClaim} from '../../src/channels/router-task-view.js'
 import {routerTaskProgress} from '../../src/channels/router-progress.js'
 import {createMessageCorrection} from '../../src/channels/message-correction.js'
@@ -1152,6 +1152,13 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const {atOpenDingTalkIds,replyToSenderOpenDingTalkId,...request}=value
     return clean({...request,...notificationAudience(value)})
   }
+  async function sentAssistanceBinding(taskId,source){
+    if(typeof taskId!=='string'||!taskId||!source)return
+    const task=await query('task.get',{taskId})
+    if(task&&!task.archivedAt&&await workScope(task)===source.groupId&&outcomeOriginId(task)===source.sourceId
+      &&task.ownerActorId===source.actorId&&task.sourceRefs.includes(source.sourceId))
+      return {taskId,requirementRevision:task.requirementRevision}
+  }
   async function prepareDirectReply(args,exec){
     const measure=(phase,run)=>exec?.agent.measurePhase?exec.agent.measurePhase(phase,run):run()
     const source=args.source,selection=args.taskDelivery,kind=selection?'status':args.kind??'router-reply',notificationId=args.outboundId
@@ -1202,7 +1209,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const replyToMessageId=unquoted||standaloneMarkdown?undefined:quoteSource?source.messageId:targetedReply?args.replyToMessageId:args.replyToMessageId??source.messageId
     const replyToActorId=unquoted||standaloneMarkdown?undefined:quoteSource?source.actorId:targetedReply?audience.replyToActorId:audience.replyToActorId??source.actorId
     const recipients=[...new Set(unquoted?fallbackRecipients:requestedRecipients??(explicitQuote&&!textReply||targetedReply&&!defaultQuote&&!explicitQuote?[]:[source.actorId]))]
-    const bindings=clean({completionBinding:args.completionBinding,blockedBinding:args.blockedBinding,milestoneTaskId:args.milestoneBinding?.taskId})
+    const assistanceBinding=args.replyPurpose==='assistance-request'&&!args.completionBinding&&!args.blockedBinding
+      ? previous?(args.assistanceTaskId===undefined||args.assistanceTaskId===previous.payload.assistanceBinding?.taskId
+        ?previous.payload.assistanceBinding:undefined):await sentAssistanceBinding(args.assistanceTaskId,source):undefined
+    const bindings=clean({completionBinding:args.completionBinding,blockedBinding:args.blockedBinding,milestoneTaskId:args.milestoneBinding?.taskId,assistanceBinding})
     const request=clean({kind,sourceId:source.sourceId,sourceVersion:source.version,text:args.text,taskDelivery:selection,...bindings,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
       replyToMessageId,replyToActorId,recipientActorIds:recipients,...unquoted?{unquoted:true}:{},...(args.atAll?{atAll:true}:{}),artifactFiles:args.artifactFiles??[]})
     if(previous){
@@ -1674,11 +1684,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(result.deliveryConflict)return {status:'delivery-conflict',...result.deliveryConflict}
     void deliverNotifications();return kind==='schedule-reply'?result:{notification:channelReplyReceipt(result.notification)}
   }
-  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,destinationType,destinationBy,text,replyPurpose,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
+  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,destinationType,destinationBy,text,replyPurpose,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll,assistanceTaskId},exec){
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
     if(!bound)return {status:'request-unavailable'}
     if(replyPurpose==='assistance-request'&&(taskDelivery||atAll||replyToMessageId))
       fail('ROUTER_ASSISTANCE_AUDIENCE_REQUIRED')
+    const assistanceBinding=replyPurpose==='assistance-request'?await sentAssistanceBinding(assistanceTaskId,bound.source):undefined
     const replacement=bound.replacementRecipient
     if(destinationType||destinationBy||replacement){
       if(!replacement&&replyToMessageId)return {status:'unsupported-recipient-delivery',reason:'目录投递不支持引用。向已接入会话引用回复时保留 replyToMessageId，并省略 destinationType 和 destinationBy。'}
@@ -1699,7 +1710,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const crossChannelTargetKey=channels.outboundTargetKey({...channelDestination,accountKey:target.accountKey})
       const payload={conversationId:scopeId,channelDestination,crossChannelTextKey,...crossChannelTargetKey?{crossChannelTargetKey}:{},
         directRecipient:{accountId:target.accountId,...target.peerId?{peerId:target.peerId}:{}},...target.peerId?{actorId:'channel-actor-'+hash(JSON.stringify([target.channelId,target.peerId]))}:{},
-        crossChannelRequest:bound.request,destinationName:destination,recipientActorIds:[],text,replyKind:'substantive',replyPurpose:replyPurpose??'task-update'}
+        crossChannelRequest:bound.request,...assistanceBinding?{assistanceBinding}:{},destinationName:destination,recipientActorIds:[],text,replyKind:'substantive',replyPurpose:replyPurpose??'task-update'}
       if(!assessmentRef&&!channels.canDeliver({kind:'cross-channel-reply',payload,state:'prepared'}))return {status:'destination-unavailable'}
       const result=await prepareCrossChannelNotification({notificationId:outboundId,routerGeneration:generation,kind:'cross-channel-reply',
         ...assessmentRef?{assessmentRef}:{},taskId:null,requirementRevision:1,payload},outboundId)
@@ -1726,7 +1737,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
       outboundId:reassessedReplyId(purposeReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),replyPurpose),assessmentRef?.replacementId),
-      metadata:{crossChannelRequest:bound.request,destinationName:destination,...replyPurpose?{replyPurpose}:{},...taskDelivery?{crossChannelFileSelection:taskDelivery}:{}},
+      metadata:{crossChannelRequest:bound.request,destinationName:destination,...assistanceBinding?{assistanceBinding}:{},...replyPurpose?{replyPurpose}:{},...taskDelivery?{crossChannelFileSelection:taskDelivery}:{}},
       signal:exec.signal,assessmentRef,replacementScopeId:bound.replacementScopeId,
       audience:{recipientActorIds,recipientNames,replyToMessageId,atAll},artifactFiles})
   }

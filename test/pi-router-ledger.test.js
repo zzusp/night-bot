@@ -3599,6 +3599,34 @@ for(const state of ['no notification','ordinary reply','unknown','delivered','fa
  assert.equal((await f.query('notification.list')).length,['failed','ordinary reply'].includes(state)?1:0)
 })
 
+test('assistance receipt binds to exact original task and recipient without a Work result',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan({tasks:[{taskId:'a',request:'Gather sample A'},{taskId:'b',request:'Gather sample B'}],dependencies:[]})
+ const task=await f.query('task.get',{taskId:'a'}),other=await f.query('task.get',{taskId:'b'})
+ const source=await f.query('source.get',{sourceId:f.sourceId})
+ const identity={conversationId:f.conversationId,generation:f.generation},actorId='fixture-helper',notificationId='source-help'
+ const plan=(target,recipientActorId=actorId)=>({...identity,taskId:target.taskId,
+  collaborators:[{name:'Helper',responsibility:'Provide a sample',actorId:recipientActorId}],
+  nextStep:{action:'Provide a sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',
+   waitingFor:'Requested sample',assistanceReceipt:{notificationId,recipientActorId}}})
+ await f.command('notification.prepare',{notificationId,routerGeneration:f.generation,kind:'router-reply',taskId:null,requirementRevision:1,
+   payload:{conversationId:f.conversationId,sourceId:source.sourceId,sourceVersion:source.version,
+    sourceRef:{messageId:source.messageId,messageVersion:source.version,actorId:source.actorId},
+    recipientActorIds:[actorId],replyPurpose:'assistance-request',text:'Please provide sample A.',
+    assistanceBinding:{taskId:task.taskId,requirementRevision:task.requirementRevision}}})
+ const started=(await f.command('notification.start',{notificationId})).result.notification
+ await f.command('notification.receipt',{notificationId,dispatchToken:started.dispatchToken,state:'unknown'})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(task)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await f.command('notification.reconcile',{notificationId,state:'delivered',evidenceRef:'readback',receipt:{messageId:'delivered-help'}})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(other)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(task,'someone-else')),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ assert.deepEqual((await f.command('router.external-progress.follow-up',plan(task))).result.nextStep.assistanceReceipt,{notificationId,recipientActorId:actorId})
+ const sent=await f.query('notification.get',{notificationId})
+ assert.equal(sent.payload.completionBinding,undefined)
+ assert.equal(sent.payload.blockedBinding,undefined)
+ assert.equal((await f.query('notification.list')).length,1)
+})
+
 test('current Work collaboration can bind only its delivered receipt for the intended actor',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan()
