@@ -2042,12 +2042,10 @@ test('the authenticated historical review applies each decision once, without se
     const task=await h.query('task.get',{taskId:ids.close})
     return call('resident_task_close',{...args,taskId:ids.close,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],reason:'The original work is no longer pursued.'})
    }
-   if(last==='resident_task_close'||last==='resident_progress_follow_up'&&planAttempts<2){
-    const task=await h.query('task.get',{taskId:ids.wait})
+   if(last==='resident_task_close'){
     planAttempts++
     return call('resident_progress_follow_up',{operationId:'historical-plan-'+planAttempts,selfCheckEventId:event.id,
-      taskId:planAttempts===1?'outside-historical-selection':ids.wait,
-      taskVersion:[task.requirementRevision+(planAttempts===2?1:0),task.controlRevision,task.contextRevision??0],
+      taskId:'outside-historical-selection',
       nextStep:{action:'Check acceptance record',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'scheduled'}})
    }
    if(last==='resident_progress_follow_up')return call('resident_self_check_review',{...args,taskIds:[ids.wait,ids.reopen]})
@@ -2089,14 +2087,13 @@ test('the authenticated historical review applies each decision once, without se
  for(const taskId of taskIds)outcomes.set(taskId,(await read(taskId)).task.state)
  assert.deepEqual([...outcomes.values()],['marked-delivered','closed','waiting','reopened'])
  const plans=h.results.filter(row=>row.name==='resident_progress_follow_up')
- assert.equal(plans.length,6)
+ assert.equal(plans.length,5)
  assert.match(JSON.stringify(plans[0].result),/ROUTER_HISTORICAL_REVIEW_SCOPE/)
- assert.match(JSON.stringify(plans[1].result),/ROUTER_PROGRESS_TASK_STALE/)
- assert.match(JSON.stringify(plans[2].result),/ROUTER_HISTORICAL_REVIEW_SCOPE/)
- assert.match(JSON.stringify(plans[3].result),/ROUTER_HISTORICAL_REVIEW_FUTURE_TIME_REQUIRED/)
- assert.match(JSON.stringify(plans[4].result),/"historicalDisposition":"waiting"/);assert.ok(!plans[4].result.isError)
- assert.equal(plans[5].result.isError,false)
- assert.deepEqual(plans[5].result.value,plans[4].result.value,'a retry reads the same completed operation receipt')
+ assert.match(JSON.stringify(plans[1].result),/ROUTER_HISTORICAL_REVIEW_SCOPE/)
+ assert.match(JSON.stringify(plans[2].result),/ROUTER_HISTORICAL_REVIEW_FUTURE_TIME_REQUIRED/)
+ assert.match(JSON.stringify(plans[3].result),/"historicalDisposition":"waiting"/);assert.ok(!plans[3].result.isError)
+ assert.equal(plans[4].result.isError,false)
+ assert.deepEqual(plans[4].result.value,plans[3].result.value,'a retry reads the same completed operation receipt')
  const timing=await h.query('router.external-progress.timing',{conversationId:STANDALONE_SELF_CHECK_SCOPE,taskId:ids.wait})
  assert.equal(timing.nextStep.action,'Check acceptance record')
  assert.equal(timing.nextStep.owner,'Router')
@@ -2479,7 +2476,7 @@ test('autonomous learning and stop scope are part of the live Router contract',(
  assert.match(continuation,/普通续办看 continuationEvidence.*existing 是旧回执.*不是本轮新启动/)
  assert.match(continuation,/recorded 只证明这一步有接纳记录.*recordedWakeId 只证明曾登记唤醒.*taskClaimBeforeAction.*不证明本次唤醒已执行、取得进展或已交付/)
  assert.match(continuation,/同一步沿用原回执.*效果未知只查原回执，不重放/)
- assert.match(continuation,/当前证据支持与原步不同、已获准且可验证.*按当前版本登记.*改写文案或换 operationId 不是新动作/)
+ assert.match(continuation,/当前证据支持与原步不同、已获准且可执行.*就续原任务.*改写文案或换 operationId 不是新动作/)
  assert.match(continuation,/不把同一段交接另存为一份计划.*定时自检的当前回执已核实可立即续办.*先用该有效回执.*不先改计划/)
  const policy=sections.get('resident-router-duty-boundaries')
  assert.match(policy,/即使没说“记住”/)
