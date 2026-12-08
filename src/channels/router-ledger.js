@@ -1148,13 +1148,22 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     return false
   }
+  const taskGapRetryDelay=attempt=>Math.min(60,5*2**Math.min(attempt-1,4))*ROUTER_TASK_REMINDER_INTERVAL
   function emitPeerWaitGap(now){
     for(const gap of peerWaitAudits()){
       if(!gap.reason||Date.parse(gap.at)+ROUTER_TASK_REMINDER_INTERVAL>now)continue
       const scope=selfScope(read('tasks',gap.taskId,true))
-      const id='peer-wait-gap:'+hash([gap.taskId,gap.permitId,gap.reason])
-      if(inboxByEvent(scope,id))continue
-      enqueue(scope,id,{kind:'router.self-check',taskId:gap.taskId,selfCheck:{occurrenceAt:new Date(now).toISOString(),taskIds:[gap.taskId],peerWaitGap:gap}})
+      const key='peer-wait-gap:'+hash([gap.taskId,gap.permitId,gap.reason])
+      const root=inboxByEvent(scope,key)
+      const prior=root&&(all('dynamic_router_inbox',"WHERE json_extract(body,'$.selfCheck.peerWaitGap.rootReminderId')=? ORDER BY rowid DESC LIMIT 1",[root.id])[0]??root)
+      const attempt=prior?(prior.selfCheck.peerWaitGap.attempt??0)+1:0
+      if(prior&&(prior.state!=='consumed'
+        ||now-Date.parse(prior.createdAt)<taskGapRetryDelay(attempt)
+        ||db.prepare("SELECT 1 FROM dynamic_router_actions WHERE json_extract(body,'$.result.lookup.selfCheckEventId')=? AND json_extract(body,'$.result.lookup.state')='pending' LIMIT 1").get(prior.id)
+        ||db.prepare("SELECT 1 FROM dynamic_router_inbox WHERE "+deliverableQueueRow+" AND json_extract(body,'$.selfCheck.round')=? AND json_extract(body,'$.kind')='router.self-check.completed' LIMIT 1").get(prior.id)))continue
+      const id=attempt?key+':recheck:'+attempt:key
+      enqueue(scope,id,{kind:'router.self-check',taskId:gap.taskId,selfCheck:{occurrenceAt:new Date(now).toISOString(),taskIds:[gap.taskId],
+        peerWaitGap:{...gap,...root?{rootReminderId:root.id,attempt}:{}}}})
       return [scope]
     }
     return []
@@ -1577,7 +1586,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const found=root&&latestRecheck.get(root.id)
       const prior=found?JSON.parse(found.body):root
       const attempt=prior?(prior.selfCheck.taskStateGap.attempt??0)+1:0
-      const delay=Math.min(60,5*2**Math.min(attempt-1,4))*ROUTER_TASK_REMINDER_INTERVAL
+      const delay=taskGapRetryDelay(attempt)
       if(prior&&(prior.state!=='consumed'&&!prior.sharedHold&&!prior.deliveryHold
         ||!(now-Date.parse(prior.createdAt)>=delay)))continue
       const id=attempt?key+':recheck:'+attempt:key
