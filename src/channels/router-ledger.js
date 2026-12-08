@@ -1521,6 +1521,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return all('dynamic_router_inbox',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending' AND json_extract(body,'$.kind') IN ('task.completed','task.inspection')",[task.taskId,scope])
       .filter(row=>{const event=row.taskEventId&&readEvent(row.taskEventId);return event&&outcomeBinding(task,event,scope)})
   }
+  function claimedInterruptedReopen(task,wake){
+    return task.drained===true&&!task.recovering&&wake.kind==='task.reopen'&&wake.state==='claimed'
+      &&wake.leaseEpoch===task.leaseEpoch
+      &&(interruptionIsCurrent(task)||inspectionHoldsExecution(task)&&task.inspection.reason==='host-restart')
+  }
   function taskStateGap(task,now){
     if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
@@ -1528,7 +1533,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
-    if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked' LIMIT 1",[task.taskId]).length)return
+    if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
+      .some(wake=>!claimedInterruptedReopen(task,wake)))return
     if(currentPeerPark(task)||heldDependencies.all(task.taskId).some(({body})=>{
       const edge=JSON.parse(body)
       return !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
@@ -2273,7 +2279,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const reopening=!incident&&a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed'
           &&task.control==='active'&&task.drained&&!!task.completion&&!taskGoalDelivered(task)
         if(!(reopening||a.kind==='resume'&&selfCheckIdleCandidate(task))||!dependenciesReady(task)||blockers(task.taskId).operations.length
-          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'||((task.lastDecision?.at??'')<=wake.createdAt
+          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!(stateGap&&claimedInterruptedReopen(task,wake))||((task.lastDecision?.at??'')<=wake.createdAt
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
