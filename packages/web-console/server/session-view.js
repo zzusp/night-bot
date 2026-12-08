@@ -193,6 +193,9 @@ const taskTextTools = new Set(['read', 'read_window', 'read_image', 'write', 'ed
 // classification. Never parse error text, tool JSON, arbitrary details or stack.
 // Exact name+code pairs are public vocabulary, not arbitrary error fields.
 const publicToolFailures = new Map([
+  ['RouterPreexecutionError:ROUTER_SELF_CHECK_SCOPE', '自检通知与这次操作不属于同一件事，操作未执行。'],
+  ['RouterPreexecutionError:ROUTER_SELF_CHECK_PLAN_SCOPE', '核查通知与要处理的任务不匹配，未建立任务。'],
+  ['RouterPreexecutionError:ROUTER_TASK_INPUT_SCOPE', '没有匹配的当前消息或跟进通知，任务未续办。'],
   ['ToolArgsError:INVALID_ARGS', '输入不符合要求，请检查参数。'],
   ['ToolOutputError:INVALID_TOOL_OUTPUT', '返回结果格式不符合要求，请检查工具实现。'],
   ['ToolNotFoundError:UNKNOWN_TOOL', '工具不可用，请检查工具配置。'],

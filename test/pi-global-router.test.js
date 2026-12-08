@@ -3438,3 +3438,41 @@ test('mixed Router batch reads an exact prior task in its original scope without
  await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)
  assert.equal(reads.length,5)
 })
+
+test('mixed Router batch allows an admitted ordinary task and reply beside an unrelated self-check',async()=>{
+ const registered=new Map(),tools={register:t=>registered.set(t.name,t),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const check={id:'unrelated',kind:'router.self-check.completed',state:'pending',selfCheck:{taskIds:['other']},lookupResult:{state:'completed',snapshots:[{taskId:'other'}]}}
+ const incoming={id:'incoming',kind:'source.message',state:'pending',sourceId:'fresh',messageVersion:1}
+ const original={sourceId:'fresh',groupId:'room',channel:'im',actorId:'sender',version:1}
+ const applied=[],replies=[],plans=[]
+ let events=[check,incoming]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+  query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:
+   kind==='router.source-latest'?true:kind==='source.get'?original:kind==='task.get'?{taskId:args.taskId,groupId:'room',ownerActorId:'sender',sourceRefs:['prior'],status:'completed'}:null,
+  applyTaskAction:async args=>{applied.push(args);return {result:{status:'accepted'}}},
+  prepareReply:async args=>{replies.push(args);return {}},
+  command:async(kind,args)=>{assert.equal(kind,'router.plan');plans.push(args);return {result:{status:'reused'}}},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(e=>e.id)}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const source={sourceId:'fresh',messageVersion:1}
+ const reopen={operationId:'reopen-a',kind:'reopen',taskId:'a',sameGoal:true,handoff:'Resume the original task.',...source}
+ const reply={operationId:'reply-a',replyPurpose:'direct-answer',text:'The original task has resumed.',...source}
+ await registered.get('resident_task_action').execute(reopen,exec)
+ await registered.get('resident_router_reply').execute(reply,exec)
+ assert.equal(applied[0].taskId,'a')
+ assert.equal(applied[0].kind,'supplement')
+ assert.equal(replies[0].source.sourceId,'fresh')
+ const plan={operationId:'read-only-plan',selfCheck:{eventId:check.id,taskId:'other',progressReassessment:true},
+  tasks:[{taskId:'readonly',title:'Read receipts',objective:'Read receipts',requirements:[],workRole:'investigation',reportsFinal:false,handoff:'Inspect existing receipts.'}],dependencies:[]}
+ await registered.get('resident_task_plan').execute(plan,exec)
+ assert.deepEqual(plans[0].selfCheck,{eventId:check.id,taskId:'other'})
+ await assert.rejects(registered.get('resident_task_plan').execute({...plan,selfCheck:{...plan.selfCheck,taskId:'a'}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
+ assert.equal(plans.length,1)
+ events=[check,{...incoming,state:'consumed'}]
+ await assert.rejects(registered.get('resident_task_action').execute(reopen,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
+ await assert.rejects(registered.get('resident_router_reply').execute(reply,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
+ assert.equal(applied.length,1)
+ assert.equal(replies.length,1)
+})

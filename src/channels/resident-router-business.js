@@ -1138,19 +1138,32 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
     if(tool.name==='resident_task_plan'&&(inspection||args.selfCheck)){
       if(!inspection||args.selfCheck?.eventId!==inspection.id||!inspection.selfCheck.taskIds.includes(args.selfCheck.taskId))
-        fail('ROUTER_SELF_CHECK_PLAN_SCOPE')
+        throw routerPreexecutionFailure('ROUTER_SELF_CHECK_PLAN_SCOPE')
+      const [requested]=args.tasks
+      if(inspection.kind==='router.self-check.completed'&&args.selfCheck.progressReassessment===true
+        &&args.tasks.length===1&&requested.workRole==='investigation'&&requested.reportsFinal===false
+        &&requested.deliveryAt===undefined&&requested.followUpAt===undefined){
+        const {progressReassessment,...selfCheck}=args.selfCheck
+        args={...args,selfCheck}
+      }
     }
-    if(inspection){
+    const ordinarySourceOperation=(tool.name==='resident_task_action'&&['supplement','resume','reopen'].includes(args.kind)
+      &&args.selfCheckEventId===undefined&&args.externalProgressEventId===undefined&&args.continuationOutcomeId===undefined&&args.watchId===undefined
+      ||tool.name==='resident_router_reply'&&args.replyPurpose==='direct-answer'
+      &&args.selfCheckEventId===undefined&&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.teamReview)
+      &&admittedEvents.some(event=>event.kind==='source.message'&&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
+        &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
+    if(inspection&&!ordinarySourceOperation){
       if(['resident_task_lookup_async','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
       if(tool.name==='resident_task_action'&&!inspections.some(event=>event.selfCheck.taskIds.includes(args.taskId))
         &&!(args.kind==='supplement'&&(admittedEvents.some(event=>event.id===args.eventId&&taskInputEventMatches(event,args.taskId))
           ||args.handoff!==undefined&&admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))))
-        fail('ROUTER_SELF_CHECK_SCOPE')
+        throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
       if(tool.name==='resident_router_reply'){
-        if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)fail('ROUTER_SELF_CHECK_SCOPE')
+        if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})
         const tasks=await mapIndependentReads(inspection.selfCheck.taskIds,readConcurrency(),taskId=>query('task.get',{taskId}))
-        if(!owner||!tasks.some(task=>task?.ownerActorId===owner.actorId&&task.sourceRefs?.includes(owner.sourceId)))fail('ROUTER_SELF_CHECK_SCOPE')
+        if(!owner||!tasks.some(task=>task?.ownerActorId===owner.actorId&&task.sourceRefs?.includes(owner.sourceId)))throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
       }
     }
     if(tool.name==='resident_router_reply'&&admittedEvents.some(event=>event.suppressChannelOutcome===true))fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
