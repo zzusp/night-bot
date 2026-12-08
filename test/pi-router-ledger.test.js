@@ -128,6 +128,25 @@ test('Host 查账为已中断且没有跟进的原任务发断点，不重放旧
  assert.deepEqual(await f.query('notification.list'),[])
 })
 
+
+test('Host 用同一个断点核对已到期的旧计划，不重复交 Router',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const {binding}=await f.complete()
+ const identity={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.external-progress.follow-up',{...identity,taskId:'a',taskVersion:[binding.requirementRevision,binding.controlRevision,binding.contextRevision??0],
+  nextStep:{action:'Check real acceptance',owner:'Router',expectedAt:new Date(Date.now()-1000).toISOString(),estimated:false}})
+ const now=Date.now()+120000
+ await f.command('router.self-check.tick',{now})
+ const pending=() => f.query('router.inbox',{conversationId:f.conversationId})
+ const [gap]=(await pending()).filter(row=>row.selfCheck?.taskReminder?.waitBindingGap)
+ assert.ok(gap.eventId.startsWith('wait-binding-gap:'))
+ await f.command('router.settle',{...identity,eventIds:[gap.id],operationId:'record-one-gap',
+  followUpDecisions:[{eventId:gap.id,decision:'unresolved',reason:'No new evidence; original result retained'}]})
+ await f.command('router.self-check.tick',{now:now+120000})
+ assert.equal((await pending()).filter(row=>row.selfCheck?.taskReminder?.waitBindingGap).length,0)
+})
+
 test('Host 提醒当前结果挂起，保留原挂起记录和通知',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan()

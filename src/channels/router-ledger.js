@@ -1415,6 +1415,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     })
     if(!bound)return 'unbound-prerequisite'
   }
+  const waitBindingGapIdentity=(taskId,step,planId)=>hash([taskId,step.version,planId])
   function waitBindingGapInFlight(){
     const active=db.prepare(`SELECT body FROM dynamic_router_inbox INDEXED BY dynamic_router_background_self_check_queue_v2
       WHERE ${deliverableQueueRow} AND ${selfCheckQueueRow} AND json_type(body,'$.selfCheck.taskReminder.waitBindingGap')='text'`)
@@ -1433,7 +1434,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const reason=step&&waitBindingGap(task,follow)
       if(!reason)continue
       const planId=followUpStepId(follow.nextStep)
-      const key=hash([task_id,step.version,planId])
+      const key=waitBindingGapIdentity(task_id,step,planId)
       const firstId='wait-binding-gap:'+key
       const first=inboxByEvent(scope,firstId)
       const retryId='wait-binding-gap-recheck:'+key
@@ -1544,9 +1545,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const gap=!readOnlyOperatorCheck&&waitBindingGap(task,follow)
       if(gap&&gapInFlight)continue
       const checkStep=follow.nextStep.assistanceIntent||follow.nextStep.assistanceReceipt?{...step,assistancePlan:followUpStepId(follow.nextStep)}:step
-      const event=enqueue(scope,taskReminderId(task_id,checkStep),{kind:'router.self-check',taskId:task_id,
+      const planId=followUpStepId(follow.nextStep)
+      const eventId=gap?'wait-binding-gap:'+waitBindingGapIdentity(task_id,step,planId):taskReminderId(task_id,checkStep)
+      const event=enqueue(scope,eventId,{kind:'router.self-check',taskId:task_id,
         ...readOnlyOperatorCheck?{suppressChannelOutcome:true}:{},
-        selfCheck:{occurrenceAt:at,plannedAt:step.expectedAt,taskIds:[task_id],followUpPlanId:followUpStepId(follow.nextStep),taskReminder:{...step,...readOnlyOperatorCheck?{readOnlyOperatorCheck:true}:{},...gap?{waitBindingGap:gap}:{},title:evidenceText(task.title,160),...original?{original}:{}}}})
+        selfCheck:{occurrenceAt:at,plannedAt:step.expectedAt,taskIds:[task_id],followUpPlanId:planId,taskReminder:{...step,...readOnlyOperatorCheck?{readOnlyOperatorCheck:true}:{},...gap?{waitBindingGap:gap}:{},title:evidenceText(task.title,160),...original?{original}:{}}}})
       externalProgress.markReminderSent(task_id)
       if(event.state==='pending'){
         conversations.add(scope)
