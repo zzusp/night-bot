@@ -61,6 +61,10 @@ test('Router inbox projects global unfinished entries without payloads',async t=
   const held=await f.query('router.inbox-summary',{offset:0,limit:2,status:'held'})
   assert.deepEqual(held.items,[{id:'held',createdAt:'2026-12-08T07:00:00.000Z',status:'held',kind:'message'}])
   assert.equal(held.nextOffset,null)
+  const queue=await f.query('router.inbox-summary',{offset:0,limit:4,status:'queue',processingEventIds:['active']})
+  assert.deepEqual(queue.items.map(x=>x.id),['active','waiting'])
+  assert.equal(queue.counts.held,1)
+  assert.equal(queue.nextOffset,null)
 })
 
 async function fixture(t,{channel}={}) {

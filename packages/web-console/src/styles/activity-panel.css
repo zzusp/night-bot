@@ -30,6 +30,7 @@
 .router-inbox-meta { display: flex; gap: 6px; justify-content: space-between; margin-top: 4px; color: var(--board-muted); font-size: 11px; }
 .router-inbox-meta time { flex-shrink: 0; }
 .router-inbox-footer { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 14px 9px; font-size: 11px; color: var(--board-muted); }
+.router-inbox-held { border-top: 1px solid var(--board-border); }
 .router-inbox-pages { display: flex; gap: 10px; }
 .router-inbox-footer button { padding: 4px 0; color: var(--board-info); background: transparent; border: 0; font: inherit; cursor: pointer; }
 .rail-empty { margin: 0; padding: 12px 14px 18px; color: var(--board-muted); font-size: 12px; line-height: 20px; }

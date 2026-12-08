@@ -3848,9 +3848,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       for(const {status,count} of db.prepare(pending+' SELECT status,count(*) AS count FROM pending GROUP BY status').all(processingIds))counts[status]=count
       const total=Object.values(counts).reduce((sum,count)=>sum+count,0)
       const {offset,limit,status}=q
-      const items=db.prepare(pending+` SELECT id,body,createdAt,status FROM pending WHERE (? IS NULL OR status=?)
+      const items=db.prepare(pending+` SELECT id,body,createdAt,status FROM pending WHERE (? IS NULL OR status=? OR (?='queue' AND status<>'held'))
         ORDER BY CASE status WHEN 'processing' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,createdAt,seq LIMIT ? OFFSET ?`)
-        .all(processingIds,status??null,status??null,limit,offset).map(({id,body,createdAt,status})=>{
+        .all(processingIds,status??null,status??null,status??null,limit,offset).map(({id,body,createdAt,status})=>{
           const event=JSON.parse(body)
           const task=event.taskId?read('tasks',event.taskId,true):undefined
           const source=event.kind==='source.message'&&event.sourceId?read('sources',event.sourceId,true):undefined
@@ -3864,7 +3864,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             :event.kind==='router.lookup.completed'?'lookup-result':event.selfCheck?'audit':'other'
           return {id,createdAt,status,kind,...title?{title}:{},...task?{taskId:task.taskId}:{}}
         })
-      const matching=status?counts[status]:total
+      const matching=status==='queue'?counts.processing+counts.waiting:status?counts[status]:total
       return {counts,total,items,offset,nextOffset:offset+items.length<matching?offset+items.length:null}
     }
     if(q.kind==='router.inbox-page'){
