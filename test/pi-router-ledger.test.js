@@ -3693,3 +3693,47 @@ test('a verified self-check can resume the latest original task after a newer Wo
   const retry=await command('router.self-check.continue',action)
   assert.equal(retry.result.task.runSequence,result.task.runSequence)
 })
+test('current task input accepts a real review receipt, then inserts a fresh message in the same live Work',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const before=await f.query('task.get',{taskId:'a'}),webId='prior-web-context'
+ await f.command('source.record-direct',{source:{sourceId:webId,groupId:'task:a',messageId:webId,actorId:'operator',version:1,channel:'web',text:'Prior task context.'},conversation:{conversationId:'task:a'}})
+ await f.command('task.supplement',{taskId:'a',messageId:'legacy-context',text:'Prior task context.',expectedRequirementRevision:1,expectedControlRevision:1,sourceRefs:[f.sourceId,webId]})
+ await f.complete('a',{result:{action:'blocked',summary:'Waiting for the current candidate'}})
+ const now=Date.now(),at=new Date(now).toISOString(),parent=await f.query('task.get',{taskId:'a'})
+ await f.command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[parent.requirementRevision,parent.controlRevision,parent.contextRevision],
+   nextAt:at,nextStep:{action:'Check the candidate',owner:'Editor release team',waitKind:'scheduled',expectedAt:at,estimated:false}})
+ await f.command('router.self-check.tick',{now})
+ const [reminder]=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
+ const {lookup}=(await f.command('router.lookup.submit',{...scope,selfCheckEventId:reminder.id,taskIds:['a'],operationId:'candidate-review'})).result
+ const {event}=(await f.command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'completed',summary:'Candidate verified',limitations:[],
+   snapshots:[{taskId:'a',status:parent.status,requirementRevision:parent.requirementRevision,controlRevision:parent.controlRevision,contextRevision:parent.contextRevision,
+     runSequence:parent.runSequence,leaseEpoch:parent.leaseEpoch}]})).result
+ assert.equal(event.kind,'router.self-check.completed')
+ const note={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'receipt-input',
+   action:{taskId:'a'},taskInput:{text:'Use the verified candidate in the original Work.',eventId:event.id}}
+ await assert.rejects(f.command('router.task-action',{...note,operationId:'unrelated',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_SCOPE/)
+ const reopened=(await f.command('router.task-action',note)).result.task
+ assert.equal(reopened.sessionId,before.sessionId)
+ assert.equal(reopened.runSequence,parent.runSequence+1)
+ assert.equal(reopened.currentInput.text,note.taskInput.text)
+ const wakes=await f.query('wake.list',{taskId:'a'})
+ await f.command('router.task-action',note)
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakes)
+ const claim=(await f.command('task.claim',{taskId:'a'})).result
+ const freshId='actual-new-message'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'alice',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
+ const input={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:freshId,messageVersion:1,operationId:'fresh-input',
+   action:{taskId:'a'},taskInput:{text:'Confirm the response agrees with the contract.'},hostLiveBinding:claim.binding}
+ const updated=(await f.command('router.task-action',input)).result.task
+ assert.equal(updated.sessionId,before.sessionId)
+ assert.equal(updated.runSequence,reopened.runSequence)
+ assert.equal(updated.leaseEpoch,claim.binding.leaseEpoch)
+ assert.equal(updated.liveSupplements.at(-1).text,input.taskInput.text)
+ assert.equal(updated.liveSupplements.at(-1).state,'pending')
+ await f.command('router.task-action',input)
+ assert.equal((await f.query('task.get',{taskId:'a'})).supplements.filter(item=>item.id===input.operationId).length,1)
+ await f.command('task.control',{taskId:'b',control:'paused',expectedControlRevision:1})
+ await assert.rejects(f.command('router.task-action',{...input,operationId:'no-implied-resume',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_STOPPED/)
+ assert.equal((await f.query('task.get',{taskId:'b'})).control,'paused')
+})

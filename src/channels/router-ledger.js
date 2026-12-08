@@ -12,7 +12,7 @@ import {checkArrangementRange,queryArrangementHistory} from './router-arrangemen
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
 import {containsSecret} from '../memory/format.js'
-import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,queryWorkCurrentSource,queryWorkSourceHistory,queryRouterInboxHistory,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -3025,6 +3025,40 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         a={...a,action:{...a.action,expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
           ...(a.kind==='task.resume'&&a.action.humanRequestId!==undefined?{expectedContextRevision:task.contextRevision??0}:{}),
           ...(a.kind==='task.arrange'?{expectedArrangementRevision:task.arrangementRevision??1}:{})}}
+      }
+      if(a.taskInput){
+        const {text:raw,eventId}=a.taskInput,internal=eventId!==undefined
+        const event=internal&&read('router_inbox',eventId,true)
+        if(internal&&(!taskInputEventMatches(event,task.taskId)||event.conversationId!==a.conversationId))fail('ROUTER_TASK_INPUT_SCOPE')
+        const source=read('sources',required(a.sourceId),true),message=source&&sourceMessageEvent(source)
+        if(!source||source.version!==a.messageVersion||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source)
+          ||source.channel==='internal'||selfScope(task)!==a.conversationId
+          ||(internal?(source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId):
+            (source.groupId!==a.conversationId||message?.state!=='pending'||message.sharedHold||message.deliveryHold)))
+          fail('ROUTER_TASK_INPUT_SCOPE')
+        const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'
+        if(task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.recovering
+          ||task.control!=='active'&&!(reopening&&task.closeKind==='not-pursuing')
+          ||!reopening&&task.status!=='active'||reopening&&(!task.drained||blockers(task.taskId).operations.length
+            ||task.effectReconciliations?.some(effect=>effect.state==='prepared')))fail('ROUTER_TASK_INPUT_STOPPED')
+        const text=normalizeRouterHandoff(raw),input={id:a.operationId,text,sourceId:source.sourceId,messageVersion:source.version}
+        const outcome=internal&&event.taskEventId&&readEvent(event.taskEventId)
+        const note=reopening&&internal&&optionalContinuation(text,eventId)
+        if(note&&outcome?.kind==='task.completed'&&outcomeBinding(task,outcome,a.conversationId)&&!isAchievedWorkOutcome(outcome))
+          note.reviewReturnStreak=reviewReturnStreak(task,outcome)+1
+        const result=reduce(reopening?'task.reopen':'task.supplement',{taskId:task.taskId,messageId:a.operationId,operationId:a.operationId,text,
+          expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
+          currentInput:input,routerInputPolicy:ROUTER_HANDOFF_POLICY,sourceRefs:[...new Set([...task.sourceRefs,source.sourceId])],
+          ...reopening?{sameGoal:true,...note?{routerContinuation:note}:{}}:a.hostLiveBinding?{liveBinding:a.hostLiveBinding}:{}},commandId,{routerScheduling:true})
+        if(!internal){recordRouterHandoff(result.result.task,source,a.operationId,text);link(result.result.task,source,reopening?'task.reopen':'task.supplement')}
+        if(!reopening&&task.inspection?.pending)Object.assign(result.result.task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:a.operationId})
+        saveTask(result.result.task)
+        if(!reopening){const reuseConversations=endChangedReuse(result.result.task);if(reuseConversations.length)result.result.reuseConversations=reuseConversations}
+        const wakeId='wake:'+commandId
+        if(event&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
+        taskEvent({id:'task-changed:'+commandId,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,
+          ...internal?{}:{sourceId:source.sourceId,messageVersion:source.version}})
+        return changed({...result.result,wakeId})
       }
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')

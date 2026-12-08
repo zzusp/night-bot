@@ -54,7 +54,7 @@ import { activeFixedUnits, fixedTopicIds, fixedUnitRequestId, platformScheduleSe
 import {inDay,localStamp} from '../../src/work-log/calendar.js'
 import {collectRouterDay} from '../../src/work-log/router-evidence.js'
 import {taskDayEvents} from '../../src/work-log/task-evidence.js'
-import {ROUTER_TASK_REMINDER_INTERVAL,selfCheckTaskScope} from '../../src/channels/router-self-check.js'
+import {ROUTER_TASK_REMINDER_INTERVAL,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from '../../src/channels/router-self-check.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,openGlobalRouterLifecycle} from '../../src/channels/global-router.js'
 import {openRouterLifecycle} from '../../src/channels/router-lifecycle.js'
 import {registerResidentRouterTools,residentOperationId} from '../../src/channels/resident-router-business.js'
@@ -1111,7 +1111,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     return admitTask(args.taskId,async(oldTask,oldExecutions)=>{
       let task=await requireTask(args.taskId);const source=args.source
       if(task.effectReconciliations?.some(row=>row.state==='prepared')){if(oldTask)await oldTask;task=await settlePreparedEffectsForRouter(task)}
-      if(source.groupId!==args.conversationId||await workScope(task)!==args.conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+      if(!(args.taskInput?.eventId&&args.conversationId===STANDALONE_SELF_CHECK_SCOPE)
+        &&(source.groupId!==args.conversationId||await workScope(task)!==args.conversationId))fail('TASK_SESSION_SOURCE_FORBIDDEN')
       if(args.request!==undefined&&!['revise','reopen'].includes(args.kind))fail('TASK_CONTEXT_CLASSIFICATION_CONFLICT')
       if(['supplement','resume'].includes(args.kind)&&[args.objective,args.title,args.requirements,args.control,args.request].some(value=>value!==undefined))fail('TASK_CONTEXT_CLASSIFICATION_CONFLICT')
       const action={taskId:task.taskId,expectedRequirementRevision:args.expectedRequirementRevision,expectedControlRevision:args.expectedControlRevision,operationId:args.operationId,
@@ -1127,7 +1128,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       const continuation=args.useCurrentTask===true&&args.continuation&&typeof args.continuation==='object'
         ?{eventId:args.continuation.eventId,text:args.continuation.text}:args.continuation
-      const receipt=await command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(hostLiveBinding?{hostLiveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId)
+      const receipt=await command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...args.taskInput?{taskInput:args.taskInput}:{},...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(hostLiveBinding?{hostLiveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId)
       if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,task)
       // 重放只补排空尚未退出的原租约，不能取消后续已经合法启动的新轮次。
       const originalLease=!task.drained&&task.leaseEpoch===receipt.result.task.leaseEpoch&&task.requirementRevision===receipt.result.task.requirementRevision&&task.controlRevision===receipt.result.task.controlRevision

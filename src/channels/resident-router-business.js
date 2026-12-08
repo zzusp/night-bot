@@ -10,7 +10,7 @@ import {checkArrangementRange} from './router-arrangement-history.js'
 import {disjointRouterFileCall,unresolvedRouterCalls} from '../runtime/pi-router-recovery-view.js'
 import {mapIndependentReads} from '../runtime/parallel-read.js'
 import {conversationContext,currentContextPolicy} from './conversation-context.js'
-import {reassessedReplyId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope,outcomeReplySourcePage,OUTCOME_SOURCE_PREVIEW_BYTES,isAchievedWorkOutcome} from './router-task-context.js'
+import {reassessedReplyId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope,outcomeReplySourcePage,OUTCOME_SOURCE_PREVIEW_BYTES,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
 import {routerTaskSummary,routerTaskReceipt} from './router-task-view.js'
 import {MAX_ROUTER_HANDOFF_LENGTH,normalizeRouterHandoff} from './router-handoff.js'
 import {routerOperatingGuide} from './router-operating-guide.js'
@@ -676,7 +676,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         exec.signal.throwIfAborted()
         return submitMaterials({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
       }},
-    {name:'resident_task_action',description:'Router拥有各任务执行会话的完整调度权，无需原作者或安装操作者补授权。control(active)及无humanRequestId的resume可直接唤起、解除等待、恢复暂停或重启取消/完成任务。taskId 指定原任务；工具自行读取最新状态，不填任务轮次或版本。reopen重开原会话；sameGoal=true仅限reopen且objective/title/requirements完全不变（建议省略这些字段），更改目标时不得传true。若旧任务仍是活动任务的前置依赖，新目标另立任务；遇到 ROUTER_DEPENDENCY_PREREQUISITE_IN_USE 不清空依赖、不改原目标。本轮有新用户交办或补充时，用handoff简单转述必要内容和仍有效的限制，不附原文、主观判断或自创步骤。request/text等旧自由文本字段只留账本兼容，不是转述。仅恢复原目标的系统调度不要伪造新用户转述。单独交办的排查即使关联进行中任务，也默认用resident_task_plan建独立任务。只有用户明确要求替换/中断原目标才用revise/reopen改变进行中的任务，并填该意图在当前原消息中的逐字replaceActiveGoalQuote。为执行原目标而补充输入用supplement，不中断原执行；只有明确要求继续执行、修改要求或提供能推进的输入才交给执行会话。纯进度追问不得用supplement、resume、reopen或其他调度动作，不把旧效果noReplay误当新任务授权门槛。已有任务只新增、更新或取消阶段通知时，传milestone（null表示取消）、当前新来源与handoff，不传新的标题、目标、需求或request。新的已认证消息确能推进已关闭原目标时，用 reopen、sameGoal=true 和当前消息 handoff 接回原会话，不另建。纯问进度或无变化不唤醒。终态任务优先reopen；supplement仅补充活动任务上下文并保留等待，终态不要supplement。来源仅追溯，可省略并复用原任务来源。续办按选中的证据走：原执行结果填 continuationOutcomeId，到期提醒或核查回执填 selfCheckEventId，外部进展回执填 externalProgressEventId；同一动作只选当前批次对应任务的一个回执。明确结清一条实际答复时提供 humanRequestId 和 reason；arrange 提供 dependencies 全集（[]清空）。',parameters:{type:'object',additionalProperties:false,required:['operationId','kind','taskId'],properties:{...identity,kind:{enum:['supplement','resume','revise','reopen','control','arrange']},taskId:string,selfCheckEventId:{...string,description:'续办时可传本轮同任务的到期提醒、核查回执或账本断点 ID。'},externalProgressEventId:string,watchId:string,continuationOutcomeId:{...string,description:'普通结果复核时，当前尚未结清的 Router 结果事件 ID；必须与 continuation 一起传。'},continuation:{type:'string',minLength:1,maxLength:2000,description:'普通结果复核、绑定原任务的定时提醒或自检续办时提供：不改变原目标的具体交接。结果打回时简述原目标的未达项及依据、回到原目标的修复方向和验收办法；保留仍有用的成果，不推进偏题工作。'},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0},humanRequestId:string,handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},text:string,request:string,objective:string,title:string,requirements:strings,milestone:{anyOf:[milestoneParameters,{type:'null'}]},replaceActiveGoalQuote:{type:'string',minLength:1,maxLength:1000},sameGoal:{type:'boolean'},expectedArrangementRevision:integer,dependencies:{type:'array',maxItems:30,items:{type:'object',additionalProperties:false,required:['prerequisiteTaskId','condition'],properties:{prerequisiteTaskId:string,condition:string}}},control:{enum:['active','paused','cancelled']},reason:string}},execute:async(args,exec)=>{
+    {name:'resident_task_action',description:'Use supplement to give existing Work new information without changing the goal: pass the current source and handoff, or one current task-bound eventId and continuation. Host queues or wakes the same session from its actual state. Router拥有各任务执行会话的完整调度权，无需原作者或安装操作者补授权。control(active)及无humanRequestId的resume可直接唤起、解除等待、恢复暂停或重启取消/完成任务。taskId 指定原任务；工具自行读取最新状态，不填任务轮次或版本。reopen重开原会话；sameGoal=true仅限reopen且objective/title/requirements完全不变（建议省略这些字段），更改目标时不得传true。若旧任务仍是活动任务的前置依赖，新目标另立任务；遇到 ROUTER_DEPENDENCY_PREREQUISITE_IN_USE 不清空依赖、不改原目标。本轮有新用户交办或补充时，用handoff简单转述必要内容和仍有效的限制，不附原文、主观判断或自创步骤。request/text等旧自由文本字段只留账本兼容，不是转述。仅恢复原目标的系统调度不要伪造新用户转述。单独交办的排查即使关联进行中任务，也默认用resident_task_plan建独立任务。只有用户明确要求替换/中断原目标才用revise/reopen改变进行中的任务，并填该意图在当前原消息中的逐字replaceActiveGoalQuote。为执行原目标而补充输入用supplement，不中断原执行；只有明确要求继续执行、修改要求或提供能推进的输入才交给执行会话。纯进度追问不得用supplement、resume、reopen或其他调度动作，不把旧效果noReplay误当新任务授权门槛。已有任务只新增、更新或取消阶段通知时，传milestone（null表示取消）、当前新来源与handoff，不传新的标题、目标、需求或request。新的已认证消息确能推进已关闭原目标时，用 reopen、sameGoal=true 和当前消息 handoff 接回原会话，不另建。纯问进度或无变化不唤醒。终态任务优先reopen；supplement仅补充活动任务上下文并保留等待，终态不要supplement。来源仅追溯，可省略并复用原任务来源。续办按选中的证据走：原执行结果填 continuationOutcomeId，到期提醒或核查回执填 selfCheckEventId，外部进展回执填 externalProgressEventId；同一动作只选当前批次对应任务的一个回执。明确结清一条实际答复时提供 humanRequestId 和 reason；arrange 提供 dependencies 全集（[]清空）。',parameters:{type:'object',additionalProperties:false,required:['operationId','kind','taskId'],properties:{...identity,kind:{enum:['supplement','resume','revise','reopen','control','arrange']},taskId:string,eventId:string,selfCheckEventId:{...string,description:'续办时可传本轮同任务的到期提醒、核查回执或账本断点 ID。'},externalProgressEventId:string,watchId:string,continuationOutcomeId:{...string,description:'普通结果复核时，当前尚未结清的 Router 结果事件 ID；必须与 continuation 一起传。'},continuation:{type:'string',minLength:1,maxLength:2000,description:'普通结果复核、绑定原任务的定时提醒或自检续办时提供：不改变原目标的具体交接。结果打回时简述原目标的未达项及依据、回到原目标的修复方向和验收办法；保留仍有用的成果，不推进偏题工作。'},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0},humanRequestId:string,handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},text:string,request:string,objective:string,title:string,requirements:strings,milestone:{anyOf:[milestoneParameters,{type:'null'}]},replaceActiveGoalQuote:{type:'string',minLength:1,maxLength:1000},sameGoal:{type:'boolean'},expectedArrangementRevision:integer,dependencies:{type:'array',maxItems:30,items:{type:'object',additionalProperties:false,required:['prerequisiteTaskId','condition'],properties:{prerequisiteTaskId:string,condition:string}}},control:{enum:['active','paused','cancelled']},reason:string}},execute:async(args,exec)=>{
       const task=await latestRouterTask(args.taskId,{selfCheck:true})
       const [expectedRequirementRevision,expectedControlRevision,expectedContextRevision]=currentTaskVersion(task)
       const {expectedContextRevision:_,expectedArrangementRevision:__,...intent}=args
@@ -684,6 +684,39 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         ...(args.humanRequestId||args.kind==='resume'||args.kind==='reopen'?{expectedContextRevision}:{}),
         ...(args.kind==='arrange'?{expectedArrangementRevision:task.arrangementRevision??1}:{})}
       const admitted=await currentEvents(exec.agent),inSelfCheck=admitted.some(selfCheckEvent)
+      const legacyReview=args.continuation?.trim()&&args.selfCheckEventId!==undefined
+        &&args.continuationOutcomeId===undefined&&args.externalProgressEventId===undefined&&args.watchId===undefined
+        &&(args.kind==='resume'&&!args.sameGoal||args.kind==='reopen'&&args.sameGoal===true)
+        &&admitted.some(event=>event.id===args.selfCheckEventId&&event.lookupResult?.state==='completed'&&!event.selfCheck?.historicalReview
+          &&taskInputEventMatches(event,task.taskId))
+      if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||legacyReview){
+        const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
+        if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
+        const eventId=args.eventId??(legacyReview?args.selfCheckEventId:undefined)
+        let original,text
+        if(eventId!==undefined){
+          if(args.sourceId!==undefined||args.messageVersion!==undefined||args.handoff!==undefined
+            ||!legacyReview&&args.selfCheckEventId!==undefined||args.continuationOutcomeId!==undefined||args.externalProgressEventId!==undefined||args.watchId!==undefined
+            ||!args.continuation?.trim()||!admitted.some(event=>event.id===eventId&&taskInputEventMatches(event,task.taskId)))reject()
+          original=await query('source.get',{sourceId:outcomeOriginId(task)})
+          text=args.continuation
+        }else{
+          if(args.sourceId===undefined||args.messageVersion===undefined||args.continuation!==undefined)reject()
+          try{original=await freshChannelRequest(args,exec,'ROUTER_TASK_INPUT_SCOPE')}
+          catch(error){if(error.code==='ROUTER_TASK_INPUT_SCOPE')reject();throw error}
+          text=requiresHandoff(args.handoff)
+        }
+        if(!original)reject()
+        await current(exec)
+        try{
+          return routerTaskReceipt(await applyTaskAction({kind:'supplement',taskId:task.taskId,useCurrentTask:true,
+            conversationId,generation,source:original,sourceId:original.sourceId,messageVersion:original.version,
+            taskInput:{text,eventId},operationId:residentOperationId(conversationId,'task-input:'+JSON.stringify([task.taskId,eventId??original.sourceId,eventId===undefined?original.version:null]))}))
+        }catch(error){
+          if(['ROUTER_TASK_INPUT_SCOPE','ROUTER_TASK_INPUT_STOPPED'].includes(error.code))throw routerPreexecutionFailure(error.code)
+          throw error
+        }
+      }
       const currentChecks=admitted.filter(item=>item.state==='pending'&&!item.sharedHold&&!item.deliveryHold
         &&(item.kind==='router.self-check'&&item.taskId===args.taskId&&(item.selfCheck?.taskStateGap
           ||item.selfCheck?.taskReminder)
@@ -1076,7 +1109,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     if(inspection){
       if(['resident_task_lookup_async','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
-      if(tool.name==='resident_task_action'&&!inspections.some(event=>event.selfCheck.taskIds.includes(args.taskId)))fail('ROUTER_SELF_CHECK_SCOPE')
+      if(tool.name==='resident_task_action'&&!inspections.some(event=>event.selfCheck.taskIds.includes(args.taskId))
+        &&!(args.kind==='supplement'&&(admittedEvents.some(event=>event.id===args.eventId&&taskInputEventMatches(event,args.taskId))
+          ||args.handoff!==undefined&&admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))))
+        fail('ROUTER_SELF_CHECK_SCOPE')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)fail('ROUTER_SELF_CHECK_SCOPE')
         const owner=await query('source.get',{sourceId:args.sourceId})
