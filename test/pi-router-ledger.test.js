@@ -423,7 +423,7 @@ test('legacy unrecognized wait kind is reported, not inferred as a scheduled act
 })
 
 test('Host reports unresolved notification named by a scheduled wait without sending or replaying',async t=>{
-  for(const [state,sameScope,expectGap] of [['unknown',true,true],['failed',true,true],['delivered',true,false],['unknown',false,false]]){
+  for(const [state,sameScope,expectGap] of [['unknown',true,true],['failed',true,true],['superseded',true,true],['delivered',true,false],['unknown',false,false]]){
     const f=await fixture(t,{channel:'chat-room'})
     await f.plan()
     await f.complete()
@@ -432,7 +432,7 @@ test('Host reports unresolved notification named by a scheduled wait without sen
     const now=Date.now()
     const notice={id,notificationId:id,kind:'router-reply',state,createdAt:new Date(now).toISOString(),
       ...state==='delivered'?{deliveredAt:new Date(now).toISOString()}:{},
-      taskId:null,payload:{conversationId:sameScope?f.conversationId:'separate-room',replyPurpose:'task-update'}}
+      taskId:null,...state==='superseded'?{deliveryError:{knownNotSent:true}}:{},payload:{conversationId:sameScope?f.conversationId:'separate-room',replyPurpose:'task-update'}}
     const db=new DatabaseSync(f.dbPath)
     try{db.prepare('INSERT INTO dynamic_notifications (id,body) VALUES (?,?)').run(id,JSON.stringify(notice))}finally{db.close()}
     const identity={conversationId:f.conversationId,generation:f.generation}

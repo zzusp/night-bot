@@ -1465,7 +1465,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       for(const [id] of (step.waitingFor??'').matchAll(/(?<![\w:])router-operation:[a-f0-9]{64}(?![a-f0-9])/g)){
         const notice=read('notifications',id,true)
         if(notice?.kind==='router-reply'&&notice.payload?.conversationId===scope
-          &&(notice.state==='unknown'||notice.state==='failed'))return 'unresolved-notification-receipt'
+          &&(notice.state==='unknown'||notice.state==='failed'||notice.state==='superseded'&&notice.deliveryError?.knownNotSent===true))return 'unresolved-notification-receipt'
       }
       return
     }
