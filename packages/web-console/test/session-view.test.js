@@ -670,7 +670,10 @@ test('Router 多轮回复正文独立、顺序稳定、不按正文去重，错�
 
 test('paired Host error classification exposes fixed reason/code only across task and Router', async () => {
   const {toolTimeoutResult} = await import('../../../src/native-tool-timeout.js')
-  const native = toolTimeoutResult(1)
+  for (const [native,reason,code] of [
+    [toolTimeoutResult(1),'调用超时，请先核对执行状态，避免重复操作。','TOOL_TIMEOUT'],
+    [{isError:true,error:{info:{name:'RouterPreexecutionError',code:'ROUTER_SELF_CHECK_SCOPE'}}},'自检通知与这次操作不属于同一件事，操作未执行。','ROUTER_SELF_CHECK_SCOPE'],
+  ]) {
   native.error.message = 'PRIVATE_EXCEPTION'; native.error.info.stack = 'PRIVATE_STACK'
   for (const kind of ['task','router']) {
     const value=snapshot(), conversationId='fixture-conversation', sessionId=kind==='router'?'pi-router':'pi-one'
@@ -683,10 +686,11 @@ test('paired Host error classification exposes fixed reason/code only across tas
     const options={conversationId,persistence}
     const page=kind==='task'?await taskSessionView({task,persistence}):await routerSessionView({...options,readRouter:async()=>({id:conversationId,activeSessionId:sessionId,generation:1,phase:'active'})})
     const result=page.items.find(row=>row.kind==='tool-result')
-    assert.deepEqual(result.failure,{reason:'调用超时，请先核对执行状态，避免重复操作。',code:'TOOL_TIMEOUT'})
-    assert.equal(result.text,'调用超时，请先核对执行状态，避免重复操作。\n错误码：TOOL_TIMEOUT')
+    assert.deepEqual(result.failure,{reason,code})
+    assert.equal(result.text,reason+'\n'+String.fromCodePoint(0x9519,0x8bef,0x7801,0xff1a)+code)
     assert.doesNotMatch(JSON.stringify(page),/PRIVATE_|private\/path|nativeResult|stack/)
     if(kind==='task')assert.equal((await taskSessionMessageView({task,persistence,messageId:result.id,revision:page.revision})).text,result.text)
+  }
   }
 })
 
