@@ -719,7 +719,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         try{
           return routerTaskReceipt(await applyTaskAction({kind:'supplement',taskId:task.taskId,useCurrentTask:true,
             conversationId,generation,source:original,sourceId:original.sourceId,messageVersion:original.version,...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},
-            taskInput:{text,eventId,...args.watchId?{watchId:args.watchId}:{}},operationId:residentOperationId(conversationId,'task-input:'+JSON.stringify([task.taskId,eventId??original.sourceId,eventId===undefined?original.version:null]))}))
+            taskInput:{text,eventId,...args.watchId?{watchId:args.watchId}:{}},operationId:residentOperationId(conversationId,'task-input:'+JSON.stringify([task.taskId,eventId??original.sourceId,eventId===undefined?original.version:null]))}),{continuation:eventId!==undefined})
         }catch(error){
           if(['ROUTER_TASK_INPUT_SCOPE','ROUTER_TASK_INPUT_STOPPED'].includes(error.code))throw routerPreexecutionFailure(error.code)
           throw error

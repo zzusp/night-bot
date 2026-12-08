@@ -1000,7 +1000,7 @@ for(const achieved of [true,false])test('a carried follow-up step distinguishes 
   assert.equal(next.result.task.sessionId,first.sessionId)
   assert.equal(next.result.task.metadata.routerOutcomeContinuation.eventId,latest.id)
   await f.reopen()
-  await assert.rejects(apply(latest,'different-replay-id','Same request differently worded'),/ROUTER_OUTCOME_CONTINUATION_STALE/)
+  assert.equal((await apply(latest,'different-replay-id','Same request differently worded')).result.status,'already-continued')
   assert.equal((await wakes()).length,before.length+1)
  }else{
   assert.equal(next.result.status,'already-continued')
@@ -2544,7 +2544,9 @@ for(const variant of ['valid','inspection','origin','support'])test('self-check 
  await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,generation:f.generation,taskId:'a',
    taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
    nextStep:{action:'A different actual next step',owner:'Router',expectedAt:new Date(now).toISOString(),estimated:true}})
- await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit'}),/DYNAMIC_TASK_REVISION_STALE/)
+ const wakesBeforeOldAudit=await f.query('wake.list',{taskId:'a'})
+ assert.equal(await duplicate({...args,operationId:'old-audit'}),'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakesBeforeOldAudit)
  assert.equal((await f.query('task.get',{taskId:'a'})).status,'active')
  assert.equal((await f.query('task.get',{taskId:'b'})).dependenciesReady,false)
 })
