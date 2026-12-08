@@ -10,7 +10,7 @@ import {checkArrangementRange} from './router-arrangement-history.js'
 import {disjointRouterFileCall,unresolvedRouterCalls} from '../runtime/pi-router-recovery-view.js'
 import {mapIndependentReads} from '../runtime/parallel-read.js'
 import {conversationContext,currentContextPolicy} from './conversation-context.js'
-import {reassessedReplyId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope,outcomeReplySourcePage,OUTCOME_SOURCE_PREVIEW_BYTES,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
+import {reassessedReplyId,routerTaskContext,completionReplyId,blockedReplyId,currentOutcomeBinding,isOutcomeChannelSource,outcomeOriginId,outcomeReplyScope,outcomeReplySourcePage,OUTCOME_SOURCE_PREVIEW_BYTES,isAchievedWorkOutcome,taskInputEventMatches,normalizeTaskActionEvent,resolveAdmittedEvent} from './router-task-context.js'
 import {routerTaskSummary,routerTaskReceipt} from './router-task-view.js'
 import {MAX_ROUTER_HANDOFF_LENGTH,normalizeRouterHandoff} from './router-handoff.js'
 import {routerOperatingGuide} from './router-operating-guide.js'
@@ -537,7 +537,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(args.detail==='index'){const events=await currentEvents(exec.agent),result=await query('router.task-index',{conversationId,sourceIds:(await currentSources(exec.agent,events)).map(source=>source.sourceId),taskIds:events.map(event=>event.taskId).filter(Boolean),offset:args.offset,limit:args.limit});await current(exec);return result}
       if(args.taskId){
         const task=await query('task.get',{taskId:args.taskId});await current(exec)
-        const targetScope=task&&await workScope(task)
+        let targetScope=task&&await workScope(task)
+        if(!targetScope&&conversationId===STANDALONE_SELF_CHECK_SCOPE&&task&&selfCheckTaskScope(task)===conversationId
+          &&(await currentEvents(exec.agent)).some(row=>selfCheckEvent(row)&&!row.deliveryHold&&row.selfCheck.taskIds?.includes(task.taskId)))
+          targetScope=conversationId
         if(!targetScope)fail('ROUTER_TASK_FORBIDDEN')
         if(targetScope!==conversationId){
           const events=binding.global?(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message'&&event.directRouter):[]
@@ -686,26 +689,23 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         ...(args.humanRequestId||args.kind==='resume'||args.kind==='reopen'?{expectedContextRevision}:{}),
         ...(args.kind==='arrange'?{expectedArrangementRevision:task.arrangementRevision??1}:{})}
       const admitted=await currentEvents(exec.agent),inSelfCheck=admitted.some(selfCheckEvent)
+      args=normalizeTaskActionEvent(args,admitted)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
-      const legacyEvent=legacyIds.length===1&&args.eventId===undefined&&args.continuation?.trim()
-        &&(args.kind==='resume'&&!args.sameGoal||args.kind==='reopen'&&args.sameGoal===true)
-        &&admitted.find(event=>event.id===legacyIds[0]&&!event.selfCheck?.historicalReview&&taskInputEventMatches(event,task.taskId)
-          &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId
-            &&item.watchId===args.watchId&&item.status==='changed')))
       const messageHandoff=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
       const readbackHandoff=messageHandoff&&admitted.find(event=>event.kind==='router.lookup.completed'&&!event.sharedHold&&!event.deliveryHold
         &&event.lookupResult?.state==='completed'&&event.lookupResult.sourceId===args.sourceId
         &&event.lookupResult.messageVersion===args.messageVersion&&event.lookupResult.snapshots?.some(snapshot=>snapshot.taskId===task.taskId))
       const freshSameGoal=messageHandoff&&!readbackHandoff
-      if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||legacyEvent||freshSameGoal){
+      if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||freshSameGoal){
         const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
         if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
-        const eventId=args.eventId??(legacyEvent?legacyEvent.id:undefined)
+        const eventId=args.eventId
         let original,text
         if(eventId!==undefined){
           if(args.sourceId!==undefined||args.messageVersion!==undefined||args.handoff!==undefined
-            ||!legacyEvent&&(legacyIds.length||args.watchId!==undefined)
-            ||!args.continuation?.trim()||!admitted.some(event=>event.id===eventId&&taskInputEventMatches(event,task.taskId)))reject()
+            ||legacyIds.length
+            ||!args.continuation?.trim()||!admitted.some(event=>event.id===eventId&&event.kind!=='task.inspection'&&taskInputEventMatches(event,task.taskId)
+              &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===args.watchId&&item.status==='changed'))))reject()
           original=await query('source.get',{sourceId:outcomeOriginId(task)})
           text=args.continuation
         }else{
@@ -994,6 +994,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }else if(tool.name==='resident_operator_reply')fail('ROUTER_OPERATOR_EVENT_FORBIDDEN')
     const events=await packetEvents(packets)
     const admittedEvents=events.filter(event=>event.state==='pending'&&!event.sharedHold)
+    if(tool.name==='resident_task_action')args=normalizeTaskActionEvent(args,admittedEvents)
+    const canonicalEvent=(ref,taskId)=>resolveAdmittedEvent(admittedEvents,ref,taskId)?.id??ref
+    if(['resident_task_close','resident_task_delivered','resident_self_check_review','resident_self_check_tasks','resident_historical_review_record'].includes(tool.name)&&args.eventId!==undefined)
+      args={...args,eventId:canonicalEvent(args.eventId,args.taskId)}
+    if(tool.name==='resident_router_settle'){
+      const eventIds=[...new Set(args.eventIds.map(id=>canonicalEvent(id)))]
+      args={...args,eventIds,
+        ...args.followUpDecisions?{followUpDecisions:args.followUpDecisions.map(item=>({...item,eventId:canonicalEvent(item.eventId)}))}:{},
+        ...args.noReplyOutcomeEventIds?{noReplyOutcomeEventIds:[...new Set(args.noReplyOutcomeEventIds.map(id=>canonicalEvent(id)))]}:{}}
+    }
     const readOnlyCheck=event=>event.selfCheck?.taskReminder?.readOnlyOperatorCheck||event.selfCheck?.taskReminderReview?.readOnlyOperatorCheck
     if(events.some(readOnlyCheck)){
       const readOnlyTools=['resident_task_query','resident_reply_query','resident_self_check_tasks','resident_self_check_review','resident_router_settle']
@@ -1021,11 +1031,18 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
       }
     }
-    const timed=events.find(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId)
+    const timedEvents=admittedEvents.filter(event=>event.kind==='router.schedule'&&!event.deliveryHold&&event.schedule.targetTaskId
+      &&(args.taskId===undefined||event.schedule.targetTaskId===args.taskId)
+      &&(args.scheduleId===undefined||event.schedule.scheduleId===args.scheduleId)
+      &&(tool.name!=='resident_task_action'||args.eventId===undefined||args.eventId===event.id))
+    const timed=timedEvents.length===1?timedEvents[0]:undefined
+    if(tool.name==='resident_task_action'&&!timed&&['resume','reopen'].includes(args.kind)
+      &&admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId))
+      throw routerPreexecutionFailure('ROUTER_SCHEDULE_EVENT_REQUIRED','Choose the intended scheduled occurrence for this task.')
     if(timed&&args.taskId===timed.schedule.targetTaskId){
       if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
-        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','continuation'].includes(key))){
-        const {expectedRequirementRevision,expectedControlRevision,...intent}=args
+        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
+        const {expectedRequirementRevision,expectedControlRevision,expectedContextRevision,eventId:ignoredEventId,...intent}=args
         if(args.continuation?.trim()){
           const {sameGoal,...input}=intent
           args={...input,kind:'supplement',eventId:timed.id}

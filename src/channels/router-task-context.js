@@ -212,3 +212,39 @@ export const taskInputEventMatches=(event,taskId)=>event?.state==='pending'&&eve
     ||event.externalProgress?.observations?.some(item=>item.taskId===taskId&&item.status==='changed')):
     event.taskId===taskId||event.schedule?.targetTaskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
     ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId))
+
+const eventReferenceMatches=(event,ref)=>typeof ref==='string'&&(ref===event.id||ref===event.taskEventId||ref===event.lookupResult?.lookupId)
+export function resolveAdmittedEvent(admitted,ref,taskId){
+ const candidates=admitted.filter(event=>event.state==='pending'&&!event.sharedHold&&!event.deliveryHold
+   &&(taskId===undefined||taskInputEventMatches(event,taskId))&&eventReferenceMatches(event,ref))
+ return candidates.length===1?candidates[0]:undefined
+}
+const taskActionEventKeys=['eventId','selfCheckEventId','continuationOutcomeId','externalProgressEventId']
+export function normalizeTaskActionEvent(args,admitted){
+ const refs=taskActionEventKeys.map(key=>args[key]).filter(value=>value!==undefined)
+ const implicit=!refs.length&&args.watchId===undefined
+  &&typeof args.continuation==='string'&&!!args.continuation.trim()&&args.sourceId===undefined&&args.messageVersion===undefined
+  &&args.handoff===undefined
+ if(!refs.length&&args.watchId===undefined&&!implicit)return args
+ const matchesWatch=event=>event.externalProgress?.observations?.some(item=>item.taskId===args.taskId
+  &&item.watchId===args.watchId&&item.status==='changed')
+ const candidates=admitted.filter(event=>
+  (taskInputEventMatches(event,args.taskId)||event.selfCheck?.historicalReview&&event.selfCheck.taskIds?.includes(args.taskId)&&!event.deliveryHold)
+  &&(!implicit||['task.completed','task.blocked','router.schedule','router.self-check','router.self-check.completed','router.external-progress.completed'].includes(event.kind))
+  &&(args.watchId===undefined||matchesWatch(event))
+  &&refs.every(ref=>eventReferenceMatches(event,ref)))
+ if(candidates.length!==1)return args
+ const event=candidates[0]
+ if(event.kind!=='task.inspection'&&!event.selfCheck?.historicalReview&&args.continuation?.trim()
+  &&(args.kind==='supplement'||args.kind==='resume'&&!args.sameGoal||args.kind==='reopen'&&args.sameGoal!==false)
+  &&[args.sourceId,args.messageVersion,args.handoff,args.objective,args.title,args.requirements,args.request,args.control,args.milestone,
+   args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].every(value=>value===undefined)){
+  const {selfCheckEventId,continuationOutcomeId,externalProgressEventId,sameGoal,...rest}=args
+  return {...rest,kind:'supplement',eventId:event.id}
+ }
+ const {eventId,selfCheckEventId,continuationOutcomeId,externalProgressEventId,...rest}=args
+ const key=event.kind==='router.external-progress.completed'?'externalProgressEventId'
+  :event.kind==='task.completed'||event.kind==='task.blocked'?'continuationOutcomeId'
+  :event.kind==='router.self-check'||event.kind==='router.self-check.completed'?'selfCheckEventId':'eventId'
+ return {...rest,[key]:event.id}
+}

@@ -101,3 +101,28 @@ test('achieved completion distinguishes suppressed or unsent from an exact recei
  const silent=await routerTaskContext(make(),'room','task',{completionEvent:{...achieved,suppressChannelOutcome:true}})
  assert.deepEqual(silent.completion.channelDelivery,{status:'suppressed'})
 })
+
+
+test('same-task continuation resolves execution, inbox and lookup references without changing its wake identity',async()=>{
+ const {normalizeTaskActionEvent}=await import('../src/channels/router-task-context.js')
+ const completed={id:'inbox-a',taskEventId:'execution-a',kind:'task.completed',state:'pending',taskId:'a'}
+ const second={...completed,id:'inbox-b',taskEventId:'execution-b',taskId:'b'}
+ const readback={id:'review-a',kind:'router.self-check.completed',state:'pending',lookupResult:{lookupId:'lookup-a',snapshots:[{taskId:'a'}]}}
+ const watch={id:'external-a',kind:'router.external-progress.completed',state:'pending',externalProgress:{observations:[{taskId:'a',watchId:'watch-a',status:'changed'}]}}
+ const base={taskId:'a',kind:'reopen',sameGoal:true,continuation:'Continue original work',operationId:'wake'}
+ const normalized={taskId:'a',kind:'supplement',continuation:base.continuation,operationId:'wake',eventId:completed.id}
+ const events=[completed,second,readback,watch]
+ assert.deepEqual(normalizeTaskActionEvent(base,[completed,second]),normalized)
+ assert.deepEqual(normalizeTaskActionEvent(base,[completed,readback]),base)
+ const inspection={id:'inspection-a',kind:'task.inspection',state:'pending',taskId:'a'}
+ assert.deepEqual(normalizeTaskActionEvent(base,[inspection]),base)
+ assert.equal(normalizeTaskActionEvent({...base,eventId:inspection.id},[inspection]).kind,'reopen')
+ assert.deepEqual(normalizeTaskActionEvent({...base,continuationOutcomeId:'execution-a'},events),normalized)
+ assert.deepEqual(normalizeTaskActionEvent({...base,eventId:'inbox-a',continuationOutcomeId:'execution-a'},events),normalized)
+ assert.deepEqual(normalizeTaskActionEvent({...base,selfCheckEventId:'lookup-a'},events),{...normalized,eventId:'review-a'})
+ assert.deepEqual(normalizeTaskActionEvent({...base,watchId:'watch-a'},events),{...normalized,eventId:'external-a',watchId:'watch-a'})
+ for(const refs of [{continuationOutcomeId:'execution-b'},{eventId:'inbox-a',selfCheckEventId:'lookup-a'}])
+  assert.deepEqual(normalizeTaskActionEvent({...base,...refs},events),{...base,...refs})
+ assert.deepEqual(normalizeTaskActionEvent({...base,eventId:'execution-a'},[{...completed,sharedHold:{code:'held'}}]),{...base,eventId:'execution-a'})
+ assert.deepEqual(normalizeTaskActionEvent({...base,watchId:'watch-a'},[watch,{...watch,id:'duplicate-watch'}]),{...base,watchId:'watch-a'})
+})
