@@ -3666,3 +3666,30 @@ test('assistance scan reaches a missing send behind a full page of retries',asyn
  assert.deepEqual(notices.map(row=>row.id).sort(),retryIds.sort())
  assert.ok(notices.every(row=>row.state==='failed'&&row.deliveryError.retryable===true))
 })
+test('a verified self-check can resume the latest original task after a newer Work round',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan({dependencies:[]})
+  const {command,query,sourceId,conversationId,generation}=f,taskId='a',scope={conversationId,generation}
+  await f.complete(taskId)
+  const original=await query('task.get',{taskId})
+  const at=Date.now()
+  await registerRoutineDue(f,[taskId],at)
+  const check=(await query('router.inbox',scope)).find(row=>row.id.startsWith('test-explicit-review:'))
+  const {result:{lookup}}=await command('router.lookup.submit',{...scope,selfCheckEventId:check.id,taskIds:[taskId],operationId:'old-check'})
+  const snapshot=Object.fromEntries(['taskId','status','requirementRevision','controlRevision','leaseEpoch','runSequence','contextRevision'].map(key=>[key,original[key]??0]))
+  const {result:{event}}=await command('router.lookup.complete',{conversationId,lookupId:lookup.id,status:'completed',
+    summary:'Work originally checked',limitations:[],snapshots:[snapshot]})
+  const move={taskId,sameGoal:true,expectedRequirementRevision:original.requirementRevision,expectedControlRevision:original.controlRevision}
+  await command('task.reopen',{...move,operationId:'another-turn'})
+  await f.complete(taskId)
+  const latest=await query('task.get',{taskId})
+  assert.notEqual(latest.runSequence,original.runSequence)
+  const action={...scope,taskId,eventId:event.id,kind:'reopen',sameGoal:true,useCurrentTask:true,operationId:'continue-latest',
+    continuation:'Review the remaining evidence on the current task.'}
+  await assert.rejects(command('router.self-check.continue',{...action,taskId:'b',operationId:'wrong-task'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+  const {result}=await command('router.self-check.continue',action)
+  assert.equal(result.task.sessionId,latest.sessionId)
+  assert.equal(result.task.runSequence,latest.runSequence+1)
+  const retry=await command('router.self-check.continue',action)
+  assert.equal(retry.result.task.runSequence,result.task.runSequence)
+})

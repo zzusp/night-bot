@@ -2632,10 +2632,13 @@ test('hourly self-check continuation uses only the receipt chosen by Router',asy
    selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:revision}]}}))
  const called=[]
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
-   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:null,
+   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:
+     kind==='task.get'?{taskId:'a',groupId:'room',requirementRevision:5,controlRevision:7,contextRevision:2}:null,
    continueStandaloneSelfCheck:async args=>{
      called.push(args.eventId)
-     if(args.eventId==='receipt-1')throw Object.assign(new Error('DYNAMIC_TASK_REVISION_STALE'),{code:'DYNAMIC_TASK_REVISION_STALE'})
+     assert.equal(args.useCurrentTask,true)
+     assert.equal(args.expectedRequirementRevision,5)
+     assert.equal(args.expectedControlRevision,7)
      return {result:{eventId:args.eventId}}
    },
  })
@@ -2645,7 +2648,7 @@ test('hourly self-check continuation uses only the receipt chosen by Router',asy
  const run=extra=>registered.get('resident_task_action').execute({...args,...extra},exec)
  await assert.rejects(run({}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
  await assert.rejects(run({selfCheckEventId:'not-admitted'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
- await assert.rejects(run({selfCheckEventId:'receipt-1'}),/DYNAMIC_TASK_REVISION_STALE/)
+ await run({selfCheckEventId:'receipt-1'})
  await run({selfCheckEventId:'receipt-2'})
  assert.deepEqual(called,['receipt-1','receipt-2'])
 })

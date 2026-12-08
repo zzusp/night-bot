@@ -46,11 +46,11 @@ export function observeContinuationClaim(receipt,task){
     ||!prior.sessionId||task?.taskId!==prior.taskId||task.sessionId!==prior.sessionId
     ||progressGoalKey(task)!==progressGoalKey(prior))return receipt
   const claim=currentTaskClaim(task)
-  return claim?{...receipt,observedContinuationClaim:claim}:receipt
+  return {...receipt,observedContinuationTask:task,...claim?{observedContinuationClaim:claim}:{}}
 }
 export function routerTaskReceipt(receipt,{continuation=false}={}){
   if(!receipt?.result)return receipt
-  const {observedContinuationClaim,...base}=receipt
+  const {observedContinuationClaim,observedContinuationTask,...base}=receipt
   const result={...receipt.result}
   if(continuation&&result.task){
     // A stored Router operation can return through a new command ID without replayed=true.
@@ -59,6 +59,7 @@ export function routerTaskReceipt(receipt,{continuation=false}={}){
     result.continuationEvidence={receipt:existing?'existing':'recorded',
       ...typeof result.wakeId==='string'?{recordedWakeId:result.wakeId}:{},
       ...existing&&observedContinuationClaim?{taskClaimBeforeAction:observedContinuationClaim}:{}}
+    if(existing&&observedContinuationTask)result.currentTask=routerTaskSummary(observedContinuationTask)
   }
   if(result.task)result.task=routerTaskSummary(result.task)
   if(Array.isArray(result.tasks))result.tasks=result.tasks.map(routerTaskSummary)
