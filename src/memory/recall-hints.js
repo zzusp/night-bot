@@ -78,3 +78,9 @@ export function reviewMemoryClues(evidence){
  return [evidence?.objective,...strings(evidence?.requirements),evidence?.title,
   ...resultMemoryClues(evidence?.result),evidence?.workHandoff,evidence?.original?.text].filter(text=>typeof text==='string')
 }
+
+export function relatedDecisionMemoryHints(entries,clues,limit=3){
+ const preferences=entries.filter(row=>row.topic==='preferences')
+ const [policy]=relatedMemoryHints(preferences,clues,1)
+ return policy?[policy,...(limit>1?relatedMemoryHints(entries.filter(row=>row!==policy),clues,limit-1):[])]:relatedMemoryHints(entries,clues,limit)
+}
