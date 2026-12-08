@@ -287,6 +287,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return '仅只读核对本轮绑定任务现有结果和交付回执，必要时提交只读查证。用 resident_router_settle.followUpDecisions 记录具体证据，即使查到可行动也不外发、不重放、不续跑、不改原任务。'
     const stateGaps=events.filter(event=>event.selfCheck?.taskStateGap).map(({id,selfCheck:{taskStateGap}})=>({eventId:id,...taskStateGap,reason:({
       'held-current-result':'当前执行结果仍挂起，不属于正在复核；先查原结果及回执，不重放',
+      'expired-scheduled-follow-up':'原检查时间已到，复核已结束，任务没有推进也没有新的有效检查安排；核对原结果，不重放旧动作',
       'incomplete-follow-up':'待推进计划缺少必要字段或实际等待凭证',
       'missing-task-disposition':'当前轮次没有交付、关闭或有效跟进记录'
     })[taskStateGap.reason]}))

@@ -1552,7 +1552,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(taskMilestonePending(task,id=>read('notifications',id,true)))return
     const follow=externalProgress.followUp(task,scope)
     const bindingGap=waitBindingGap(task,follow,now)
-    if(reminderStep(task,follow)&&!bindingGap)return
+    const step=reminderStep(task,follow)
+    const expired=step&&follow.nextStep.waitKind==='scheduled'
+      &&!externalProgress.reminderMetadata(task.taskId).operatorCheck
+      &&!operatorPlanUsable(task,scope,new Date(now).toISOString())
+    if(step&&!bindingGap&&!expired)return
     const openResult=pendingTaskOutcome(task,scope)
     if(openResult.some(row=>!row.sharedHold&&!row.deliveryHold))return
     const pendingReview=db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
@@ -1562,7 +1566,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(pendingReview.get(scope,task.taskId))return
     const heldResult=openResult.some(row=>row.sharedHold||row.deliveryHold)
     return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
-      reason:heldResult?'held-current-result':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition',...bindingGap?{bindingGap}:{}}
+      reason:heldResult?'held-current-result':expired?'expired-scheduled-follow-up':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition',...bindingGap?{bindingGap}:{}}
   }
   const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason,...gap.bindingGap?[gap.bindingGap]:[]])
   function taskStateGapInFlight(now){
