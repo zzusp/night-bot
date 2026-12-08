@@ -54,7 +54,7 @@ import { activeFixedUnits, fixedTopicIds, fixedUnitRequestId, platformScheduleSe
 import {inDay,localStamp} from '../../src/work-log/calendar.js'
 import {collectRouterDay} from '../../src/work-log/router-evidence.js'
 import {taskDayEvents} from '../../src/work-log/task-evidence.js'
-import {ROUTER_TASK_REMINDER_INTERVAL,selfCheckTaskScope} from '../../src/channels/router-self-check.js'
+import {ROUTER_TASK_REMINDER_INTERVAL,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from '../../src/channels/router-self-check.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,openGlobalRouterLifecycle} from '../../src/channels/global-router.js'
 import {openRouterLifecycle} from '../../src/channels/router-lifecycle.js'
 import {registerResidentRouterTools,residentOperationId} from '../../src/channels/resident-router-business.js'
@@ -1087,13 +1087,22 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(routerLiveDeliveries.get(taskId)===delivery)routerLiveDeliveries.delete(taskId)
     })
   }
+  async function submitLiveOrDurable(operationId,binding,submit){
+    try{return await submit(binding)}
+    catch(error){
+      if(!binding||!['DYNAMIC_TASK_LEASE_STALE','DYNAMIC_HUMAN_REVIEW_READ_ONLY','TASK_LIVE_SUPPLEMENT_STALE','TASK_LIVE_SUPPLEMENT_FORBIDDEN'].includes(error.code))throw error
+      const receipt=await query('receipt.get',{id:operationId})
+      if(receipt)return {...receipt,replayed:true}
+      return submit()
+    }
+  }
   async function linkRouterInbox(args){
     const submit=hostLiveBinding=>command('router.inbox-link',{...args,...hostLiveBinding?{hostLiveBinding}:{}},'router-inbox:'+args.operationId)
     if(args.relation==='reference')return submit()
     return admitTask(args.taskId,async()=>{
       // Existing Work only. A stable source/version operation cannot dispatch twice.
-      const hostLiveBinding=args.relation==='supplement'?taskSessions.liveBinding?.(args.taskId):undefined
-      const receipt=await submit(hostLiveBinding)
+      const hostLiveBinding=taskSessions.liveBinding?.(args.taskId)
+      const receipt=await submitLiveOrDurable('router-inbox:'+args.operationId,hostLiveBinding,submit)
       if(['supplemented','reopened'].includes(receipt.result.status)){
         failures.delete(args.taskId)
         deliverRouterSupplement(args.taskId,hostLiveBinding)
@@ -1111,7 +1120,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     return admitTask(args.taskId,async(oldTask,oldExecutions)=>{
       let task=await requireTask(args.taskId);const source=args.source
       if(task.effectReconciliations?.some(row=>row.state==='prepared')){if(oldTask)await oldTask;task=await settlePreparedEffectsForRouter(task)}
-      if(source.groupId!==args.conversationId||await workScope(task)!==args.conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+      if(!(args.taskInput?.eventId&&args.conversationId===STANDALONE_SELF_CHECK_SCOPE)
+        &&(source.groupId!==args.conversationId||await workScope(task)!==args.conversationId))fail('TASK_SESSION_SOURCE_FORBIDDEN')
       if(args.request!==undefined&&!['revise','reopen'].includes(args.kind))fail('TASK_CONTEXT_CLASSIFICATION_CONFLICT')
       if(['supplement','resume'].includes(args.kind)&&[args.objective,args.title,args.requirements,args.control,args.request].some(value=>value!==undefined))fail('TASK_CONTEXT_CLASSIFICATION_CONFLICT')
       const action={taskId:task.taskId,expectedRequirementRevision:args.expectedRequirementRevision,expectedControlRevision:args.expectedControlRevision,operationId:args.operationId,
@@ -1127,7 +1137,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       const continuation=args.useCurrentTask===true&&args.continuation&&typeof args.continuation==='object'
         ?{eventId:args.continuation.eventId,text:args.continuation.text}:args.continuation
-      const receipt=await command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(hostLiveBinding?{hostLiveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId)
+      const receipt=await submitLiveOrDurable('router-action:'+args.operationId,hostLiveBinding,liveBinding=>command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...args.lookupEventId?{lookupEventId:args.lookupEventId}:{},...args.taskInput?{taskInput:args.taskInput}:{},...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(liveBinding?{hostLiveBinding:liveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId))
       if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,task)
       // 重放只补排空尚未退出的原租约，不能取消后续已经合法启动的新轮次。
       const originalLease=!task.drained&&task.leaseEpoch===receipt.result.task.leaseEpoch&&task.requirementRevision===receipt.result.task.requirementRevision&&task.controlRevision===receipt.result.task.controlRevision
@@ -2440,9 +2450,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       else{
         const {kind:actionKind,text:input,...fields}=action
         const liveBinding=actionKind==='task.supplement'?taskSessions.liveBinding?.(task.taskId):undefined
-        receipt=await command(actionKind,{...fields,operationId,sourceRefs:[...new Set([...current.sourceRefs,sourceId])],
+        receipt=await submitLiveOrDurable(operationId,liveBinding,binding=>command(actionKind,{...fields,operationId,sourceRefs:[...new Set([...current.sourceRefs,sourceId])],
           ...(actionKind==='task.control'?{}:{currentInput:{id:operationId,text:input,sourceId, messageVersion:source.version}}),
-          ...(actionKind==='task.supplement'?{messageId:operationId,text:input,...(liveBinding?{liveBinding}:{})}:{})},operationId)
+          ...(actionKind==='task.supplement'?{messageId:operationId,text:input,...(binding?{liveBinding:binding}:{})}:{})},operationId))
       }
       const originalLease=!current.drained&&current.leaseEpoch===receipt.result.task.leaseEpoch&&current.requirementRevision===receipt.result.task.requirementRevision&&current.controlRevision===receipt.result.task.controlRevision
       if(action.kind!=='task.supplement'&&(!receipt.replayed||originalLease))await cancelLiveTask(task.taskId,oldTask,oldExecutions)

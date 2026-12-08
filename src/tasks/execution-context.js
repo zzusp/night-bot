@@ -83,9 +83,9 @@ export function executionContext(input,audit=[]){
  }):[]
  if(directSource&&updates.some(row=>row.id===directInput.id)&&!directUpdates.some(row=>row.id===directInput.id))directUpdates.push(project(directInput,['id','sourceId','messageVersion','text']))
  const continuationNotes=(input.wakes??[]).flatMap(({kind,payload})=>
-  ['task.reopen','router.self-check.resume','router.schedule.resume'].includes(kind)&&payload?.routerContinuation
+  ['task.reopen','router.self-check.resume','router.schedule.resume','task.supplement'].includes(kind)&&payload?.routerContinuation
     &&payload.requirementRevision===input.task.requirementRevision&&payload.controlRevision===input.task.controlRevision
-    &&payload.contextRevision===(input.task.contextRevision??0)
+    &&(kind==='task.supplement'?payload.contextRevision<=(input.task.contextRevision??0):payload.contextRevision===(input.task.contextRevision??0))
     ?[payload.routerContinuation]:[])
  const continuation=continuationNotes.length?{routerContinuation:continuationNotes}:{}
  const peers=input.peers===undefined?{}:{peers:input.peers}

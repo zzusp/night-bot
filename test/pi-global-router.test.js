@@ -2670,7 +2670,7 @@ for(const status of ['active','completed'])test('scheduled self-check continues 
   const input=taskInput(body)
   if(!input||last==='task_result')return {text:'Idle'}
   sessions.add(input.task.sessionId)
-  if(workTurns===1)applied=input.routerContinuation
+  if(workTurns===1)applied=input.routerContinuation??input.updates?.filter(row=>row.text===nextStep)
   return ++workTurns===1?call('task_result',{decision:{action:'blocked',summary:'Primary fixture unavailable.',evidence:[],limitations:[]}})
    :decision('Verified alternative fixture.')
  },{config:{globalRouter:true},wrapStore(store){
@@ -3336,15 +3336,20 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  const run=x=>registered.get('resident_task_action').execute({...args,...x},exec)
  await run({continuationOutcomeId:'outcome'})
  await run({selfCheckEventId:'reminder'})
- assert.deepEqual(applied.map(x=>x.continuation),[{eventId:'outcome',text:args.continuation,expectedContextRevision:0}])
- assert.deepEqual(continued.map(x=>[x.eventId,x.expectedContextRevision]),[['reminder',0]])
- for(const [extra,code] of [[{continuationOutcomeId:'reminder'},'ROUTER_OUTCOME_CONTINUATION_SCOPE'],
+ const {sameGoal,...handoff}=args
+ await registered.get('resident_task_action').execute({...handoff,kind:'supplement',eventId:'reminder'},exec)
+ assert.deepEqual(applied[0].taskInput,{eventId:'outcome',text:args.continuation})
+ assert.deepEqual(applied[1].taskInput,{eventId:'reminder',text:args.continuation})
+ assert.equal(applied[1].kind,'supplement')
+ assert.equal(applied[1].operationId,applied[2].operationId)
+ assert.deepEqual(continued,[])
+ for(const [extra,code] of [[{continuationOutcomeId:'missing'},'ROUTER_OUTCOME_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'held-reminder'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'unrelated'},'ROUTER_SELF_CHECK_CONTINUATION_SCOPE'],
     [{selfCheckEventId:'reminder',continuationOutcomeId:'outcome'},'ROUTER_CONTINUATION_SOURCE_CONFLICT']])
    await assert.rejects(run(extra),error=>error.code===code&&isRouterPreexecutionFailure(error))
- assert.equal(applied.length,1)
- assert.equal(continued.length,1)
+ assert.equal(applied.length,3)
+ assert.equal(continued.length,0)
 })
 
 test('mixed Router batch resumes the original Work on new permission evidence before replying',{timeout:nativeTestTimeout(45000)},async t=>{

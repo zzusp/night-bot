@@ -481,7 +481,9 @@ ${communicationReplyPrinciple}`})
       const usesHandoff=routerHandoffTaskInput(snapshotTask)
       const supplement={messageId:row.messageId,contextRevision:row.contextRevision}
       const body=sourceOnlyTaskInput(snapshotTask)||usesHandoff
-        ? {...executionContext({task:{...snapshotTask,contextRevision:row.contextRevision,sourceRefs:row.sourceRefs,...usesHandoff?{currentInput:row.currentInput}:{}},sources:selected,materials},receipts),supplement}
+        ? {...executionContext({task:{...snapshotTask,contextRevision:row.contextRevision,sourceRefs:row.sourceRefs,...usesHandoff?{currentInput:row.currentInput}:{}},sources:selected,materials,
+          ...row.routerContinuation?{wakes:[{kind:'task.supplement',payload:{routerContinuation:row.routerContinuation,
+            requirementRevision:row.requirementRevision,controlRevision:row.controlRevision,contextRevision:row.contextRevision}}]}:{}},receipts),supplement}
         : {task:{...taskInputSnapshot(snapshotTask),request:row.request,contextRevision:row.contextRevision,sourceRefs:row.sourceRefs},sources:selected,materials:materials.filter(item=>selected.some(source=>source.sourceId===item.sourceId)).map(({resources,...item})=>({...conversationSource(item),resources:resources.map(({value,...resource})=>resource)})),supplement:{...supplement,...(row.text!==undefined?{text:row.text}:{})}}
       const packet={id:'task-supplement:'+row.wakeId,source,content:[{type:'text',text:JSON.stringify(body)}]}
       const retained=receipts.find(receipt=>receipt.domain==='admission'&&['enqueued','enqueued-internal'].includes(receipt.kind)&&receipt.payload.id===packet.id)?.payload

@@ -1000,7 +1000,7 @@ for(const achieved of [true,false])test('a carried follow-up step distinguishes 
   assert.equal(next.result.task.sessionId,first.sessionId)
   assert.equal(next.result.task.metadata.routerOutcomeContinuation.eventId,latest.id)
   await f.reopen()
-  await assert.rejects(apply(latest,'different-replay-id','Same request differently worded'),/ROUTER_OUTCOME_CONTINUATION_STALE/)
+  assert.equal((await apply(latest,'different-replay-id','Same request differently worded')).result.status,'already-continued')
   assert.equal((await wakes()).length,before.length+1)
  }else{
   assert.equal(next.result.status,'already-continued')
@@ -2544,7 +2544,9 @@ for(const variant of ['valid','inspection','origin','support'])test('self-check 
  await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,generation:f.generation,taskId:'a',
    taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
    nextStep:{action:'A different actual next step',owner:'Router',expectedAt:new Date(now).toISOString(),estimated:true}})
- await assert.rejects(f.command('router.self-check.continue',{...args,operationId:'old-audit'}),/DYNAMIC_TASK_REVISION_STALE/)
+ const wakesBeforeOldAudit=await f.query('wake.list',{taskId:'a'})
+ assert.equal(await duplicate({...args,operationId:'old-audit'}),'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakesBeforeOldAudit)
  assert.equal((await f.query('task.get',{taskId:'a'})).status,'active')
  assert.equal((await f.query('task.get',{taskId:'b'})).dependenciesReady,false)
 })
@@ -3692,4 +3694,142 @@ test('a verified self-check can resume the latest original task after a newer Wo
   assert.equal(result.task.runSequence,latest.runSequence+1)
   const retry=await command('router.self-check.continue',action)
   assert.equal(retry.result.task.runSequence,result.task.runSequence)
+})
+test('current task input accepts a real review receipt, then inserts a fresh message in the same live Work',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const before=await f.query('task.get',{taskId:'a'}),webId='prior-web-context'
+ await f.command('source.record-direct',{source:{sourceId:webId,groupId:'task:a',messageId:webId,actorId:'operator',version:1,channel:'web',text:'Prior task context.'},conversation:{conversationId:'task:a'}})
+ await f.command('task.supplement',{taskId:'a',messageId:'legacy-context',text:'Prior task context.',expectedRequirementRevision:1,expectedControlRevision:1,sourceRefs:[f.sourceId,webId]})
+ await f.complete('a',{result:{action:'blocked',summary:'Waiting for the current candidate'}})
+ const now=Date.now(),at=new Date(now).toISOString(),parent=await f.query('task.get',{taskId:'a'})
+ await f.command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[parent.requirementRevision,parent.controlRevision,parent.contextRevision],
+   nextAt:at,nextStep:{action:'Check the candidate',owner:'Editor release team',waitKind:'scheduled',expectedAt:at,estimated:false}})
+ await f.command('router.self-check.tick',{now})
+ const [reminder]=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
+ const {lookup}=(await f.command('router.lookup.submit',{...scope,selfCheckEventId:reminder.id,taskIds:['a'],operationId:'candidate-review'})).result
+ const {event}=(await f.command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'completed',summary:'Candidate verified',limitations:[],
+   snapshots:[{taskId:'a',status:parent.status,requirementRevision:parent.requirementRevision,controlRevision:parent.controlRevision,contextRevision:parent.contextRevision,
+     runSequence:parent.runSequence,leaseEpoch:parent.leaseEpoch}]})).result
+ assert.equal(event.kind,'router.self-check.completed')
+ const note={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'receipt-input',
+   action:{taskId:'a'},taskInput:{text:'Use the verified candidate in the original Work.',eventId:event.id}}
+ await assert.rejects(f.command('router.task-action',{...note,operationId:'unrelated',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_SCOPE/)
+ const reopened=(await f.command('router.task-action',note)).result.task
+ assert.equal(reopened.sessionId,before.sessionId)
+ assert.equal(reopened.runSequence,parent.runSequence+1)
+ assert.equal(reopened.currentInput.text,note.taskInput.text)
+ const wakes=await f.query('wake.list',{taskId:'a'})
+ await f.command('router.task-action',note)
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakes)
+ const claim=(await f.command('task.claim',{taskId:'a'})).result
+ const feedbackId='new-failed-review',db=new DatabaseSync(f.dbPath)
+ try{db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)').run(feedbackId,JSON.stringify({
+   id:feedbackId,kind:'router.self-check.completed',state:'pending',conversationId:scope.conversationId,taskId:'a',lookupResult:{state:'failed'}
+ }))}finally{db.close()}
+ const received=(await f.command('router.task-action',{...note,operationId:'live-failed-review',hostLiveBinding:claim.binding,
+   taskInput:{eventId:feedbackId,text:'The verification call failed; continue inspecting the candidate.'}})).result
+ assert.equal(received.task.leaseEpoch,claim.binding.leaseEpoch)
+ assert.equal(received.task.liveSupplements.at(-1).routerContinuation.sourceOutcome,'failed')
+ assert.ok((await f.query('wake.list',{taskId:'a'})).some(wake=>wake.id===received.wakeId&&wake.payload.routerContinuation.sourceOutcome==='failed'))
+ const freshId='actual-new-message'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'alice',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
+ const input={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:freshId,messageVersion:1,operationId:'fresh-input',
+   action:{taskId:'a'},taskInput:{text:'Confirm the response agrees with the contract.'},hostLiveBinding:claim.binding}
+ const updated=(await f.command('router.task-action',input)).result.task
+ assert.equal(updated.sessionId,before.sessionId)
+ assert.equal(updated.runSequence,reopened.runSequence)
+ assert.equal(updated.leaseEpoch,claim.binding.leaseEpoch)
+ assert.equal(updated.liveSupplements.at(-1).text,input.taskInput.text)
+ assert.equal(updated.liveSupplements.at(-1).state,'pending')
+ await f.command('router.task-action',input)
+ assert.equal((await f.query('task.get',{taskId:'a'})).supplements.filter(item=>item.id===input.operationId).length,1)
+ await f.command('task.control',{taskId:'b',control:'paused',expectedControlRevision:1})
+ await assert.rejects(f.command('router.task-action',{...input,operationId:'no-implied-resume',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_STOPPED/)
+ assert.equal((await f.query('task.get',{taskId:'b'})).control,'paused')
+})
+test('new task input cannot revive delivered, uncertain or explicitly stopped Work without authorization',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a')
+ await f.complete('b',{result:{action:'blocked',summary:'An operation could not be reconciled',limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']}})
+ const outcome=(await f.query('router.inbox',scope)).find(row=>row.taskId==='a'&&row.kind==='task.completed')
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.completion.goalDeliveredAt','2026-12-08T00:00:00Z') WHERE id='a'").run()}
+ finally{db.close()}
+ const move=(taskId,sourceId,operationId,taskInput)=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,
+   action:{taskId},operationId,sourceId,messageVersion:1,taskInput})
+ await assert.rejects(move('a',f.sourceId,'old-result',{eventId:outcome.id,text:'Repeat the old work.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const ingress=async(id,actorId)=>f.command('source.record-direct',{routeDirect:true,source:{sourceId:id,groupId:scope.conversationId,messageId:id,
+   actorId,version:1,channel:'im',text:'Request a different verification under the same goal.'},conversation:{conversationId:scope.conversationId}})
+ await ingress('observer-message','bob')
+ await assert.rejects(move('a','observer-message','observer-reopen',{text:'Repeat after the observer asked.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ await ingress('actual-owner-request','alice')
+ await assert.rejects(move('b','actual-owner-request','uncertain-reopen',{text:'Resume without duplicating the uncertain operation.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const {task}= (await move('a','actual-owner-request','owner-reopen',{text:'Perform the newly requested verification.'})).result
+ assert.equal(task.status,'active')
+ assert.equal(task.currentInput.sourceId,'actual-owner-request')
+})
+for(const newerFirst of [true,false])test('a timed occurrence is accepted once across both task input paths: '+newerFirst,async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const taskId='a',scheduleId='occurrence-dedup'
+ await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind'})
+ const claim=(await f.command('task.claim',{taskId})).result
+ await f.command('task.wait',{binding:claim.binding,action:'wait',summary:'Wait for next observation',evidence:[],limitations:[]})
+ await f.command('wake.ack',{binding:claim.binding,wakeIds:claim.wakeIds})
+ await f.command('task.drained',{binding:claim.binding})
+ const {result:{eventId}}=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:new Date(Date.now()+1000).toISOString(),instruction:'Check again'})
+ const original=(await f.query('task.get',{taskId}))
+ const next=()=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,
+    operationId:'new-input',action:{taskId},taskInput:{eventId,text:'Check the currently deployed candidate.'}})
+ const old=(reopen=false)=>f.command('router.schedule.continue',{...scope,eventId,taskId,kind:reopen?'reopen':'resume',
+   ...reopen?{sameGoal:true}:{},operationId:'old-input',useCurrentTask:true})
+ const first=await (newerFirst?next():old())
+ assert.ok(first.result.wakeId)
+ await f.complete(taskId)
+ const wakes=await f.query('wake.list',{taskId})
+ const second=await (newerFirst?old(true):next())
+ assert.equal((await f.query('task.get',{taskId})).status,'completed')
+ assert.equal(second.result.status,'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
+ assert.equal((await f.query('router.schedule-tasks',{...scope,eventId})).continuations.count,1)
+ assert.equal((await f.query('task.get',{taskId})).sessionId,original.sessionId)
+})
+for(const kind of ['review','external'])for(const newerFirst of [true,false])test('one durable task input per internal event: '+kind+' '+newerFirst,async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a',{result:{action:'blocked',summary:'Waiting for a verified candidate'}})
+ const taskId='a',d=await f.query('task.get',{taskId}),now=Date.now(),at=new Date(now).toISOString()
+ const {requirementRevision,controlRevision,contextRevision=0,runSequence=0,leaseEpoch=0,status}=d
+ let eventId,watchId
+ if(kind==='review'){
+   await registerRoutineDue(f,[taskId],now)
+   const reminder=(await f.query('router.inbox',scope)).find(row=>row.selfCheck?.taskIds?.includes(taskId))
+   const {lookup}=(await f.command('router.lookup.submit',{...scope,selfCheckEventId:reminder.id,taskIds:[taskId],operationId:'find-evidence'})).result
+   const {event}=(await f.command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'completed',summary:'New evidence',limitations:[],
+     snapshots:[{taskId,status,requirementRevision,controlRevision,contextRevision,runSequence,leaseEpoch}]})).result
+   eventId=event.id
+ }else{
+   const invoke=(action,args)=>f.command('router.external-progress.'+action,{...scope,...args})
+   const {watch}=(await invoke('put',{taskId,key:'ready',taskVersion:[requirementRevision,controlRevision,contextRevision],
+     reader:'fixture-reader',target:'candidate',waitingFor:'A valid candidate',nextAt:at,expectedRevision:0})).result
+   watchId=watch.id
+   const [flight]=(await invoke('claim',{watchIds:[watchId],now:at,nextAt:new Date(now+60000).toISOString(),retryAt:new Date(now+1000).toISOString(),notifyFailureAfter:2})).result.flights
+   await invoke('finish',{flightId:flight.id,now:at,status:'complete',cursor:'valid-v2',evidence:'Candidate now valid'})
+   await invoke('drain',{flightId:flight.id,now:at})
+   eventId=(await f.query('router.inbox',scope)).find(row=>row.kind==='router.external-progress.completed').id
+ }
+ const next=()=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,
+   operationId:'new-task-input',action:{taskId},taskInput:{text:'Continue with the now-verified candidate.',eventId,...watchId?{watchId}:{}}})
+ const old=()=>f.command('router.self-check.continue',{...scope,taskId,eventId,kind:'reopen',sameGoal:true,useCurrentTask:true,
+   operationId:'old-task-input',...watchId?{watchId}:{}})
+ await (newerFirst?next():old())
+ await f.complete(taskId)
+ await f.reopen()
+ const wakes=await f.query('wake.list',{taskId})
+ const second=await (newerFirst?old():next())
+ assert.equal(second.result.status,'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
+ assert.equal((await f.query('task.get',{taskId})).status,'completed')
 })
