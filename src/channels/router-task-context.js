@@ -230,12 +230,12 @@ export function normalizeTaskActionEvent(args,admitted){
   &&item.watchId===args.watchId&&item.status==='changed')
  const candidates=admitted.filter(event=>
   (taskInputEventMatches(event,args.taskId)||event.selfCheck?.historicalReview&&event.selfCheck.taskIds?.includes(args.taskId)&&!event.deliveryHold)
-  &&(!implicit||['task.completed','task.blocked','router.schedule','router.self-check','router.self-check.completed','router.external-progress.completed','task.inspection'].includes(event.kind))
+  &&(!implicit||['task.completed','task.blocked','router.schedule','router.self-check','router.self-check.completed','router.external-progress.completed'].includes(event.kind))
   &&(args.watchId===undefined||matchesWatch(event))
   &&refs.every(ref=>eventReferenceMatches(event,ref)))
  if(candidates.length!==1)return args
  const event=candidates[0]
- if(!event.selfCheck?.historicalReview&&args.continuation?.trim()
+ if(event.kind!=='task.inspection'&&!event.selfCheck?.historicalReview&&args.continuation?.trim()
   &&(args.kind==='supplement'||args.kind==='resume'&&!args.sameGoal||args.kind==='reopen'&&args.sameGoal!==false)
   &&[args.sourceId,args.messageVersion,args.handoff,args.objective,args.title,args.requirements,args.request,args.control,args.milestone,
    args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].every(value=>value===undefined)){

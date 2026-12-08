@@ -704,7 +704,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(eventId!==undefined){
           if(args.sourceId!==undefined||args.messageVersion!==undefined||args.handoff!==undefined
             ||legacyIds.length
-            ||!args.continuation?.trim()||!admitted.some(event=>event.id===eventId&&taskInputEventMatches(event,task.taskId)
+            ||!args.continuation?.trim()||!admitted.some(event=>event.id===eventId&&event.kind!=='task.inspection'&&taskInputEventMatches(event,task.taskId)
               &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===args.watchId&&item.status==='changed'))))reject()
           original=await query('source.get',{sourceId:outcomeOriginId(task)})
           text=args.continuation
@@ -1031,8 +1031,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
       }
     }
-    const timed=events.find(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId&&(args.taskId===undefined||event.schedule.targetTaskId===args.taskId)
+    const timedEvents=admittedEvents.filter(event=>event.kind==='router.schedule'&&!event.deliveryHold&&event.schedule.targetTaskId
+      &&(args.taskId===undefined||event.schedule.targetTaskId===args.taskId)
+      &&(args.scheduleId===undefined||event.schedule.scheduleId===args.scheduleId)
       &&(tool.name!=='resident_task_action'||args.eventId===undefined||args.eventId===event.id))
+    const timed=timedEvents.length===1?timedEvents[0]:undefined
     if(timed&&args.taskId===timed.schedule.targetTaskId){
       if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
         &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
