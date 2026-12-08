@@ -1201,7 +1201,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const lifecycleRecord=['resident_task_delivered','resident_historical_review_record'].includes(tool.name)
         ||tool.name==='resident_task_close'&&admittedEvents.some(event=>event.id===args.eventId
           &&event.taskId===taskId&&event.selfCheck?.taskStateGap&&!event.selfCheck?.historicalReview)
-      if(taskId&&!scheduling&&!materialFetch&&!lifecycleRecord){
+      const localFollowUp=tool.name==='resident_progress_follow_up'
+      if(taskId&&!scheduling&&!materialFetch&&!lifecycleRecord&&!localFollowUp){
         const task=await query('task.get',{taskId})
         if(heldTasks.has(taskId)||task?.sourceRefs?.some(id=>held.has(id))){
           const relevant=recoveries.filter(rotation=>rotation.recovery.unknownTaskIds?.includes(taskId)
@@ -1237,6 +1238,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(sameMaintenanceTarget(name,prior))return true
         if(name!==tool.name)return false
         if(args.operationId!==undefined&&prior.operationId===args.operationId)return true
+        if(localFollowUp)return false
         if(lifecycleRecord)return prior.eventId===args.eventId&&prior.taskId===args.taskId
         if(materialFetch)return (prior.requestSourceId??prior.sourceId)===args.requestSourceId
           &&(prior.requestMessageVersion??prior.messageVersion)===args.requestMessageVersion
