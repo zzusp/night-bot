@@ -3110,6 +3110,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||result?.state!=='completed'||result.sourceId!==source.sourceId||result.messageVersion!==source.version
           ||!result.snapshots?.some(snapshot=>snapshot.taskId===task.taskId)||!latest(source))fail('ROUTER_TASK_INPUT_SCOPE')
         if(source.actorId!==task.ownerActorId||taskGoalDelivered(task)
+          ||task.status!=='completed'||task.control!=='active'||!task.drained||task.recovering
+          ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||blockers(task.taskId).operations.length
           ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
           ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
             ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))fail('ROUTER_TASK_INPUT_STOPPED')
