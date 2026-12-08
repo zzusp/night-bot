@@ -301,6 +301,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const reasons={
         'missing-wait-kind':'原计划没有登记跟进类型。若仍要等待，账本要有实际对应的等人协助、等前置任务或等到指定时间及其凭证。',
         'invalid-wait-kind':'原计划的跟进类型不属于账本认可的三类。若仍要等待，改记与事实相符的类型及凭证，不能只换文字。',
+        'unresolved-notification-receipt':'计划把指定通知的送达当成定时等待，但该通知失败或送达未明。请核对指定通知、实际收件人和原请求；有成功回执才算通知到，送达未明不等于未发送。按事实继续原任务或登记真实等待。',
         'missing-assistance-receipt':'计划登记的是等人协助，没有给实际协助人的成功发送记录。若仍等该人，账本需能核对指定人、对应请求和成功回执；待发送或结果未知不算。',
         'unbound-prerequisite':'计划登记的是等前置任务，但没有绑定当前版本实际在等的任务。若仍需等，账本要能核对实际前置任务及绑定，不是只在描述里写任务名。'
       }
