@@ -1465,7 +1465,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       for(const [id] of (step.waitingFor??'').matchAll(/(?<![\w:])router-operation:[a-f0-9]{64}(?![a-f0-9])/g)){
         const notice=read('notifications',id,true)
         if(notice?.kind==='router-reply'&&notice.payload?.conversationId===scope
-          &&(notice.state==='unknown'||notice.state==='failed'))return 'unresolved-notification-receipt'
+          &&(notice.state==='unknown'||notice.state==='failed'||notice.state==='superseded'&&notice.deliveryError?.knownNotSent===true))return 'unresolved-notification-receipt'
       }
       return
     }
@@ -4311,6 +4311,17 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function assistanceReceiptValid(task,scope,{notificationId,recipientActorId},requirePurpose=false){
     const notice=read('notifications',notificationId,true),p=notice?.payload,request=p?.crossChannelRequest
     if(requirePurpose&&p?.replyPurpose!=='assistance-request')return false
+    if(p?.assistanceBinding&&p.replyPurpose==='assistance-request'&&notice.state==='delivered'&&notice.deliveredAt&&!p.atAll){
+      const b=p.assistanceBinding,sourceId=request?.sourceId??p.sourceId,sourceVersion=request?.sourceVersion??p.sourceVersion
+      const source=sourceId&&read('sources',sourceId,true)
+      if(b.taskId!==task.taskId||b.requirementRevision!==task.requirementRevision||source?.version!==sourceVersion
+        ||!activeChannelSource(source,scope)||source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId
+        ||!task.sourceRefs?.includes(sourceId))return false
+      if(notice.kind==='router-reply')return p.conversationId===scope&&p.recipientActorIds?.length===1&&p.recipientActorIds[0]===recipientActorId
+      return notice.kind==='cross-channel-reply'&&request?.conversationId===scope&&crossChannelSourceCurrent(request)
+        &&(p.channelDestination?.type==='chat'?p.actorId===recipientActorId
+          :p.channelDestination?.type==='chat-room'&&p.recipientActorIds?.length===1&&p.recipientActorIds[0]===recipientActorId)
+    }
     if(notice?.kind==='router-reply'){
       const binding=p?.completionBinding??p?.blockedBinding,event=binding?.eventId&&readEvent(binding.eventId)
       return notice.state==='delivered'&&!!notice.deliveredAt&&p.conversationId===scope&&!p.atAll
