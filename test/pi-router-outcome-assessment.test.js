@@ -118,7 +118,8 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
     assert.match(texts,/打回原 Work.*推进原目标/)
     assert.match(texts,/计划缺失、过期或等待条件已变.*resident_progress_follow_up.*taskVersion.*确认写入再结清/)
     assert.match(texts,/仍有效就沿用，不重复查或写.*没有已核实的人不编造.*外部效果未知.*不重放/)
-    assert.equal(result.taskEvent.result.nextStep.action,'使用样本 B-02 验收格式 B')
+    assert.equal(result.taskEvent.result.nextStep,undefined)
+    assert.ok(result.taskEvent.result.evidence.includes('格式 A 测试回执 A-01')||result.taskEvent.result.evidence.includes('样本 B-02 未取得，未验收'))
    }
    if(firstRun)originalSessionId=(await h.query('task.get',{taskId:'two-formats'})).sessionId
    if(firstRun&&!memoryDenied){
@@ -203,8 +204,7 @@ for(const waiting of [false,true])test('silent ordinary Work '+(waiting?'tracks 
    rounds++
    if(rounds===1)return {error:'400 litellm.ContentPolicyViolationError: synthetic first attempt'}
    if(rounds===3)assert.match(texts,/验收格式 B/)
-   return call('task_result',{decision:{action:rounds===2?'blocked':'complete',summary:rounds===2?'格式 A 已通过。':'两种格式均已通过。',evidence:[],limitations:[],
-    ...(rounds===2?{nextStep:waiting?{action:nextStep.waitingFor,owner:'原需求负责人',deadline:nextStep.expectedAt}:{action:'验收格式 B',owner:'验收执行人',deadline:'2026-12-07T09:00:00+08:00'}}:{})}})
+   return call('task_result',{decision:{action:rounds===2?'blocked':'complete',summary:rounds===2?'格式 A 已通过。':'两种格式均已通过。',evidence:[],limitations:rounds===2?[waiting?nextStep.waitingFor:'格式 B 尚未验收']:[]}})
   }
   const events=requestEnvelope(body,'Router 请求：')?.events
   if(!events||last==='resident_router_settle')return {text:'Done'}
@@ -222,7 +222,8 @@ for(const waiting of [false,true])test('silent ordinary Work '+(waiting?'tracks 
    assert.match(texts,/结清一轮回执不等于结清原事项/)
    assert.match(texts,/只抑制渠道发送，不抑制原任务的审核、续办、依赖评估和跟进/)
    assert.match(texts,/明确缺什么、谁能补，由你负责跟进/)
-   assert.equal(event.taskEvent.result.nextStep.action,waiting?nextStep.waitingFor:'验收格式 B')
+   assert.equal(event.taskEvent.result.nextStep,undefined)
+   assert.deepEqual(event.taskEvent.result.limitations,[waiting?nextStep.waitingFor:'格式 B 尚未验收'])
    assert.doesNotMatch(texts,/"taskOutcomeReplies":/)
    const task=await h.query('task.get',{taskId})
    if(waiting){
