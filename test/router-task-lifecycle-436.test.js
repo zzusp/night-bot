@@ -713,7 +713,7 @@ test('a task notification reaches original Work before Router sends assistance a
      waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
   if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
   if(last==='resident_router_reply'){
-   if(JSON.stringify(body.messages.at(-1).content).includes('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')){
+   if(JSON.stringify(body.messages.at(-1).content).includes('group_reply_recipient_not_in_topic')){
      wrongRecipientRejected=true
      return reply('help','assistance-request','Please provide the release sample so I can finish the check.')
    }

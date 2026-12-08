@@ -83,9 +83,14 @@ export function sendWorkflowNotification(adapter, notification) {
   // 持久正文不拼人员 ID；传输层同时编码原生占位符和提及参数。
   const base = { groupId: payload.conversationId, text: payload.text, idempotencyKey: notification.id,
     atOpenDingTalkIds: payload.atOpenDingTalkIds ?? [], ...(payload.atAll ? { atAll: true } : {}) }
-  return payload.sourceMessageId && payload.actorId
-    ? adapter.sendGroupReply({ ...base, replyToMessageId: payload.sourceMessageId, replyToSenderOpenDingTalkId: payload.actorId })
-    : adapter.sendGroup(base)
+  if (!payload.sourceMessageId || !payload.actorId) return adapter.sendGroup(base)
+  const request = { ...base, replyToMessageId: payload.sourceMessageId, replyToSenderOpenDingTalkId: payload.actorId }
+  const quoted = adapter.sendGroupReply(request)
+  if (notification.kind !== 'router-reply' || payload.artifactFiles?.length || !quoted?.catch) return quoted
+  return quoted.catch(async error => {
+    if (quotedSendRejectionProof(error, request)?.operation !== 'im/list_messages_by_ids') throw error
+    return { ...await adapter.sendGroup(base), quoteOmitted: true }
+  })
 }
 
 /** 重现原正文的本地拒发，且绑定唯一发送许可；不能从普通异常或缺少 ACK 推断未发送。 */
@@ -123,9 +128,9 @@ export function quotedSendRejectionProof(result, request) {
   let error
   try { error = JSON.parse(result.stderr)?.error } catch { return undefined }
   if (result.exitCode !== 1 || (result.stdout ?? '').trim() || error?.category !== 'api' || error.code !== 1
-    || error.origin !== 'mcp_gateway' || error.operation !== 'chat/get_conversation_info'
-    || error.reason !== 'topic_quote_guard_unavailable' || error.retryable !== true
-    || error.message !== '无法确认引用回复目标是否属于话题圈，已阻止发送') return undefined
+    || error.origin !== 'mcp_gateway' || error.reason !== 'topic_quote_guard_unavailable' || error.retryable !== true
+    || !(error.operation === 'chat/get_conversation_info' && error.message === '无法确认引用回复目标是否属于话题圈，已阻止发送'
+      || error.operation === 'im/list_messages_by_ids' && error.message === '读取被引用消息失败，无法确认其是否属于话题圈，已阻止发送')) return undefined
   if (![request.groupId, request.replyToMessageId, request.replyToSenderOpenDingTalkId, request.idempotencyKey].every(value => typeof value === 'string' && value.trim())) return undefined
   return { kind: 'dws-topic-quote-guard-rejected', category: error.category, code: error.code, origin: error.origin,
     operation: error.operation, reason: error.reason, retryable: true, message: error.message,

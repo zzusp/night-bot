@@ -111,6 +111,30 @@ test('historical conversation task questions reach the original requester and re
   t.diagnostic(JSON.stringify({case:'legacy-requester-routing',defaultRequester:true,currentQuestionAndAudienceFieldsAbsent:true,requesterSourcePreserved:true,requesterWebCasResumeSameSession:true,realVendorExecuted:false}))
 })
 
+test('Router sends an authenticated assistance request without a task outcome',{timeout:nativeTestTimeout(30000)},async t=>{
+  const h=await residentRouterHost(t,async body=>{
+    const batch=requestEnvelope(body,'Router 请求：')
+    if(!batch)return {text:'Done'}
+    const event=batch.events.find(row=>row.source)
+    if(!event)return {text:'Done'}
+    const last=body.messages.at(-1)
+    if(last?.role==='tool'){
+      assert.doesNotMatch(JSON.stringify(last.content),/Not executed|Effect unknown|Error:/)
+      return {text:'Done'}
+    }
+    return {tool:'resident_router_reply',args:{operationId:'ask-directly',sourceId:event.source.sourceId,messageVersion:event.source.version,
+      replyPurpose:'assistance-request',recipientActorIds:[event.source.actorId],text:'Please provide the export job number.'}}
+  },{config:{globalRouter:true},strictModelDecisions:true})
+  await h.receive(channelMessage('ask-for-help',{text:'Ask me here for the export job number.'}))
+  await h.service.whenIdle()
+  assert.equal(h.sent.length,1)
+  const notice=(await h.query('notification.list')).find(n=>n.payload.replyPurpose==='assistance-request')
+  assert.ok(notice)
+  assert.equal(notice.payload.completionBinding,undefined)
+  assert.equal(notice.payload.blockedBinding,undefined)
+  assert.equal(notice.payload.replyToMessageId,undefined)
+})
+
 test('Router sends directly while rejecting a draft containing credentials',{timeout:nativeTestTimeout(30000)},async t=>{
  let initial;let step=0;const answer='代码里有一处会把缺少值的保存请求拦下来。这次是不是被它拦了，还要看当时的请求和日志。', draft='api_key: synthetic-fixture-only';
  const h=await residentRouterHost(t,body=>{

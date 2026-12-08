@@ -4336,9 +4336,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const group=d.type==='chat-room',recipients=p.recipientActorIds
     const files=p.crossChannelFileSelection&&current?crossChannelFiles(request,current.source,p.crossChannelFileSelection):undefined
     const assistance=p.replyPurpose==='assistance-request'
-    const event=assistance&&read('router_inbox',request.eventId,true)
-    if(assistance&&(!event?.trackOutcome||!event.taskEventId||p.crossChannelFileSelection||p.atAll||p.replyToMessageId
-      ||group&&recipients?.length!==1))fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
+    if(assistance&&(p.crossChannelFileSelection||p.atAll||p.replyToMessageId
+      ||group&&recipients?.length!==1))fail('ROUTER_ASSISTANCE_AUDIENCE_REQUIRED')
     if(!current||digest(request)!==digest(current.request)||typeof p.destinationName!=='string'||!p.destinationName.trim()
       ||p.conversationId===request.conversationId||typeof p.conversationId!=='string'||typeof p.text!=='string'||!p.text.trim()
       ||typeof d.channelId!=='string'||typeof d.conversationId!=='string'||!['chat','chat-room'].includes(d.type)

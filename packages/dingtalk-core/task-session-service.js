@@ -1677,8 +1677,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,destinationType,destinationBy,text,replyPurpose,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
     if(!bound)return {status:'request-unavailable'}
-    if(replyPurpose==='assistance-request'&&(!bound.request.effectId||taskDelivery||atAll||replyToMessageId))
-      fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
+    if(replyPurpose==='assistance-request'&&(taskDelivery||atAll||replyToMessageId))
+      fail('ROUTER_ASSISTANCE_AUDIENCE_REQUIRED')
     const replacement=bound.replacementRecipient
     if(destinationType||destinationBy||replacement){
       if(!replacement&&replyToMessageId)return {status:'unsupported-recipient-delivery',reason:'目录投递不支持引用。向已接入会话引用回复时保留 replyToMessageId，并省略 destinationType 和 destinationBy。'}

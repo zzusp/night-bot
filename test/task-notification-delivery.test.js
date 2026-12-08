@@ -287,6 +287,31 @@ test('empty readback schedules bounded exponential observation instead of rapid 
 const guardError = { category: 'api', code: 1, hint: '确认消息与会话信息可读取后重试；Thread 回复请使用 chat thread reply',
   message: '无法确认引用回复目标是否属于话题圈，已阻止发送', operation: 'chat/get_conversation_info', origin: 'mcp_gateway', reason: 'topic_quote_guard_unavailable', retryable: true }
 
+test('Router reply drops a missing quote only after a proven gateway refusal, preserving group and body', async () => {
+  const notice = {kind:'router-reply',id:'notice',payload:{conversationId:'g',sourceMessageId:'source',actorId:'owner',text:'Please check the export.'}}
+  const failure = {...guardError,operation:'im/list_messages_by_ids',message:'读取被引用消息失败，无法确认其是否属于话题圈，已阻止发送'}
+  for(const proven of [true,false]){
+    const attempts=[]
+    const adapter={
+      async sendGroupReply(args){attempts.push(args);throw Object.assign(new Error('dispatch failed'),{exitCode:1,stdout:'',stderr:JSON.stringify({error:proven?failure:{...failure,reason:'timeout'}})})},
+      async sendGroup(args){attempts.push(args);return {messageId:'sent'}},
+      async readMessage(groupId,messageId){return {messageId,conversationId:groupId,text:notice.payload.text}},
+    }
+    if(!proven){
+      await assert.rejects(sendWorkflowNotification(adapter,notice),/dispatch failed/)
+      assert.equal(attempts.length,1)
+      continue
+    }
+    const ack=await sendWorkflowNotification(adapter,notice)
+    assert.deepEqual(ack,{messageId:'sent',quoteOmitted:true})
+    assert.equal(attempts.length,2)
+    const {replyToMessageId,replyToSenderOpenDingTalkId,...rest}=attempts[0]
+    assert.deepEqual(attempts[1],rest)
+    assert.equal(attempts[1].groupId,'g')
+    assert.equal((await readTaskNotificationDelivery(adapter,{...notice,ack})).messageId,'sent')
+  }
+})
+
 test('exact quote-guard refusal is durable not-sent, waits, and retries the same quoted send without fallback', async t => {
   const signed = formatTaskGroupReply({ source: { groupId: 'g', messageId: 'source', senderOpenDingTalkId: 'owner' },
     summary: 'done\n\n- Ada Support', evidence: ['verified'], limitations: ['not deployed'], signature: 'Ada Support' }).text

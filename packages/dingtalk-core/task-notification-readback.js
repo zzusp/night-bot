@@ -56,6 +56,7 @@ export function verifyTaskNotificationReadback(notification, observed, { acknowl
 
 export async function readTaskNotificationDelivery(adapter, notification, { senderActorId } = {}) {
   const ack = notification.ack ?? notification.receipt
+  if (ack?.quoteOmitted === true) notification = { ...notification, payload: { ...notification.payload, sourceMessageId: undefined } }
   let messageId = ack?.messageId ?? ack?.messageRef?.openMessageId ?? ack?.sendReceipt?.messageId ?? ack?.result?.messageId ?? ack?.result?.openMessageId
   const openTaskId = notificationOpenTaskId(ack)
   let sendStatusConfirmed = false

@@ -2031,8 +2031,8 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       }
       if(a.kind!=='cross-channel-reply'&&a.payload?.replyPurpose==='assistance-request'){
         const p=a.payload
-        if(a.kind!=='router-reply'||!p.completionBinding&&!p.blockedBinding||p.taskDelivery||p.artifactFiles?.length
-          ||p.atAll||p.replyToMessageId||p.recipientActorIds?.length!==1||a.teamReview!==undefined)fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
+        if(a.kind!=='router-reply'||p.taskDelivery||p.artifactFiles?.length
+          ||p.atAll||p.replyToMessageId||p.recipientActorIds?.length!==1||a.teamReview!==undefined)fail('ROUTER_ASSISTANCE_AUDIENCE_REQUIRED')
       }
       if(a.teamReview!==undefined&&!a.payload?.completionBinding)fail('ROUTER_TEAM_REVIEW_INVALID')
       if(a.payload?.completionBinding&&a.payload.taskDelivery&&!get('dynamic_notifications',id,true)&&a.payload.completionBinding.taskId!==a.payload.taskDelivery.taskId)fail('TASK_DELIVERY_COMPLETION_MISMATCH')
