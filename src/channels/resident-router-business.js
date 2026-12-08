@@ -697,10 +697,17 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(!continueStandaloneSelfCheck||!(args.kind==='resume'&&args.sameGoal===undefined||inSelfCheck&&args.kind==='reopen'&&args.sameGoal===true)
           ||Object.keys(args).some(key=>!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
+        const implicitGaps=args.selfCheckEventId===undefined?admitted.filter(item=>{
+          const gap=item.selfCheck?.taskStateGap
+          return item.kind==='router.self-check'&&item.taskId===args.taskId&&!item.sharedHold&&!item.deliveryHold
+            &&gap?.version?.[0]===args.expectedRequirementRevision&&gap.version[1]===args.expectedControlRevision
+            &&(args.expectedContextRevision===undefined||gap.version[2]===args.expectedContextRevision)
+        }):[]
         const event=inSelfCheck
-          ?admitted.find(item=>(item.id===args.selfCheckEventId||args.selfCheckEventId===undefined&&item.selfCheck?.taskStateGap)&&(item.kind==='router.self-check'&&item.taskId===args.taskId&&(item.selfCheck?.taskStateGap
-            ||item.selfCheck?.taskReminder&&!item.selfCheck.taskReminderStale)
-            ||item.kind==='router.self-check.completed'&&item.lookupResult?.state==='completed'&&item.lookupResult.snapshots?.some(row=>row.taskId===args.taskId)))
+          ?args.selfCheckEventId===undefined?(implicitGaps.length===1?implicitGaps[0]:undefined)
+            :admitted.find(item=>item.id===args.selfCheckEventId&&(item.kind==='router.self-check'&&item.taskId===args.taskId&&(item.selfCheck?.taskStateGap
+              ||item.selfCheck?.taskReminder&&!item.selfCheck.taskReminderStale)
+              ||item.kind==='router.self-check.completed'&&item.lookupResult?.state==='completed'&&item.lookupResult.snapshots?.some(row=>row.taskId===args.taskId)))
           :admitted.find(item=>item.kind==='task.inspection'&&item.taskId===args.taskId)
         if(!event)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
