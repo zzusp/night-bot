@@ -422,6 +422,32 @@ test('legacy unrecognized wait kind is reported, not inferred as a scheduled act
   assert.deepEqual(await f.query('notification.list'),[])
 })
 
+test('Host reports unresolved notification named by a scheduled wait without sending or replaying',async t=>{
+  for(const [state,sameScope,expectGap] of [['unknown',true,true],['failed',true,true],['delivered',true,false],['unknown',false,false]]){
+    const f=await fixture(t,{channel:'chat-room'})
+    await f.plan()
+    await f.complete()
+    const task=await f.query('task.get',{taskId:'a'})
+    const id='router-operation:'+'a'.repeat(64)
+    const now=Date.now()
+    const notice={id,notificationId:id,kind:'router-reply',state,createdAt:new Date(now).toISOString(),
+      ...state==='delivered'?{deliveredAt:new Date(now).toISOString()}:{},
+      taskId:null,payload:{conversationId:sameScope?f.conversationId:'separate-room',replyPurpose:'task-update'}}
+    const db=new DatabaseSync(f.dbPath)
+    try{db.prepare('INSERT INTO dynamic_notifications (id,body) VALUES (?,?)').run(id,JSON.stringify(notice))}finally{db.close()}
+    const identity={conversationId:f.conversationId,generation:f.generation}
+    await f.command('router.external-progress.follow-up',{...identity,taskId:'a',
+      taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+      nextStep:{action:'Check delivery later',owner:'Router',waitingFor:'Delivery status of '+id,
+        expectedAt:new Date(now+3600000).toISOString(),estimated:true,waitKind:'scheduled'}})
+    for(const tick of [now,now+60000])await f.command('router.self-check.tick',{now:tick})
+    const rows=await f.query('router.inbox',identity)
+    assert.equal(rows.filter(row=>row.selfCheck?.taskReminder?.waitBindingGap==='unresolved-notification-receipt').length,expectGap?1:0)
+    const dbAfter=new DatabaseSync(f.dbPath,{readOnly:true})
+    try{assert.deepEqual(dbAfter.prepare('SELECT body FROM dynamic_notifications').all().map(row=>JSON.parse(row.body)),[notice])}finally{dbAfter.close()}
+  }
+})
+
 test('Host sends a fresh audit once after a consumed read-only review did not resolve the same wait gap',async t=>{
   const f=await fixture(t,{channel:'chat-room'})
   await f.plan()

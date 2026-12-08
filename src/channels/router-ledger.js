@@ -1460,6 +1460,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||!(now-Date.parse(audit.createdAt)>=5*ROUTER_TASK_REMINDER_INTERVAL))return
       return 'missing-assistance-receipt'
     }
+    if(step.waitKind==='scheduled'){
+      const scope=selfScope(task)
+      for(const [id] of (step.waitingFor??'').matchAll(/(?<![\w:])router-operation:[a-f0-9]{64}(?![a-f0-9])/g)){
+        const notice=read('notifications',id,true)
+        if(notice?.kind==='router-reply'&&notice.payload?.conversationId===scope
+          &&(notice.state==='unknown'||notice.state==='failed'))return 'unresolved-notification-receipt'
+      }
+      return
+    }
     if(step.waitKind!=='prerequisite')return
     const bound=heldDependencies.all(task.taskId).some(({body})=>{
       const edge=JSON.parse(body)
