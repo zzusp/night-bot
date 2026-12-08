@@ -2648,6 +2648,36 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  assert.equal(invoked[0].args.useCurrentTask,true)
 })
 
+test('a new local follow-up is not a replay of an unresolved Router action',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const event={id:'completion',kind:'task.completed',taskId:'a',state:'pending'}
+ const written=[],sent=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   externalProgress:{},
+   query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}
+     :kind==='router.batch-events'?[event]:kind==='task.get'?{taskId:args.taskId,sourceRefs:['prior']}
+     :kind==='router.rotations'?[{id:'old',recovery:{unknownTaskIds:['a'],unknownSourceIds:['prior']}}]
+     :kind==='router.held-review.released'?[]:null,
+   command:async (kind,args,id)=>{written.push({kind,args,id});return {result:{status:'recorded'}}},
+   prepareReply:async args=>{sent.push(args)},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
+ const old={type:'toolCall',id:'old-call',name:'resident_progress_follow_up',arguments:{operationId:'old-plan',taskId:'a'}}
+ const branch=[{type:'custom_message',customType:'night.business-input',details:{source:{conversationId:'room'}}},
+   {type:'message',message:{role:'assistant',content:[old]}},{type:'message',message:{role:'assistant',content:[]}}]
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>branch}},admission:{current:()=>({messages:[packet]})}}}
+ const record=operationId=>registered.get('resident_progress_follow_up').execute({operationId,taskId:'a',
+   nextStep:{action:'Read the calculation status then reassess',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:false,waitKind:'scheduled'}},exec)
+ await assert.rejects(record('old-plan'),/ROUTER_PRIOR_EFFECT_UNRESOLVED/)
+ await record('new-plan')
+ assert.equal(written.length,1)
+ assert.equal(written[0].kind,'router.external-progress.follow-up')
+ assert.equal(written[0].args.operationId,'new-plan')
+ assert.match(written[0].id,/^progress-follow-up:/)
+ assert.deepEqual(sent,[])
+})
+
 test('hourly self-check continuation uses only the receipt chosen by Router',async()=>{
  const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
