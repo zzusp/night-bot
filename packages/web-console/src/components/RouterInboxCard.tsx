@@ -2,8 +2,8 @@ import {useState} from 'react';
 import {RiInbox2Line} from '@remixicon/react';
 import {dateTime, useResource} from '../hooks';
 
-type Status = 'processing' | 'waiting' | 'held';
-const statusText: Record<Status,string> = {processing:'处理中', waiting:'未接手', held:'暂挂'};
+type Status = 'processing' | 'waiting';
+const statusText: Record<Status,string> = {processing:'处理中', waiting:'排队中'};
 const kinds: Record<string,string> = {'ledger-gap':'账本断点', reminder:'跟进提醒', message:'新消息',
   'task-result':'执行结果', 'lookup-result':'查询结果', audit:'账本检查', other:'收件箱事项'};
 type InboxItem = {id:string; createdAt:string; status:Status; kind:string; title?:string; taskId?:string};
@@ -38,12 +38,7 @@ export function RouterInboxCard() {
               :<strong title={title}>{title}</strong>}
             <div className="router-inbox-meta"><span>{kind} · {statusText[item.status]}</span><time dateTime={item.createdAt} title={dateTime(item.createdAt,false,true)}>{dateTime(item.createdAt)}</time></div>
           </li>;
-        })}</ul> : <p className="rail-empty">{offset?'此页事项已处理':status?'没有此类事项':'当前没有排队事项'}</p>}
-        {!!counts?.held&&<div className="router-inbox-footer router-inbox-held">
-          <button type="button" aria-pressed={status==='held'} onClick={()=>{setStatus(status==='held'?null:'held');setOffset(0);setExpanded(false)}}>
-            {status==='held'?'返回当前收件箱':`查看暂挂记录 ${counts.held}`}
-          </button>
-        </div>}
+        })}</ul> : <p className="rail-empty">{offset?'此页事项已处理':status?'没有此类事项':'当前没有待处理事项'}</p>}
         {(expanded||data.nextOffset!==null)&&<div className="router-inbox-footer">
           <button type="button" aria-expanded={expanded} onClick={()=>{setExpanded(!expanded);setOffset(0)}}>{expanded?'收起':'展开更多'}</button>
           {expanded&&<div className="router-inbox-pages">
