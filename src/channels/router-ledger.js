@@ -3104,6 +3104,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')
+      if(a.lookupEventId){
+        const row=read('router_inbox',a.lookupEventId,true),result=row?.lookupResult
+        if(row?.kind!=='router.lookup.completed'||row.conversationId!==a.conversationId||row.state!=='pending'||row.sharedHold||row.deliveryHold
+          ||result?.state!=='completed'||result.sourceId!==source.sourceId||result.messageVersion!==source.version
+          ||!result.snapshots?.some(snapshot=>snapshot.taskId===task.taskId)||!latest(source))fail('ROUTER_TASK_INPUT_SCOPE')
+        if(source.actorId!==task.ownerActorId||taskGoalDelivered(task)
+          ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
+          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
+            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))fail('ROUTER_TASK_INPUT_STOPPED')
+      }
       if(!['task.supplement','task.resume','task.revise','task.reopen','task.control','task.arrange'].includes(a.kind))fail('ROUTER_TASK_ACTION_INVALID')
       let outcomeContinuation,continuationOutcome,continuationEvent
       // The Router tool verifies admission before forwarding a structured note.

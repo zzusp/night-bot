@@ -697,14 +697,6 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         &&event.lookupResult?.state==='completed'&&event.lookupResult.sourceId===args.sourceId
         &&event.lookupResult.messageVersion===args.messageVersion&&event.lookupResult.snapshots?.some(snapshot=>snapshot.taskId===task.taskId))
       const freshSameGoal=messageHandoff&&!readbackHandoff
-      if(readbackHandoff){
-        const original=await source(args.sourceId,args.messageVersion,true)
-        if(original.actorId!==task.ownerActorId||task.completion?.goalDeliveredAt
-          ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
-          ||[...(task.lastDecision?.limitations??[]),...(task.completion?.result?.limitations??[])].some(code=>
-            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))
-          throw routerPreexecutionFailure('ROUTER_TASK_INPUT_STOPPED')
-      }
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||legacyEvent||freshSameGoal){
         const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
         if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
@@ -818,7 +810,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(args.kind==='control'&&args.control==='cancelled'&&!(typeof args.reason==='string'&&args.reason.trim()&&args.reason.length<=2000))fail('ROUTER_CANCEL_REASON_REQUIRED')
       const handoff=transfers&&args.sourceId!==undefined?requiresHandoff(args.handoff):undefined
       if(args.handoff!==undefined&&handoff===undefined)fail('ROUTER_HANDOFF_REQUIRES_SOURCE')
-      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,...outcomeContinuation?{continuation:outcomeContinuation}:{},...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:args.kind==='reopen'||args.kind==='resume'||args.kind==='control'&&args.control==='active'})
+      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,...readbackHandoff?{lookupEventId:readbackHandoff.id}:{},...outcomeContinuation?{continuation:outcomeContinuation}:{},...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:args.kind==='reopen'||args.kind==='resume'||args.kind==='control'&&args.control==='active'})
     }},
     {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。只用仍待处理且绑定同一任务的结果或已核对的复查事件；只有到期提醒、未核对该任务结果时不能据此关闭。遇到证据失效，回查同一任务的真实交付或复查证据，不换任务或猜参数。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'当前待处理的入箱事件 id；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
       if(!(await currentEvents(exec.agent)).some(event=>event.id===args.eventId))fail('ROUTER_TASK_CLOSE_STALE')
