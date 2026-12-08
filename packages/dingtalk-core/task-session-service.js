@@ -4,7 +4,7 @@ import {createExternalProgressJobs} from '../../src/channels/router-external-pro
 import {createWorkLearningQueue,workLearningCandidate} from '../../src/memory/work-learning.js'
 import {withRouterPrinciplesVersion} from '../../src/settings/execution-principles.js'
 import {createRouterOutcomeAssessment} from '../../src/channels/router-outcome-assessment.js'
-import {crossChannelReplyId,reassessedReplyId} from '../../src/channels/router-task-context.js'
+import {crossChannelReplyId,reassessedReplyId,purposeReplyId} from '../../src/channels/router-task-context.js'
 import {observeContinuationClaim} from '../../src/channels/router-task-view.js'
 import {routerTaskProgress} from '../../src/channels/router-progress.js'
 import {createMessageCorrection} from '../../src/channels/message-correction.js'
@@ -1652,8 +1652,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const destination=kind==='schedule-reply'?target:{channelDestination:target.scheduleDestination,...target.actorId?{actorId:target.actorId}:{}}
     const targetAudience=audience?channels.routerTargetAudience(scopeId,audience):{recipientActorIds:[]}
     const crossChannelTargetKey=kind==='cross-channel-reply'?channels.outboundTargetKey(target.scheduleDestination):undefined
-    const payload={...destination,...metadata,...crossChannelTargetKey?{crossChannelTargetKey}:{},...kind==='cross-channel-reply'?{crossChannelTextKey:hash(text)}:{},...targetAudience,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
-      ...(transport?.capabilities?.standaloneMarkdown&&!targetAudience.replyToMessageId?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',
+    const payload={...destination,...crossChannelTargetKey?{crossChannelTargetKey}:{},...kind==='cross-channel-reply'?{crossChannelTextKey:hash(text)}:{},...targetAudience,conversationId:scopeId,text:transport?.formatNewReplyText?transport.formatNewReplyText(text):text,
+      ...(transport?.capabilities?.standaloneMarkdown&&!targetAudience.replyToMessageId?{textFormat:'markdown'}:{}),replyKind:'substantive',replyPurpose:'task-update',...metadata,
       ...artifactFiles.length?{artifactFiles}:{}}
     assertConversationReply(payload.text,[scopeId,outboundId]);assertNoConversationReplySecrets(text);signal.throwIfAborted()
     // For assessed results, the normal outbox owns the transport retry. It
@@ -1674,9 +1674,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(result.deliveryConflict)return {status:'delivery-conflict',...result.deliveryConflict}
     void deliverNotifications();return kind==='schedule-reply'?result:{notification:channelReplyReceipt(result.notification)}
   }
-  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,destinationType,destinationBy,text,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
+  async function sendCrossChannel(conversationId,generation,{eventId,destination,destinationSourceId,destinationType,destinationBy,text,replyPurpose,assessmentRef,taskDelivery,recipientActorIds,recipientNames,replyToMessageId,atAll},exec){
     const bound=await query('router.cross-channel-request',{conversationId,eventId,destinationSourceId})
     if(!bound)return {status:'request-unavailable'}
+    if(replyPurpose==='assistance-request'&&(!bound.request.effectId||taskDelivery||atAll||replyToMessageId))
+      fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
     const replacement=bound.replacementRecipient
     if(destinationType||destinationBy||replacement){
       if(!replacement&&replyToMessageId)return {status:'unsupported-recipient-delivery',reason:'目录投递不支持引用。向已接入会话引用回复时保留 replyToMessageId，并省略 destinationType 和 destinationBy。'}
@@ -1688,7 +1690,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       if(!target)return {status:'destination-unavailable'}
       const scopeId='outbound-'+hash([target.channelId,target.accountId,selection.type,target.conversationId])
       if(replacement&&scopeId!==bound.replacementScopeId)return {status:'destination-unavailable'}
-      const outboundId=reassessedReplyId(crossChannelReplyId(bound.request.effectId,scopeId),assessmentRef?.replacementId)
+      const outboundId=reassessedReplyId(purposeReplyId(crossChannelReplyId(bound.request.effectId,scopeId),replyPurpose),assessmentRef?.replacementId)
       const crossChannelTextKey=hash(text),existing=await query('notification.get',{notificationId:outboundId})
       if(existing)return existing.payload.crossChannelTextKey===crossChannelTextKey?{notification:channelReplyReceipt(existing)}
         :{status:'delivery-conflict',existingNotificationId:existing.id,existingState:existing.state,differences:['text'],unqueuedArtifactIds:[]}
@@ -1697,7 +1699,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const crossChannelTargetKey=channels.outboundTargetKey({...channelDestination,accountKey:target.accountKey})
       const payload={conversationId:scopeId,channelDestination,crossChannelTextKey,...crossChannelTargetKey?{crossChannelTargetKey}:{},
         directRecipient:{accountId:target.accountId,...target.peerId?{peerId:target.peerId}:{}},...target.peerId?{actorId:'channel-actor-'+hash(JSON.stringify([target.channelId,target.peerId]))}:{},
-        crossChannelRequest:bound.request,destinationName:destination,recipientActorIds:[],text,replyKind:'substantive',replyPurpose:'task-update'}
+        crossChannelRequest:bound.request,destinationName:destination,recipientActorIds:[],text,replyKind:'substantive',replyPurpose:replyPurpose??'task-update'}
       if(!assessmentRef&&!channels.canDeliver({kind:'cross-channel-reply',payload,state:'prepared'}))return {status:'destination-unavailable'}
       const result=await prepareCrossChannelNotification({notificationId:outboundId,routerGeneration:generation,kind:'cross-channel-reply',
         ...assessmentRef?{assessmentRef}:{},taskId:null,requirementRevision:1,payload},outboundId)
@@ -1723,8 +1725,8 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       await deliveryFiles.validateManifest(artifactFiles.map(file=>file.artifact),task)
     }
     return prepareStandaloneChannelReply({scopeId:resolved.scopeId,text,kind:'cross-channel-reply',generation,
-      outboundId:reassessedReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),assessmentRef?.replacementId),
-      metadata:{crossChannelRequest:bound.request,destinationName:destination,...taskDelivery?{crossChannelFileSelection:taskDelivery}:{}},
+      outboundId:reassessedReplyId(purposeReplyId(crossChannelReplyId(bound.request.effectId,resolved.scopeId),replyPurpose),assessmentRef?.replacementId),
+      metadata:{crossChannelRequest:bound.request,destinationName:destination,...replyPurpose?{replyPurpose}:{},...taskDelivery?{crossChannelFileSelection:taskDelivery}:{}},
       signal:exec.signal,assessmentRef,replacementScopeId:bound.replacementScopeId,
       audience:{recipientActorIds,recipientNames,replyToMessageId,atAll},artifactFiles})
   }

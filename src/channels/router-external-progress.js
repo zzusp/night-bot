@@ -1,3 +1,4 @@
+import {purposeReplyId} from './router-task-context.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {availableParallelism} from 'node:os'
 import {containsSecret} from '../memory/format.js'
@@ -241,9 +242,11 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
       ...(a.deliveryAt===undefined?{}:{deliveryAt:a.deliveryAt===null?null:zonedStamp(a.deliveryAt),deliveryGoal:progressGoalKey(task),deliveryRequirement:task.requirementRevision,deliveryAtEstimated:a.deliveryAtEstimated===true})}
     const intent=record.nextStep?.assistanceIntent
     if(intent&&(a.nextStep!==undefined||a.collaborators!==undefined)){
+      const sameIntent=hash(intent)===hash(prior?.nextStep?.assistanceIntent??null)
       if(!record.collaborators?.some(person=>person.actorId===intent.recipientActorId&&person.name===record.nextStep.owner)
-        ||!(record.assistanceExpectedNotificationId=assistanceIntentValid?.(task,a.conversationId,intent)))fail('ROUTER_ASSISTANCE_INTENT_UNVERIFIED')
-      if(hash(intent)!==hash(prior?.nextStep?.assistanceIntent??null)){
+        ||!(record.assistanceExpectedNotificationId=assistanceIntentValid?.(task,a.conversationId,intent,
+          sameIntent?prior.assistanceExpectedNotificationId:undefined)))fail('ROUTER_ASSISTANCE_INTENT_UNVERIFIED')
+      if(!sameIntent){
         record.assistanceRegisteredAt=new Date().toISOString()
         delete record.assistanceMissingSeenAt
         delete record.assistanceNoticeId
@@ -257,9 +260,9 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     if(record.nextStep?.assistanceReceipt&&(a.nextStep!==undefined||a.collaborators!==undefined)){
       const proof=record.nextStep.assistanceReceipt
       if(!record.collaborators?.some(person=>person.actorId===proof.recipientActorId&&person.name===record.nextStep.owner)
-        ||prior?.nextStep?.assistanceIntent&&(prior.assistanceExpectedNotificationId!==proof.notificationId
+        ||prior?.nextStep?.assistanceIntent&&(![prior.assistanceExpectedNotificationId,purposeReplyId(prior.assistanceExpectedNotificationId,'assistance-request')].includes(proof.notificationId)
           ||prior.nextStep.assistanceIntent.recipientActorId!==proof.recipientActorId)
-        ||!assistanceReceiptValid?.(task,a.conversationId,proof))fail('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED')
+        ||!assistanceReceiptValid?.(task,a.conversationId,proof,hash(prior?.nextStep?.assistanceReceipt??null)!==hash(proof)))fail('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED')
     }
     setFollowUp(task.taskId,record)
     return changed({taskId:task.taskId,reassessAt:record.nextAt??null,deliveryAt:record.deliveryAt??null,...record.nextStep?{nextStep:record.nextStep}:{},...record.collaborators!==undefined?{collaborators:record.collaborators}:{},...record.deliveryAtEstimated===true&&record.deliveryAt?{deliveryAtEstimated:true}:{}})

@@ -2,7 +2,7 @@ import {projectTaskClosure,taskIsClosed} from '../../src/tasks/lifecycle-status.
 import {peerRoles,sameCollaboration,peerAvailable,peerMessageKey,peerProjection} from '../../src/tasks/peer-work.js'
 import {currentTaskMilestone,taskMilestoneId,taskMilestonePending,taskMilestoneView} from '../../src/tasks/milestone-notification.js'
 import {canUseReportedWorkFiles,isReportedWorkPath} from '../../src/tasks/delivery.js'
-import {blockedReplyId,completionReplyId,reassessedReplyId,suppressChannelOutcome} from '../../src/channels/router-task-context.js'
+import {blockedReplyId,completionReplyId,reassessedReplyId,purposeReplyId,suppressChannelOutcome} from '../../src/channels/router-task-context.js'
 import {inspectionVersion,taskInspectionReason,inspectionIsCurrent,inspectionHoldsExecution,taskProviderFailureLabels} from '../../src/tasks/inspection.js'
 import {sourceHasNewerVersion,sourceHistorySchema} from '../../src/channels/source-history.js'
 import {createRouterLedger,routerSchema,routerSchemaVersion,routerTables,routerOutcomeInspectionIndex,routerPendingQueueIndex,routerWorkSchema} from '../../src/channels/router-ledger.js'
@@ -1989,6 +1989,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
             AND json_extract(body,'$.payload.artifact') IS NULL
             AND json_extract(body,'$.payload.crossChannelRequest.conversationId')=?
             AND json_extract(body,'$.payload.crossChannelRequest.effectId')=?
+            AND COALESCE(json_extract(body,'$.payload.replyPurpose')='assistance-request',0)=?
             AND (json_extract(body,'$.payload.crossChannelTargetKey')=?
               OR (? IS NULL AND json_extract(body,'$.payload.crossChannelTargetKey') IS NULL
                 AND (? OR json_extract(body,'$.payload.directRecipient') IS NOT NULL)
@@ -1998,7 +1999,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
                 AND json_extract(body,'$.payload.actorId') IS ?))
             ORDER BY json_extract(body,'$.createdAt'),id LIMIT 1`
           const targetKey=p.crossChannelTargetKey??null
-          const destinationKey=[id,assessmentDelivery?.eventId??null,request.conversationId,request.effectId,targetKey,targetKey,p.directRecipient?1:0,
+          const destinationKey=[id,assessmentDelivery?.eventId??null,request.conversationId,request.effectId,p.replyPurpose==='assistance-request'?1:0,targetKey,targetKey,p.directRecipient?1:0,
             destination.channelId,destination.type,destination.conversationId,p.actorId??null]
           const [same]=all('dynamic_notifications',where,destinationKey)
           const first=same??all('dynamic_archived_notifications',where,destinationKey)[0]
@@ -2028,12 +2029,17 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         if(a.taskId||p.atAll&&a.kind!=='platform-reply'||source.groupId!==p.conversationId||source.messageId!==ref.messageId||source.version!==ref.messageVersion||source.actorId!==ref.actorId||typeof p.text!=='string'||!p.text.trim()||source.authorizationRevoked)fail('DYNAMIC_DIRECT_SOURCE_INVALID')
         if(a.kind==='triage-reply'&&(p.artifactFiles?.length||p.taskIds?.length))fail('DYNAMIC_DIRECT_SOURCE_INVALID')
       }
+      if(a.kind!=='cross-channel-reply'&&a.payload?.replyPurpose==='assistance-request'){
+        const p=a.payload
+        if(a.kind!=='router-reply'||!p.completionBinding&&!p.blockedBinding||p.taskDelivery||p.artifactFiles?.length
+          ||p.atAll||p.replyToMessageId||p.recipientActorIds?.length!==1||a.teamReview!==undefined)fail('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')
+      }
       if(a.teamReview!==undefined&&!a.payload?.completionBinding)fail('ROUTER_TEAM_REVIEW_INVALID')
       if(a.payload?.completionBinding&&a.payload.taskDelivery&&!get('dynamic_notifications',id,true)&&a.payload.completionBinding.taskId!==a.payload.taskDelivery.taskId)fail('TASK_DELIVERY_COMPLETION_MISMATCH')
       if(a.payload?.completionBinding){
         const p=a.payload,b=record(p.completionBinding),completed=get('dynamic_tasks',b.taskId),event=get('dynamic_task_events',b.eventId)
         if(event.suppressChannelOutcome===true)fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
-        if(a.routerGeneration===undefined||event.kind!=='task.completed'||event.taskId!==completed.taskId||event.commandId!==b.commandId||completed.completion?.commandId!==b.commandId||routerLedger.taskScope(completed)!==p.conversationId||completed.status!=='completed'||completed.archivedAt||completed.archiveRestoreHold||completed.archiveRestore?.reviewRequired||!completed.sourceRefs?.includes(p.sourceId)||event.requirementRevision!==b.requirementRevision||completed.requirementRevision!==b.requirementRevision||event.controlRevision!==b.controlRevision||completed.controlRevision!==b.controlRevision||id!==reassessedReplyId(completionReplyId(p.conversationId,b.eventId,p.sourceId,p.sourceVersion),assessmentDelivery?.replacementId))fail('ROUTER_COMPLETION_REPLY_STALE')
+        if(a.routerGeneration===undefined||event.kind!=='task.completed'||event.taskId!==completed.taskId||event.commandId!==b.commandId||completed.completion?.commandId!==b.commandId||routerLedger.taskScope(completed)!==p.conversationId||completed.status!=='completed'||completed.archivedAt||completed.archiveRestoreHold||completed.archiveRestore?.reviewRequired||!completed.sourceRefs?.includes(p.sourceId)||event.requirementRevision!==b.requirementRevision||completed.requirementRevision!==b.requirementRevision||event.controlRevision!==b.controlRevision||completed.controlRevision!==b.controlRevision||id!==reassessedReplyId(purposeReplyId(completionReplyId(p.conversationId,b.eventId,p.sourceId,p.sourceVersion),p.replyPurpose),assessmentDelivery?.replacementId))fail('ROUTER_COMPLETION_REPLY_STALE')
         if(!get('dynamic_notifications',id,true)){
           const review=routerLedger.checkTeamOutcome(completed,event,a.teamReview)
           if(review)p.teamReview=review
@@ -2043,7 +2049,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
         const p=a.payload,b=record(p.blockedBinding),task=get('dynamic_tasks',b.taskId),event=get('dynamic_task_events',b.eventId)
         if(event.suppressChannelOutcome===true)fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
         if(a.routerGeneration===undefined||a.kind!=='router-reply'||p.completionBinding||p.taskDelivery||p.artifactFiles?.length||event.kind==='task.completed'||!task.sourceRefs?.includes(p.sourceId)
-          ||digest(b)!==digest(routerLedger.outcomeBinding(task,event,p.conversationId)??null)||id!==reassessedReplyId(blockedReplyId(p.conversationId,b.eventId),assessmentDelivery?.replacementId))fail('ROUTER_TASK_OUTCOME_REPLY_STALE')
+          ||digest(b)!==digest(routerLedger.outcomeBinding(task,event,p.conversationId)??null)||id!==reassessedReplyId(purposeReplyId(blockedReplyId(p.conversationId,b.eventId),p.replyPurpose),assessmentDelivery?.replacementId))fail('ROUTER_TASK_OUTCOME_REPLY_STALE')
       }
       if (a.kind === 'topic-reply' && (!Array.isArray(a.payload?.fact?.topicRefs) || !a.payload.fact.topicRefs.length)) fail('DYNAMIC_ARGUMENT_INVALID', 'topicRefs')
       if (a.kind === 'fixed-topic-reply') {

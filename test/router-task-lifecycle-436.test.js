@@ -438,7 +438,7 @@ test('a late reply quoting a delivered question locates and reopens the same clo
     tasks:[{taskId:'late-work',title:'核对记录',objective:'核对验收记录',requirements:[],handoff:'按原目标核对验收记录。'}]}}
   }
   if(event.kind==='task.completed'&&runs===1&&!last)return {tool:'resident_router_reply',args:{operationId:'late-question',sourceId:origin.sourceId,messageVersion:origin.version,
-   outcomeEventId:event.taskEventId,replyPurpose:'task-update',text:question}}
+   outcomeEventId:event.taskEventId,replyPurpose:'assistance-request',recipientActorIds:[origin.actorId],text:question}}
   if(s&&['on-time','late-status','late-evidence'].includes(s.messageId)){
    if(last==='resident_task_action')return settle()
    const context=JSON.parse(requestText(body).flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
@@ -669,4 +669,166 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
+})
+test('a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
+ const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
+ const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
+ let source,sessionId,rounds=0,notificationApplied=false,followed=false,wrongRecipientRejected=false,h
+ h=await residentRouterHost(t,async body=>{
+  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  if(requestTools(body).includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
+   assert.equal(input.task.taskId,taskId)
+   sessionId??=input.task.sessionId
+   assert.equal(input.task.sessionId,sessionId)
+   if(++rounds===1)return {tool:'task_result',args:{decision:{action:'complete',summary:'Initial review completed.',evidence:[],limitations:[]}}}
+   notificationApplied=requestText(body).some(text=>text.includes(notified))
+   assert.equal(notificationApplied,true)
+   return {tool:'task_result',args:{decision:{action:'blocked',summary:'The new notice did not supply the required sample.',evidence:[],limitations:['The required sample is missing.']}}}
+  }
+  const batch=requestEnvelope(body,'Router 请求：')
+  if(!batch||last==='resident_router_settle')return {text:'Done'}
+  const event=batch.events.find(row=>row.source)??batch.events[0]
+  const settle=()=>({tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:batch.events.map(item=>item.id)}})
+  if(event.source?.messageId==='start-notification-work'){
+   source=event.source
+   if(last==='resident_task_plan')return settle()
+   return {tool:'resident_task_plan',args:{operationId:'plan',sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
+     tasks:[{taskId,title:'Verify release sample',objective:'Verify the release sample',requirements:[],handoff:'Verify the release sample.'}]}}
+  }
+  if(event.source?.messageId==='fresh-release-notice'){
+   assert.equal(h.sent.length,0,'the notification does not itself authorize a send')
+   if(last==='resident_task_action')return settle()
+   return {tool:'resident_task_action',args:{taskId,kind:'supplement',operationId:'notification',
+     sourceId:event.source.sourceId,messageVersion:event.source.version,handoff:notified}}
+  }
+  if(event.taskId!==taskId||event.taskEvent?.result?.workConclusion!=='not-achieved')return settle()
+  assert.equal(notificationApplied,true)
+  const reply=(operationId,replyPurpose,text,recipientActorId=source.actorId)=>({tool:'resident_router_reply',args:{
+   operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[recipientActorId]}})
+  const plan=notificationId=>({tool:'resident_progress_follow_up',args:{taskId,operationId:'follow-up:'+notificationId,
+   collaborators:[{actorId:source.actorId,name:'Release owner',responsibility:'Provide the sample'}],
+   nextStep:{action:'Check the supplied release sample',owner:'Release owner',expectedAt:new Date(Date.now()+7200000).toISOString(),estimated:true,
+     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
+  if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
+  if(last==='resident_router_reply'){
+   if(JSON.stringify(body.messages.at(-1).content).includes('ROUTER_ASSISTANCE_OUTCOME_REQUIRED')){
+     wrongRecipientRejected=true
+     return reply('help','assistance-request','Please provide the release sample so I can finish the check.')
+   }
+   const notices=(await h.query('notification.list')).filter(item=>item.payload.completionBinding?.eventId===event.taskEventId)
+   const notice=notices.find(item=>item.payload.replyPurpose==='assistance-request')??notices.find(item=>item.payload.replyPurpose==='task-update')
+   assert.ok(notice)
+   await eventually(async()=>(await h.query('notification.get',{notificationId:notice.id}))?.state==='delivered','fixture transport acknowledgment')
+   return plan(notice.id)
+  }
+  if(last==='resident_progress_follow_up'){
+   const value=JSON.stringify(body.messages.at(-1).content)
+   if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
+     return reply('wrong-help','assistance-request','Please provide the release sample.','unrelated-participant')
+   assert.match(value,/Release owner/)
+   followed=true
+  }
+  return settle()
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('start-notification-work',{text:'Verify the release sample.'}))
+ await h.service.whenIdle()
+ await h.receive(channelMessage('fresh-release-notice',{text:notified}))
+ await h.service.whenIdle()
+ assert.equal(rounds,2)
+ assert.equal(followed,true)
+ assert.equal(wrongRecipientRejected,true)
+ assert.equal(h.sent.length,2)
+ const notices=(await h.query('notification.list')).filter(item=>item.state==='delivered')
+ assert.deepEqual(notices.map(item=>item.payload.replyPurpose).sort(),['assistance-request','task-update'])
+})
+test('a missing assistance notice wakes original Work and only the new outcome can authorize help', {timeout:90000},async t=>{
+ const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
+ const taskId='gap-work',noticeText='Check again whether the release sample is available. Report the current facts.'
+ const helperMessage=channelMessage('helper-fixture',{type:'chat',channelId:'other-connector',conversationId:'helper-dm',senderId:'helper-id',senderName:'Fixture helper'})
+ let h,source,scope,helperScope,helperActor,firstOutcome,gapId,secondOutcome,sessionId,rounds=0,updated=false
+ const checkedAt=new Date(Date.now()+86400000).toISOString()
+ const collaborators=()=>[{actorId:helperActor,name:'Fixture helper',responsibility:'Provide the release sample'}]
+ const plan=proof=>({tool:'resident_progress_follow_up',args:{taskId,operationId:proof.assistanceIntent?'fixture-old-plan':'record-delivered-help',collaborators:collaborators(),
+   nextStep:{action:'Check the supplied sample',owner:'Fixture helper',expectedAt:checkedAt,estimated:true,waitKind:'reply',waitingFor:'A valid release sample',...proof}}})
+ h=await residentRouterHost(t,async body=>{
+  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  if(requestTools(body).includes('task_result')){
+   if(last==='task_result')return {text:'Done'}
+   const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
+   assert.equal(input.task.taskId,taskId)
+   sessionId??=input.task.sessionId
+   assert.equal(input.task.sessionId,sessionId)
+   if(++rounds===2)assert.ok(requestText(body).some(text=>text.includes(noticeText)))
+   assert.ok(rounds<=2)
+   return {tool:'task_result',args:{decision:{action:'blocked',summary:'No sample found in verification '+rounds,evidence:[],limitations:['Missing release sample.']}}}
+  }
+  const batch=requestEnvelope(body,'Router \u8bf7\u6c42\uff1a')
+  if(!batch||last==='resident_router_settle')return {text:'Done'}
+  const event=batch.events.find(row=>row.source)??batch.events[0]
+  const settle=extra=>({tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:batch.events.map(item=>item.id),...extra}})
+  if(event.source?.messageId==='start-gap-work'){
+   source=event.source;scope=event.conversationId??batch.conversationId
+   if(last==='resident_task_plan')return settle()
+   return {tool:'resident_task_plan',args:{operationId:'plan-gap-work',sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
+     tasks:[{taskId,title:'Verify sample',objective:'Verify the release sample',requirements:[],handoff:'Verify the release sample.'}]}}
+  }
+  if(event.selfCheck?.taskReminder?.assistanceGap){
+   assert.equal(event.selfCheck.taskReminder.assistanceGap.originalEventId,firstOutcome.id)
+   if(!gapId)assert.equal(h.sent.length,0)
+   gapId=event.id
+   assert.match(requestText(body).join('\n'),/internal notice, not send authority/)
+   if(last==='resident_task_action'||updated)return settle()
+   return {tool:'resident_task_action',args:{operationId:'handoff-gap-notice',taskId,kind:'supplement',continuation:noticeText}}
+  }
+  if(event.taskId!==taskId||event.taskEvent?.result?.workConclusion!=='not-achieved')return settle()
+  if(!firstOutcome||event.id===firstOutcome.id){
+   firstOutcome=event
+   if(last==='resident_progress_follow_up')return settle({noReplyOutcomeEventIds:[event.id]})
+   return plan({assistanceIntent:{eventId:event.id,destinationScopeId:helperScope,recipientActorId:helperActor}})
+  }
+  assert.equal(rounds,2)
+  assert.ok(gapId)
+  secondOutcome=event.id
+  if(!last)return {tool:'resident_channel_send',args:{eventId:event.id,destination:helperScope,text:'Please provide the release sample.',replyPurpose:'assistance-request'}}
+  if(last==='resident_channel_send'){
+   const receipt=JSON.parse(body.messages.at(-1).content).notification
+   assert.ok(receipt?.id,JSON.stringify(body.messages.at(-1).content))
+   const sent=await eventually(async()=>{
+    const n=await h.query('notification.get',{notificationId:receipt.id});return n?.state==='delivered'&&n
+   },'authorized help delivered through fixture transport')
+   assert.equal(sent.payload.crossChannelRequest.eventId,secondOutcome)
+   assert.notEqual(sent.payload.crossChannelRequest.eventId,firstOutcome.id)
+   return plan({assistanceReceipt:{notificationId:sent.id,recipientActorId:helperActor}})
+  }
+  if(last==='resident_progress_follow_up'){
+   const result=JSON.parse(body.messages.at(-1).content)
+   assert.equal(result.nextStep.owner,'Fixture helper')
+   assert.equal(result.nextStep.expectedAt,checkedAt)
+   assert.equal(result.nextStep.action,'Check the supplied sample')
+   updated=true
+  }
+  return settle({noReplyOutcomeEventIds:[event.id]})
+ },{config:{globalRouter:true,asyncOutcomeAssessment:false},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
+ const target=await h.host.ctx.channels.registerConversation(helperMessage)
+ helperScope=target.sessionId
+ helperActor=target.principal
+ assert.ok(helperActor)
+ await h.store.command({kind:'router.ensure',id:'fixture-helper-scope',args:{conversationId:helperScope,sessionId:'fixture-helper-router'}})
+ await h.receive(channelMessage('start-gap-work',{text:'Verify the release sample. Contact Fixture helper if the sample is missing.'}))
+ await h.service.whenIdle()
+ assert.equal(rounds,1)
+ assert.equal((await h.query('router.batch-events',{conversationId:scope,eventIds:[firstOutcome.id]}))[0].state,'consumed')
+ assert.equal(await h.query('router.cross-channel-request',{conversationId:scope,eventId:firstOutcome.id}),null)
+ assert.equal(h.sent.length,0)
+ const now=Date.now()+60000
+ await h.service.routerSelfCheck(now)
+ await h.service.routerSelfCheck(now+60000)
+ await eventually(()=>updated,'new Work report followed by delivered help and anchored wait')
+ await h.service.whenIdle()
+ assert.equal(h.sent.length,1)
+ assert.equal(h.sent[0].conversationId,'helper-dm')
+ assert.equal((await h.query('router.batch-events',{conversationId:scope,eventIds:[gapId]}))[0].state,'consumed')
+ assert.equal((await h.query('task.get',{taskId})).sessionId,sessionId)
 })
