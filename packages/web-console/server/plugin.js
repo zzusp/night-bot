@@ -673,7 +673,8 @@ export async function createWebConsole({channels, paths, config, getApplication,
       const tasks=application().tasks
       if(typeof tasks.routerInboxSummary!=='function')fail('ROUTER_INBOX_UNAVAILABLE',503)
       const value=await tasks.routerInboxSummary({...page(params),status})
-      return send(response,200,{...value,items:value.items.map(item=>({...item,...item.title?{title:visibleText(item.title,[credential.token],{maxLength:100}).text}:{}}))})
+      const secrets=await historySecrets()
+      return send(response,200,{...value,items:value.items.map(item=>({...item,...item.title?{title:visibleText(item.title,secrets,{maxLength:100}).text.replace(/\s+/g,' ').trim()}:{}}))})
     }
     if (request.method==='GET'&&path==='/api/router/context-window'){
       if(url.search)fail('PAGE_INVALID')

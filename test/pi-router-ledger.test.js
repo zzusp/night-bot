@@ -196,12 +196,64 @@ test('Host 提醒当前结果挂起，保留原挂起记录和通知',async t=>{
  assert.equal(retry[0].selfCheck.taskStateGap.previousReminderId,first.id)
  await f.command('router.self-check.tick',{now:ts+720000})
  assert.equal((await f.query('router.inbox',scope)).filter(x=>x.selfCheck?.taskStateGap).length,1)
+ const reviewed=new DatabaseSync(f.dbPath)
+ try{reviewed.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(retry[0].id)}
+ finally{reviewed.close()}
+ await f.command('router.self-check.tick',{now:ts+780000})
+ const second=(await f.query('router.inbox',scope)).filter(x=>x.selfCheck?.taskStateGap)
+ assert.equal(second.length,1)
+ assert.equal(second[0].selfCheck.taskStateGap.previousReminderId,retry[0].id)
+ assert.equal(second[0].selfCheck.taskStateGap.attempt,2)
+ const before=await f.query('task.get',{taskId:'a'})
+ const resume=await f.command('router.self-check.continue',{...scope,generation:f.generation,taskId:'a',
+  eventId:second[0].id,operationId:'reopen-original-after-audit',kind:'reopen',sameGoal:true,
+  expectedRequirementRevision:before.requirementRevision,expectedControlRevision:before.controlRevision,
+  expectedContextRevision:before.contextRevision??0,continuation:'Read the existing result and finish the pending verification without replaying external calls.'})
+ assert.equal(resume.result.task.sessionId,before.sessionId)
+ await f.command('task.claim',{taskId:'a'})
+ assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,before.runSequence+1)
  const check=new DatabaseSync(f.dbPath,{readOnly:true})
  try{
   const row=JSON.parse(check.prepare('SELECT body FROM dynamic_router_inbox WHERE id=?').get(result.id).body)
   assert.equal(row.state,'pending')
   assert.equal(row.sharedHold.code,'ROUTER_SHARED_EFFECT_UNKNOWN')
  }finally{check.close()}
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
+test('Host can resume two stopped execution leases without reusing an old resume receipt',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const route={conversationId:f.conversationId,generation:f.generation}
+ const now=Date.now()
+ let previousLease=0
+ for(let i=0;i<2;i++){
+  const claim=(await f.command('task.claim',{taskId:'a'})).result
+  assert.ok(claim.binding.leaseEpoch>previousLease)
+  previousLease=claim.binding.leaseEpoch
+  await f.command('task.wait',{binding:claim.binding,action:'wait',summary:'No current task disposition',evidence:[],limitations:[]})
+  await f.command('wake.ack',{binding:claim.binding,wakeIds:claim.wakeIds})
+  await f.command('task.drained',{binding:claim.binding})
+  const before=await f.query('task.get',{taskId:'a'})
+  if(i===0){
+   const legacy=new DatabaseSync(f.dbPath)
+   const key=createHash('sha256').update(JSON.stringify([before.requirementRevision,before.contextRevision??0])).digest('hex')
+   try{legacy.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.selfCheckResumeKey',?) WHERE id='a'").run(key)}
+   finally{legacy.close()}
+  }
+  await f.command('router.self-check.tick',{now:now+(i+1)*120000})
+  const gap=(await f.query('router.inbox',route)).find(row=>row.selfCheck?.taskStateGap?.lease===previousLease)
+  assert.ok(gap)
+  const args={...route,eventId:gap.id,taskId:'a',kind:'resume',operationId:'restore-lease-'+previousLease,
+   expectedRequirementRevision:before.requirementRevision,expectedControlRevision:before.controlRevision,
+   expectedContextRevision:before.contextRevision??0,continuation:'Continue the original verification.'}
+  const response=await f.command('router.self-check.continue',args)
+  assert.ok(response.result.wakeId)
+  const replay=await f.command('router.self-check.continue',args)
+  assert.equal(replay.result.wakeId,response.result.wakeId)
+  assert.equal(response.result.task.sessionId,before.sessionId)
+  await f.command('router.settle',{...route,eventIds:[gap.id],operationId:'settle-lease-'+previousLease})
+ }
  assert.deepEqual(await f.query('notification.list'),[])
 })
 

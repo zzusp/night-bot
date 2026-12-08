@@ -1400,13 +1400,23 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     return []
   }
-  function waitBindingGap(task,follow){
+  function waitBindingGap(task,follow,now=Date.now()){
     const step=follow?.nextStep
     if(!reminderOpen(task)||!step)return
     if(task.status==='active'&&!interruptionIsCurrent(task)&&!inspectionHoldsExecution(task))return
     if(step.waitKind==null)return 'missing-wait-kind'
     if(!followUpWaitKinds.includes(step.waitKind))return 'invalid-wait-kind'
-    if(step.waitKind==='reply'&&!step.assistanceIntent&&!step.assistanceReceipt)return 'missing-assistance-receipt'
+    if(step.waitKind==='reply'){
+      const scope=selfScope(task),proof=step.assistanceReceipt
+      if(proof)return assistanceReceiptValid(task,scope,proof)?undefined:'missing-assistance-receipt'
+      const intent=step.assistanceIntent,binding=intent&&assistanceIntentBinding(task,scope,intent)
+      if(!binding)return 'missing-assistance-receipt'
+      if(!assistanceSendGapReason(task,scope,intent,binding))return
+      const audit=follow.assistanceNoticeId&&read('router_inbox',follow.assistanceNoticeId,true)
+      if(!audit||audit.state==='pending'&&!audit.sharedHold&&!audit.deliveryHold
+        ||!(now-Date.parse(audit.createdAt)>=5*ROUTER_TASK_REMINDER_INTERVAL))return
+      return 'missing-assistance-receipt'
+    }
     if(step.waitKind!=='prerequisite')return
     const bound=heldDependencies.all(task.taskId).some(({body})=>{
       const edge=JSON.parse(body)
@@ -1430,7 +1440,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const task=read('tasks',task_id,true),scope=task&&selfScope(task)
       if(!scope)continue
       const follow=externalProgress.followUp(task,scope,body),step=reminderStep(task,follow)
-      const reason=step&&waitBindingGap(task,follow)
+      const reason=step&&waitBindingGap(task,follow,now)
       if(!reason)continue
       const planId=followUpStepId(follow.nextStep)
       const key=hash([task_id,step.version,planId])
@@ -1474,7 +1484,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }))return
     if(taskMilestonePending(task,id=>read('notifications',id,true)))return
     const follow=externalProgress.followUp(task,scope)
-    if(reminderStep(task,follow))return
+    const bindingGap=waitBindingGap(task,follow,now)
+    if(reminderStep(task,follow)&&!bindingGap)return
     const openResult=pendingTaskOutcome(task,scope)
     if(openResult.some(row=>!row.sharedHold&&!row.deliveryHold))return
     const pendingReview=db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
@@ -1484,9 +1495,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(pendingReview.get(scope,task.taskId))return
     const heldResult=openResult.some(row=>row.sharedHold||row.deliveryHold)
     return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
-      reason:heldResult?'held-current-result':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition'}
+      reason:heldResult?'held-current-result':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition',...bindingGap?{bindingGap}:{}}
   }
-  const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason])
+  const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason,...gap.bindingGap?[gap.bindingGap]:[]])
   function taskStateGapInFlight(now){
     const pending=db.prepare(`SELECT body FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
       AND json_type(body,'$.selfCheck.taskStateGap')='object'`)
@@ -1500,15 +1511,20 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const candidates=db.prepare(`SELECT body FROM dynamic_tasks WHERE json_extract(body,'$.control')='active'
       AND json_extract(body,'$.drained')=1 AND json_extract(body,'$.status') IN ('active','completed')
       AND json_extract(body,'$.archivedAt') IS NULL ORDER BY json_extract(body,'$.updatedAt'),id`)
+    const latestRecheck=db.prepare("SELECT body FROM dynamic_router_inbox WHERE json_extract(body,'$.selfCheck.taskStateGap.rootReminderId')=? ORDER BY rowid DESC LIMIT 1")
     for(const {body} of candidates.iterate()){
       const task=JSON.parse(body),gap=taskStateGap(task,now)
       if(!gap)continue
-      const scope=selfScope(task),key=taskStateGapKey(gap),prior=inboxByEvent(scope,key)
-      const id=prior?key+':unresolved-recheck':key
-      if(prior&&(prior.state!=='consumed'||prior.sharedHold||prior.deliveryHold
-        ||!(now-Date.parse(prior.createdAt)>=5*ROUTER_TASK_REMINDER_INTERVAL)||inboxByEvent(scope,id)))continue
+      const scope=selfScope(task),key=taskStateGapKey(gap),root=inboxByEvent(scope,key)
+      const found=root&&latestRecheck.get(root.id)
+      const prior=found?JSON.parse(found.body):root
+      const attempt=prior?(prior.selfCheck.taskStateGap.attempt??0)+1:0
+      const delay=Math.min(60,5*2**Math.min(attempt-1,4))*ROUTER_TASK_REMINDER_INTERVAL
+      if(prior&&(prior.state!=='consumed'&&!prior.sharedHold&&!prior.deliveryHold
+        ||!(now-Date.parse(prior.createdAt)>=delay)))continue
+      const id=attempt?key+':recheck:'+attempt:key
       enqueue(scope,id,{kind:'router.self-check',taskId:task.taskId,selfCheck:{occurrenceAt:new Date(now).toISOString(),
-        taskIds:[task.taskId],taskStateGap:{...gap,...prior?{previousReminderId:prior.id}:{},title:evidenceText(task.title,160)}}})
+        taskIds:[task.taskId],taskStateGap:{...gap,...prior?{rootReminderId:root.id,previousReminderId:prior.id,attempt}:{},title:evidenceText(task.title,160)}}})
       return [scope]
     }
     return []
@@ -2147,6 +2163,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||event?.conversationId!==a.conversationId
           ||event.state!=='pending'||event.sharedHold||event.deliveryHold)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const reminder=event.kind==='router.self-check'&&!!event.selfCheck?.taskReminder
+        const stateGap=event.kind==='router.self-check'&&event.taskId===task.taskId&&event.selfCheck?.taskStateGap
+        if(stateGap){
+          const current=taskStateGap(task,Math.max(Date.now(),Date.parse(event.selfCheck.occurrenceAt)))
+          if(!current||taskStateGapKey(current)!==taskStateGapKey(stateGap))fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
+        }
         if(reminder&&(!event.selfCheck.taskIds.includes(task.taskId)||!currentPlannedReview(event,task,externalProgress.followUp(task,a.conversationId))))
           fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(external){
@@ -2154,7 +2175,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }else if(incident){
           if(a.conversationId!==STANDALONE_SELF_CHECK_SCOPE||incident.taskId!==task.taskId||incident.sessionId!==task.sessionId||incident.inspectionKey!==task.inspection?.key
             ||!inspectionIsCurrent(task)||!task.inspection?.pending||a.kind!=='resume')fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
-        }else if(!reminder&&(event.kind!=='router.self-check.completed'||lookup?.state!=='completed'||lookup.conversationId!==a.conversationId
+        }else if(!stateGap&&!reminder&&(event.kind!=='router.self-check.completed'||lookup?.state!=='completed'||lookup.conversationId!==a.conversationId
           ||lookup.selfCheckEventId!==event.selfCheck?.requestEventId||!event.selfCheck?.taskIds.includes(a.taskId)
           ||!lookup.taskIds.includes(a.taskId)||!snap))fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const sources=(task.sourceRefs??[]).map(id=>read('sources',id,true))
@@ -2170,7 +2191,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!latest(source)||source.retracted||source.authorizationRevoked
           ||source.triageHold||source.archiveRestoreHold))fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(!(a.kind==='resume'&&a.sameGoal===undefined||a.kind==='reopen'&&a.sameGoal===true))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
-        const receipt=continuationReceipt(a,task,{evidence:external?externalProgress.observationIdentity(evidence)??event.id:undefined,
+        const receipt=continuationReceipt(a,task,{evidence:stateGap?taskStateGapKey(stateGap):external?externalProgress.observationIdentity(evidence)??event.id:undefined,
           inspection:incident?.inspectionKey})
         if(receipt.prior)return receipt.prior
         const reviewOrigin=lookup?.selfCheckEventId&&read('router_inbox',event.selfCheck?.round??lookup.selfCheckEventId,true)
@@ -2183,7 +2204,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(external&&!evidence.canContinue)fail('ROUTER_PROGRESS_CONTINUATION_SCOPE')
         if(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
           ||a.expectedContextRevision!==undefined&&a.expectedContextRevision!==(task.contextRevision??0)
-          ||!incident&&!external&&!reminder&&(snap.requirementRevision!==task.requirementRevision||snap.controlRevision!==task.controlRevision
+          ||!incident&&!external&&!reminder&&!stateGap&&(snap.requirementRevision!==task.requirementRevision||snap.controlRevision!==task.controlRevision
           ||snap.contextRevision!==(task.contextRevision??0)||snap.runSequence!==(task.runSequence??0)
           ||snap.status!==task.status||snap.leaseEpoch!==(task.leaseEpoch??0)))fail('DYNAMIC_TASK_REVISION_STALE')
         const pendingWakes=db.prepare("SELECT body FROM dynamic_wakes WHERE json_extract(body,'$.taskId')=?").all(task.taskId).map(row=>JSON.parse(row.body))
@@ -2195,7 +2216,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
         const resumeKey=hash([task.requirementRevision,task.contextRevision??0])
-        if(!inspected&&!external&&!receipt.planned&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
+        if(!stateGap&&!inspected&&!external&&!receipt.planned&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
         if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const continuation=optionalContinuation(a.continuation,event.id)
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
@@ -2225,7 +2246,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.self-check.resume',
           ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
             ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}:{}}}:{})},commandId)
-        if(!external)task.selfCheckResumeKey=resumeKey
+        if(!external&&!stateGap)task.selfCheckResumeKey=resumeKey
         saveTask(task)
         if(wakeId&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
         return receipt.record(changed({task,wakeId}))
@@ -3839,7 +3860,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const task=event.taskId?read('tasks',event.taskId,true):undefined
           const source=event.kind==='source.message'&&event.sourceId?read('sources',event.sourceId,true):undefined
           const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text
-          const title=typeof value==='string'&&!containsSecret(value)?value.replace(/\s+/g,' ').trim().slice(0,100):''
+          const title=typeof value==='string'&&!containsSecret(value)?value:''
           const kind=event.outcomeGapReview||event.selfCheck?.taskStateGap||event.selfCheck?.peerWaitGap||event.selfCheck?.taskReminder?.waitBindingGap
             ||event.selfCheck?.taskReminder?.assistanceGap?'ledger-gap'
             :event.selfCheck?.taskReminder?'reminder'

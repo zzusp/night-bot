@@ -124,7 +124,8 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
   put('tasks',id,{...task,...patch,taskId:id})
   if(follow!==null)saved.run(id,JSON.stringify({conversationId:'scope',taskVersion:[1,2,0],nextStep,...follow}))
  }
- add('a-past',{}, {nextStep:{...nextStep,expectedAt:old,waitKind:'reply',assistanceReceipt:{notificationId:'sent-receipt',recipientActorId:'supplier'},waitingFor:'等对方回复'}})
+ put('notifications','sent-receipt',{kind:'router-reply',state:'delivered',deliveredAt:old,payload:{conversationId:'scope',completionBinding:{taskId:'a-past',commandId:'done-a'},replyToActorId:'supplier'}})
+ add('a-past',{completion:{commandId:'done-a'}}, {nextStep:{...nextStep,expectedAt:old,waitKind:'reply',assistanceReceipt:{notificationId:'sent-receipt',recipientActorId:'supplier'},waitingFor:'等对方回复'}})
  add('b-current',{ownerActorId:'original-requester'}, {nextStep:{...nextStep,owner:'验收跟进人',estimated:true},deliveryAt:'2027-03-01T00:00:00.000Z',nextAt:'2027-02-01T00:00:00.000Z'})
  add('c-routed',{groupId:'work-group',metadata:{routerOwned:true}}, {})
  put('router_work_routes','c-routed',{conversationId:'scope'})
@@ -136,7 +137,8 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
   db.prepare('INSERT INTO dynamic_task_routine_review VALUES (?,?)').run(id,now)
   db.prepare('INSERT INTO dynamic_external_progress VALUES (?,?,?)').run(id,'scope',JSON.stringify({taskId:id,conversationId:'scope',actorId:'owner',taskVersion:id==='f-watch'?[1,2,0]:[1,2,1]}))
  }
- add('x-unsent-assistance',{}, {nextStep:{...nextStep,waitKind:'reply'}})
+ add('x-unsent-assistance',{completion:{commandId:'done-a'}}, {nextStep:{...nextStep,waitKind:'reply',assistanceReceipt:{notificationId:'sent-receipt',recipientActorId:'wrong-recipient'}}})
+ add('x-unbound-prerequisite',{}, {nextStep:{...nextStep,waitKind:'prerequisite'}})
  add('x-no-plan',{},null)
  add('x-time-only',{}, {nextStep:undefined,nextAt:future})
  add('x-stale',{}, {taskVersion:[1,2,3]})
@@ -175,7 +177,7 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  assert.equal(allTasks.find(task=>task.taskId==='f-watch').pendingFollowUp,undefined)
  assert.deepEqual(page({collection:'tasks',taskId:'b-current',archived:'all',limit:1}).items[0].followUpPlan,first.items[1].followUpPlan)
  assert.equal(page({collection:'tasks',taskId:'a-past',archived:'all',limit:1}).items[0].pendingFollowUp,true)
- for(const taskId of ['x-stale','x-unrelated','x-blank','x-time-only','x-delivered','x-unsent-assistance']){
+ for(const taskId of ['x-stale','x-unrelated','x-blank','x-time-only','x-delivered','x-unsent-assistance','x-unbound-prerequisite']){
   const item=page({collection:'tasks',taskId,archived:'all',limit:1}).items[0]
   assert.ok(item)
   assert.equal(item.followUpPlan,undefined,taskId)
