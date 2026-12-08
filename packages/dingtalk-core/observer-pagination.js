@@ -183,6 +183,7 @@ function pendingTaskFollowUp(db) {
     AND json_type(f.body,'$.nextStep.owner')='text' AND length(trim(${plan('nextStep.owner')})) BETWEEN 1 AND 200
     AND json_type(f.body,'$.nextStep.estimated') IN ('true','false')
     AND ${plan('nextStep.waitKind')} IN ('reply','prerequisite','scheduled')
+    AND (${plan('nextStep.waitKind')}<>'reply' OR json_type(f.body,'$.nextStep.assistanceReceipt.notificationId')='text')
     AND json_type(f.body,'$.nextStep.expectedAt')='text' AND julianday(${plan('nextStep.expectedAt')}) IS NOT NULL
     AND (${plan('nextStep.expectedAt')} > ${reviewed} OR
       (${plan('nextStep.waitKind')} IS NOT 'reply' AND json_type(f.body,'$.nextAt')='text' AND julianday(${plan('nextAt')}) IS NOT NULL AND ${plan('nextAt')} > ${reviewed}))`
