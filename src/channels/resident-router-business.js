@@ -698,7 +698,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           ||Object.keys(args).some(key=>!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
         const event=inSelfCheck
-          ?admitted.find(item=>item.id===args.selfCheckEventId&&(item.kind==='router.self-check'&&item.taskId===args.taskId&&(item.selfCheck?.taskStateGap
+          ?admitted.find(item=>(item.id===args.selfCheckEventId||args.selfCheckEventId===undefined&&item.selfCheck?.taskStateGap)&&(item.kind==='router.self-check'&&item.taskId===args.taskId&&(item.selfCheck?.taskStateGap
             ||item.selfCheck?.taskReminder&&!item.selfCheck.taskReminderStale)
             ||item.kind==='router.self-check.completed'&&item.lookupResult?.state==='completed'&&item.lookupResult.snapshots?.some(row=>row.taskId===args.taskId)))
           :admitted.find(item=>item.kind==='task.inspection'&&item.taskId===args.taskId)

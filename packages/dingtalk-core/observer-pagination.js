@@ -175,7 +175,7 @@ function pendingTaskFollowUp(db) {
       AND ${dep('archiveRestoreHold')} IS NOT 1 AND ${dep('requirementRevision')}=${field('requirementRevision')}
       AND ${dep('controlRevision')}=${field('controlRevision')} AND ${dep('arrangementRevision')}=coalesce(${field('arrangementRevision')},1))`:'0'
  const notice=name=>"json_extract(n.body,'$."+name+"')"
- const proof=name=>plan('nextStep.assistanceReceipt.'+name)
+ const proof=name=>`CASE WHEN json_type(f.body,'$.nextStep.assistanceReceipt')='object' THEN ${plan('nextStep.assistanceReceipt.'+name)} ELSE ${plan(name==='notificationId'?'assistanceExpectedNotificationId':'nextStep.assistanceIntent.recipientActorId')} END`
  const recipient=`(${notice('payload.replyToActorId')}=${proof('recipientActorId')}
     OR EXISTS(SELECT 1 FROM json_each(n.body,'$.payload.recipientActorIds') WHERE value=${proof('recipientActorId')}))`
  const assisted=`EXISTS(SELECT 1 FROM dynamic_notifications n WHERE n.id=${proof('notificationId')}

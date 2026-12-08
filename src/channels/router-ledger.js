@@ -2164,10 +2164,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||event.state!=='pending'||event.sharedHold||event.deliveryHold)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const reminder=event.kind==='router.self-check'&&!!event.selfCheck?.taskReminder
         const stateGap=event.kind==='router.self-check'&&event.taskId===task.taskId&&event.selfCheck?.taskStateGap
-        if(stateGap){
-          const current=taskStateGap(task,Math.max(Date.now(),Date.parse(event.selfCheck.occurrenceAt)))
-          if(!current||taskStateGapKey(current)!==taskStateGapKey(stateGap))fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
-        }
+        if(stateGap&&(reminderVersion(task).some((part,i)=>part!==stateGap.version?.[i])||stateGap.run!==(task.runSequence??0)
+          ||stateGap.lease!==(task.leaseEpoch??0)))fail('DYNAMIC_TASK_REVISION_STALE')
         if(reminder&&(!event.selfCheck.taskIds.includes(task.taskId)||!currentPlannedReview(event,task,externalProgress.followUp(task,a.conversationId))))
           fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(external){
@@ -2215,8 +2213,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
-        const resumeKey=hash([task.requirementRevision,task.contextRevision??0])
-        if(!stateGap&&!inspected&&!external&&!receipt.planned&&task.selfCheckResumeKey===resumeKey)fail('ROUTER_SELF_CHECK_ALREADY_RESUMED')
         if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const continuation=optionalContinuation(a.continuation,event.id)
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
@@ -2246,7 +2242,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.self-check.resume',
           ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
             ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}:{}}}:{})},commandId)
-        if(!external&&!stateGap)task.selfCheckResumeKey=resumeKey
         saveTask(task)
         if(wakeId&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
         return receipt.record(changed({task,wakeId}))
