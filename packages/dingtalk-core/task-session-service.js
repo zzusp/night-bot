@@ -2917,7 +2917,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       const page = await query('observer.page', { collection: 'tasks', ...options })
       if (options.summary) return page
       const titles = new Map()
-      const reviewIds=page.items.filter(task=>!task.pendingFollowUp&&['completed','interrupted'].includes(task.state)).map(task=>task.taskId)
+      const reviewIds=page.items.filter(task=>!task.archivedAt&&!task.pendingFollowUp&&['completed','interrupted'].includes(task.state)).map(task=>task.taskId)
       const reviewing=new Set(reviewIds.length?await query('router.task-review-status',{taskIds:reviewIds}):[])
       return { ...page, items: page.items.map(task => ({ ...task, ...reviewing.has(task.taskId)?{pendingReview:true}:{}, topicRefs: taskTopicRefs(task, titles), inputVersion: task.requirementRevision,
         controlState: task.control, waitingReason: task.sessionFailure?.code === 'TASK_SESSION_DRAIN_FAILED' ? '执行会话排空失败，等待核实未决作业或副作用。' : task.state === 'waiting' ? task.lastDecision?.summary ?? '' : '',
