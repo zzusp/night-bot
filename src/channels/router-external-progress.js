@@ -1,3 +1,4 @@
+import {reportToolEffect} from '../runtime/tool-effect-feedback.js'
 import {purposeReplyId} from './router-task-context.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {availableParallelism} from 'node:os'
@@ -262,7 +263,10 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
       if(!record.collaborators?.some(person=>person.actorId===proof.recipientActorId&&person.name===record.nextStep.owner)
         ||prior?.nextStep?.assistanceIntent&&(![prior.assistanceExpectedNotificationId,purposeReplyId(prior.assistanceExpectedNotificationId,'assistance-request')].includes(proof.notificationId)
           ||prior.nextStep.assistanceIntent.recipientActorId!==proof.recipientActorId)
-        ||!assistanceReceiptValid?.(task,a.conversationId,proof,hash(prior?.nextStep?.assistanceReceipt??null)!==hash(proof)))fail('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED')
+        ||!assistanceReceiptValid?.(task,a.conversationId,proof,hash(prior?.nextStep?.assistanceReceipt??null)!==hash(proof))){
+        const code='ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'
+        throw reportToolEffect(Object.assign(new Error(code),{code}),'not-executed')
+      }
     }
     setFollowUp(task.taskId,record)
     return changed({taskId:task.taskId,reassessAt:record.nextAt??null,deliveryAt:record.deliveryAt??null,...record.nextStep?{nextStep:record.nextStep}:{},...record.collaborators!==undefined?{collaborators:record.collaborators}:{},...record.deliveryAtEstimated===true&&record.deliveryAt?{deliveryAtEstimated:true}:{}})

@@ -1,3 +1,4 @@
+import {reportToolEffect} from '../runtime/tool-effect-feedback.js'
 import {sourceHistoryParameters,currentSourceParameters} from './source-history.js'
 import {readRouterInbox} from './router-inbox-history.js'
 import {GLOBAL_ROUTER_SCOPE,residentOperationId} from './router-identity.js'
@@ -27,6 +28,7 @@ import {peerRoles} from '../tasks/peer-work.js'
 import {scopeOf} from '../native-scope.js'
 
 const fail=code=>{throw Object.assign(new Error(code),{code})}
+const refusedRead=code=>{throw reportToolEffect(Object.assign(new Error(code),{code}),'not-executed')}
 // Router checks omitted history before it decides to notify; the Host does not gate sends on read receipts.
 const outcomeSourceCoverageRule='准备主动对外回报任务结果（包括通知协作者）前，先核对该 outcomeEventId 的回报约定。sourceHistory 存在就用 resident_task_query(detail=outcome-sources, outcomeEventId, offset) 从 nextOffset 起逐页核对，直到 nextOffset 为 null；不能凭首尾预览认定中间没有约定。遇到 textTruncated，用 resident_source_get 核对同一 sourceId 和版本的原文；消息已被替换时，不把任务未接纳的新版本当成回报约定。以最新仍有效的约定判断是否回报。明确只续办或等待、不对外回报时，不必为了本轮而翻历史。'
 const selfCheckOutcomeRule='自检发现确需对外回报或请人协助时，先用 resident_task_query(detail=outcome-sources, selfCheckEventId, taskId) 核对原任务的回报约定，再决定是否发。原交办在 original，补充按时间顺序返回；从 nextOffset 继续读到 null，任务版本变动则从头核对。textTruncated 用 resident_source_get 回查同一版本原文。对照最新仍有效的约定；继续推进、等待或结清内部任务不必翻查。'
@@ -525,17 +527,17 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(args.selfCheckEventId!==undefined){
           const check=events.find(row=>row.id===args.selfCheckEventId&&selfCheckEvent(row)&&row.state==='pending'
             &&row.selfCheck?.taskIds?.includes(args.taskId))
-          if(!check||args.outcomeEventId!==undefined||!args.taskId)fail('ROUTER_TASK_FORBIDDEN')
+          if(!check||args.outcomeEventId!==undefined||!args.taskId)refusedRead('ROUTER_TASK_FORBIDDEN')
           const task=await query('task.get',{taskId:args.taskId})
           const original=task&&await selfScope(task)===conversationId&&await outcomeOriginal(task)
-          if(!original)fail('ROUTER_TASK_FORBIDDEN')
+          if(!original)refusedRead('ROUTER_TASK_FORBIDDEN')
           const {items,nextOffset,original:initial}=await outcomeReplySourcePage(query,conversationId,task,task,original,{...args,includeOriginal:true})
           await current(exec)
           return {taskId:task.taskId,requirementRevision:task.requirementRevision,contextRevision:task.contextRevision??0,items,nextOffset,...initial?{original:initial}:{}}
         }
         const event=events.find(row=>row.taskEventId===args.outcomeEventId&&pendingOutcome(row))
         const target=event&&await textOutcomeTarget(event)
-        if(!target||args.taskId!==undefined&&args.taskId!==target.task.taskId)fail('ROUTER_TASK_FORBIDDEN')
+        if(!target||args.taskId!==undefined&&args.taskId!==target.task.taskId)refusedRead('ROUTER_TASK_FORBIDDEN')
         const result=await outcomeReplySourcePage(query,conversationId,target.task,target.event,target.original,args)
         await current(exec)
         return result
@@ -547,13 +549,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(!targetScope&&conversationId===STANDALONE_SELF_CHECK_SCOPE&&task&&selfCheckTaskScope(task)===conversationId
           &&(await currentEvents(exec.agent)).some(row=>selfCheckEvent(row)&&!row.deliveryHold&&row.selfCheck.taskIds?.includes(task.taskId)))
           targetScope=conversationId
-        if(!targetScope)fail('ROUTER_TASK_FORBIDDEN')
+        if(!targetScope)refusedRead('ROUTER_TASK_FORBIDDEN')
         if(targetScope!==conversationId){
           const events=binding.global?(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message'&&event.directRouter):[]
           if(!events.length
-            ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))fail('ROUTER_TASK_FORBIDDEN')
+            ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))refusedRead('ROUTER_TASK_FORBIDDEN')
         }
-        if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')fail('ROUTER_TASK_FORBIDDEN');return result}
+        if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')refusedRead('ROUTER_TASK_FORBIDDEN');return result}
         const dependencyRead=await query('router.dependencies',{conversationId:targetScope,taskId:args.taskId,...args.detail==='full'?{includeCompletionEvidence:true}:{}})
         const dependencies=Array.isArray(dependencyRead)?dependencyRead:dependencyRead.dependencies
         const timing=externalProgress?await query('router.external-progress.timing',{conversationId:targetScope,taskId:args.taskId}):undefined
@@ -601,7 +603,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       execute:async(args,exec)=>{
         if((args.sourceId===undefined)!==(args.messageVersion===undefined)||(args.textOffset!==undefined||args.progressCursor!==undefined)&&!args.sourceId||!args.conversation&&args.sourceId)fail('ROUTER_ARGUMENT_INVALID')
         const events=await currentEvents(exec.agent)
-        if(!events.some(event=>event.kind==='source.message'&&event.sourceId===args.requestSourceId&&event.messageVersion===args.requestMessageVersion))fail('ROUTER_SOURCE_FORBIDDEN')
+        if(!events.some(event=>event.kind==='source.message'&&event.sourceId===args.requestSourceId&&event.messageVersion===args.requestMessageVersion))refusedRead('ROUTER_SOURCE_FORBIDDEN')
         const requester=await learningSource({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
         const scopedArgs=!args.conversation&&(!args.author||!args.keyword)?{...args,conversation:requester.groupId}:args
         const result=await readRouterInbox({channels:agentCtx.get('channels'),query,conversationId,requester,args:scopedArgs,excludeSourceIds:events.map(event=>event.sourceId).filter(Boolean)})

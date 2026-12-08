@@ -1,3 +1,4 @@
+import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {routerSessionView,taskSessionView,globalRouterSessionView} from '../packages/web-console/server/session-view.js'
 import test from 'node:test'
@@ -3489,7 +3490,10 @@ test('mixed Router batch reads an exact prior task in its original scope without
  assert.equal((await read('full')).task,task)
  assert.deepEqual(reads.map(([,scope])=>scope),Array(5).fill('original-room'))
  events=[{...message,kind:'operator.message'}]
- await assert.rejects(read('full'),/ROUTER_TASK_FORBIDDEN/)
+ const requireNoEffect=code=>error=>error.code===code&&reportedToolEffect(error)==='not-executed'
+ await assert.rejects(read('full'),requireNoEffect('ROUTER_TASK_FORBIDDEN'))
+ await assert.rejects(toolsByName.get('resident_inbox_query').execute({requestSourceId:'missing',requestMessageVersion:1},exec),
+   requireNoEffect('ROUTER_SOURCE_FORBIDDEN'))
  events=[message];stale=true
  await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)
  assert.equal(reads.length,5)
