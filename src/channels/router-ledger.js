@@ -1360,6 +1360,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   }
   const followUpStepId=step=>digest([step.action,step.owner,step.waitKind??null,step.waitingFor??null,...step.assistanceIntent?[step.assistanceIntent]:[],...step.assistanceReceipt?[step.assistanceReceipt]:[]])
   const dueContinuationId=(event,taskId)=>`router-follow-up-action:${hash([event.id,taskId])}`
+  function acceptedEventInput(event,task){
+    return read('router_actions',dueContinuationId(event,task.taskId),true)
+      ||event.kind==='router.schedule'&&event.continuations?.count>0
+      ||task.metadata?.routerOutcomeContinuation?.eventId===event.id
+  }
+  function recordEventInput(event,task,operationId,wakeId){
+    if(event&&wakeId&&read('wakes',wakeId,true)?.taskId===task.taskId)
+      write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId})
+  }
   function settleDueFollowUp(event,root,decision){
     const task=read('tasks',root.taskId,true),plan=externalProgress.followUp(task,event.conversationId)
     const current=reminderStep(task,plan)
@@ -2207,6 +2216,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const stateGap=event.kind==='router.self-check'&&event.taskId===task.taskId&&event.selfCheck?.taskStateGap
         if(stateGap&&a.useCurrentTask!==true&&(reminderVersion(task).some((part,i)=>part!==stateGap.version?.[i])||stateGap.run!==(task.runSequence??0)
           ||stateGap.lease!==(task.leaseEpoch??0)))fail('DYNAMIC_TASK_REVISION_STALE')
+        if(taskInputEventMatches(external?{...event,externalProgress:progress}:event,task.taskId)&&acceptedEventInput(event,task))
+          return changed({task,status:'already-continued'})
         if(reminder&&(!event.selfCheck.taskIds.includes(task.taskId)||a.useCurrentTask!==true&&!currentPlannedReview(event,task,externalProgress.followUp(task,a.conversationId))))
           fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         if(external){
@@ -2271,9 +2282,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const historical=event.selfCheck?.historicalReview&&historicalReviewItem(event,task)
           const result=reduce('task.reopen',{...args,sameGoal:true},commandId,{routerScheduling:true})
           if(historical)commitHistoricalDecision(historical,'reopened')
+          recordEventInput(event,task,a.operationId,'wake:'+commandId)
           return receipt.record(result)
         }
-        if(incident)return receipt.record(reduce('task.control',{...args,control:'active'},commandId,{routerScheduling:true}))
+        if(incident){
+          const result=reduce('task.control',{...args,control:'active'},commandId,{routerScheduling:true})
+          recordEventInput(event,task,a.operationId,'wake:'+commandId)
+          return receipt.record(result)
+        }
         // Keep the accepted dependency evidence bound to the same control revision.
         if(inspected){
           if(task.effectReconciliations?.some(row=>row.state==='prepared'))fail('TASK_EFFECT_RECONCILIATION_PENDING')
@@ -2284,7 +2300,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
             ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}:{}}}:{})},commandId)
         saveTask(task)
-        if(wakeId&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
+        recordEventInput(event,task,a.operationId,wakeId)
         return receipt.record(changed({task,wakeId}))
       })
     }
@@ -2568,7 +2584,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const operationId='schedule-continue:'+hash([event.id,required(a.operationId)])
       return operation({...a,operationId},()=>{
         if(!(a.kind==='resume'&&a.sameGoal===undefined||a.kind==='reopen'&&a.sameGoal===true))fail('ROUTER_SCHEDULE_ACTION_FORBIDDEN')
-        if(event.continuations?.taskInputOperationId&&!a.outcomeEventId)return changed({task,status:'already-continued'})
+        const inputEvent=a.outcomeEventId===undefined?event:read('router_inbox',a.outcomeEventId,true)
+        if(a.outcomeEventId===undefined?event.continuations?.taskInputOperationId:inputEvent?.taskId===task.taskId&&acceptedEventInput(inputEvent,task))
+          return changed({task,status:'already-continued'})
         const receipt=continuationReceipt({...a,operationId},task)
         if(receipt.prior)return receipt.prior
         // An occurrence processed on an older version already has a receipt
@@ -2601,6 +2619,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         event.continuations={...event.continuations,count:(event.continuations?.count??0)+1,lastAccepted:{kind:a.kind,at:new Date().toISOString(),
           runSequence:result.result.task.runSequence,requirementRevision:result.result.task.requirementRevision}}
         write('router_inbox',event)
+        recordEventInput(inputEvent,task,operationId,result.result.wakeId??'wake:'+commandId)
         return receipt.record(result)
       })
     }
@@ -3044,7 +3063,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||(internal?(source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId):
             (source.groupId!==a.conversationId||message?.state!=='pending'||message.sharedHold||message.deliveryHold)))
           fail('ROUTER_TASK_INPUT_SCOPE')
-        if(event?.kind==='router.schedule'&&event.continuations?.count>0)return changed({task,status:'already-continued'})
+        if(event&&acceptedEventInput(event,task))return changed({task,status:'already-continued'})
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'
         if(reopening&&(internal&&(taskGoalDelivered(task)||currentEvent.kind==='router.external-progress.completed'
             &&!(watchId===undefined&&currentEvent.externalProgress?.reassessment?.taskId===task.taskId&&currentEvent.externalProgress.reassessment.canContinue)
@@ -3078,7 +3097,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             at:new Date().toISOString(),runSequence:result.result.task.runSequence,requirementRevision:result.result.task.requirementRevision}}
           write('router_inbox',event)
         }
-        if(wakeId&&event&&dueFollowUpRoot(event)?.taskId===task.taskId)write('router_actions',{id:dueContinuationId(event,task.taskId),taskId:task.taskId,eventId:event.id,wakeId,operationId:a.operationId})
+        recordEventInput(event,task,a.operationId,wakeId)
         taskEvent({id:'task-changed:'+commandId,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,
           ...internal?{}:{sourceId:source.sourceId,messageVersion:source.version}})
         return changed({...result.result,...wakeId?{wakeId}:{}})
@@ -3086,11 +3105,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')
       if(!['task.supplement','task.resume','task.revise','task.reopen','task.control','task.arrange'].includes(a.kind))fail('ROUTER_TASK_ACTION_INVALID')
-      let outcomeContinuation,continuationOutcome
+      let outcomeContinuation,continuationOutcome,continuationEvent
       // The Router tool verifies admission before forwarding a structured note.
       if(a.continuation&&typeof a.continuation==='object'){
         const row=read('router_inbox',required(a.continuation.eventId),true)
         const event=row?.taskEventId&&readEvent(row.taskEventId)
+        if(row?.conversationId===a.conversationId&&taskInputEventMatches(row,task.taskId)&&acceptedEventInput(row,task))
+          return changed({task,status:'already-continued'})
+        continuationEvent=row
         if(a.kind!=='task.reopen'||a.sameGoal!==true||a.inputSource!==false||a.handoff!==undefined||a.action.request!==undefined
           ||a.action.milestone!==undefined||!task.drained||task.recovering||task.control!=='active'||taskGoalDelivered(task)
           ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
@@ -3175,6 +3197,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(reuseConversations.length)result.result.reuseConversations=reuseConversations
       }
       taskEvent({id:`task-changed:${commandId}`,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,sourceId:source.sourceId,messageVersion:source.version})
+      if(continuationEvent)recordEventInput(continuationEvent,task,a.operationId,'wake:'+commandId)
       return receipt?receipt.record(result):result
     })
     if(kind==='router.dependency-recheck.enqueue'){

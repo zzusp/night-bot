@@ -3794,3 +3794,40 @@ for(const newerFirst of [true,false])test('a timed occurrence is accepted once a
  assert.equal((await f.query('router.schedule-tasks',{...scope,eventId})).continuations.count,1)
  assert.equal((await f.query('task.get',{taskId})).sessionId,original.sessionId)
 })
+for(const kind of ['review','external'])for(const newerFirst of [true,false])test('one durable task input per internal event: '+kind+' '+newerFirst,async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a',{result:{action:'blocked',summary:'Waiting for a verified candidate'}})
+ const taskId='a',d=await f.query('task.get',{taskId}),now=Date.now(),at=new Date(now).toISOString()
+ const {requirementRevision,controlRevision,contextRevision=0,runSequence=0,leaseEpoch=0,status}=d
+ let eventId,watchId
+ if(kind==='review'){
+   await registerRoutineDue(f,[taskId],now)
+   const reminder=(await f.query('router.inbox',scope)).find(row=>row.selfCheck?.taskIds?.includes(taskId))
+   const {lookup}=(await f.command('router.lookup.submit',{...scope,selfCheckEventId:reminder.id,taskIds:[taskId],operationId:'find-evidence'})).result
+   const {event}=(await f.command('router.lookup.complete',{...scope,lookupId:lookup.id,status:'completed',summary:'New evidence',limitations:[],
+     snapshots:[{taskId,status,requirementRevision,controlRevision,contextRevision,runSequence,leaseEpoch}]})).result
+   eventId=event.id
+ }else{
+   const invoke=(action,args)=>f.command('router.external-progress.'+action,{...scope,...args})
+   const {watch}=(await invoke('put',{taskId,key:'ready',taskVersion:[requirementRevision,controlRevision,contextRevision],
+     reader:'fixture-reader',target:'candidate',waitingFor:'A valid candidate',nextAt:at,expectedRevision:0})).result
+   watchId=watch.id
+   const [flight]=(await invoke('claim',{watchIds:[watchId],now:at,nextAt:new Date(now+60000).toISOString(),retryAt:new Date(now+1000).toISOString(),notifyFailureAfter:2})).result.flights
+   await invoke('finish',{flightId:flight.id,now:at,status:'complete',cursor:'valid-v2',evidence:'Candidate now valid'})
+   await invoke('drain',{flightId:flight.id,now:at})
+   eventId=(await f.query('router.inbox',scope)).find(row=>row.kind==='router.external-progress.completed').id
+ }
+ const next=()=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,
+   operationId:'new-task-input',action:{taskId},taskInput:{text:'Continue with the now-verified candidate.',eventId,...watchId?{watchId}:{}}})
+ const old=()=>f.command('router.self-check.continue',{...scope,taskId,eventId,kind:'reopen',sameGoal:true,useCurrentTask:true,
+   operationId:'old-task-input',...watchId?{watchId}:{}})
+ await (newerFirst?next():old())
+ await f.complete(taskId)
+ await f.reopen()
+ const wakes=await f.query('wake.list',{taskId})
+ const second=await (newerFirst?old():next())
+ assert.equal(second.result.status,'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
+ assert.equal((await f.query('task.get',{taskId})).status,'completed')
+})
