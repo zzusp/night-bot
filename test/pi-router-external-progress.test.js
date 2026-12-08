@@ -336,7 +336,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
  const fixtureReview=new Date(Date.now()-1000).toISOString()
  let originalFinished=false,continuation,planned=false,reply,originalSource
  let completionCommandId,closedRounds=0,helperReceipt
- const h=await residentRouterHost(t,body=>{
+ const h=await residentRouterHost(t,async body=>{
   const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
   if(!input&&!body.tools?.some(tool=>tool.function.name==='resident_router_settle')){
    const work=workInput(body)
@@ -382,7 +382,8 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
    return settle()
   }
   if(row.kind==='router.external-progress.completed'){
-   if(last==='resident_task_close')return restartOnly
+   if(last==='resident_task_close'||helperReceipt?.eventId===row.id&&row.externalProgress.internalWorkTaskId===undefined
+     &&(await h.query('task.get',{taskId:helper}))?.status==='closed')return restartOnly
     ?call('resident_router_settle',{operationId:'keep-parent-after-internal-review',eventIds:[row.id],followUpDecisions:[
       {eventId:row.id,decision:'waiting',reason:'The isolated proof is recorded; the original candidate still requires its real acceptance.'}]})
     :settle()
