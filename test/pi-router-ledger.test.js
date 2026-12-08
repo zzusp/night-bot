@@ -49,6 +49,7 @@ test('Router inbox projects global unfinished entries without payloads',async t=
       {id:'waiting',conversationId:'room-a',operator:{text:'Follow up on candidate'}},
       {id:'active',conversationId:'room-b',operator:{text:'Current request'}},
       {id:'consumed',conversationId:'room-c',state:'consumed',operator:{text:'Finished request'}},
+      {id:'not-ready',conversationId:'room-c',kind:'router.self-check.completed',selfCheck:{readyAt:Date.now()+60000}},
     ])insert.run(entry.id,JSON.stringify({eventId:entry.id,state:'pending',kind:'operator.message',createdAt:'2026-12-08T07:00:00.000Z',...entry}))
   }finally{db.close()}
   const page=await f.query('router.inbox-summary',{offset:0,limit:2,processingEventIds:['active','consumed']})
