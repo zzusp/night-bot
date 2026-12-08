@@ -141,6 +141,8 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  add('x-unbound-prerequisite',{}, {nextStep:{...nextStep,waitKind:'prerequisite'}})
  put('notifications','intent-receipt',{kind:'cross-channel-reply',state:'delivered',deliveredAt:old,payload:{crossChannelRequest:{conversationId:'scope',effectId:'task-completed:done-f'},channelDestination:{type:'chat'},actorId:'supplier'}})
  add('g-sent-intent',{completion:{commandId:'done-f'}}, {assistanceExpectedNotificationId:'intent-receipt',nextStep:{...nextStep,waitKind:'reply',assistanceIntent:{recipientActorId:'supplier'}}})
+ put('notifications','file-delivery',{kind:'cross-channel-reply',state:'delivered',deliveredAt:old,payload:{crossChannelRequest:{conversationId:'scope',effectId:'task-completed:done-file'},channelDestination:{type:'chat-room'},recipientActorIds:['supplier'],crossChannelFileSelection:{taskId:'x-file-not-assistance'}}})
+ add('x-file-not-assistance',{completion:{commandId:'done-file'}}, {assistanceExpectedNotificationId:'file-delivery',nextStep:{...nextStep,waitKind:'reply',assistanceIntent:{recipientActorId:'supplier'}}})
  add('x-no-plan',{},null)
  add('x-time-only',{}, {nextStep:undefined,nextAt:future})
  add('x-stale',{}, {taskVersion:[1,2,3]})
@@ -179,7 +181,7 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  assert.equal(allTasks.find(task=>task.taskId==='f-watch').pendingFollowUp,undefined)
  assert.deepEqual(page({collection:'tasks',taskId:'b-current',archived:'all',limit:1}).items[0].followUpPlan,first.items[1].followUpPlan)
  assert.equal(page({collection:'tasks',taskId:'a-past',archived:'all',limit:1}).items[0].pendingFollowUp,true)
- for(const taskId of ['x-stale','x-unrelated','x-blank','x-time-only','x-delivered','x-unsent-assistance','x-unbound-prerequisite']){
+ for(const taskId of ['x-stale','x-unrelated','x-blank','x-time-only','x-delivered','x-unsent-assistance','x-unbound-prerequisite','x-file-not-assistance']){
   const item=page({collection:'tasks',taskId,archived:'all',limit:1}).items[0]
   assert.ok(item)
   assert.equal(item.followUpPlan,undefined,taskId)

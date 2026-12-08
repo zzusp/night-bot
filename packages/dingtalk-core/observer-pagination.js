@@ -176,8 +176,8 @@ function pendingTaskFollowUp(db) {
       AND ${dep('controlRevision')}=${field('controlRevision')} AND ${dep('arrangementRevision')}=coalesce(${field('arrangementRevision')},1))`:'0'
  const notice=name=>"json_extract(n.body,'$."+name+"')"
  const proof=name=>`CASE WHEN json_type(f.body,'$.nextStep.assistanceReceipt')='object' THEN ${plan('nextStep.assistanceReceipt.'+name)} ELSE ${plan(name==='notificationId'?'assistanceExpectedNotificationId':'nextStep.assistanceIntent.recipientActorId')} END`
- const recipient=`(${notice('payload.replyToActorId')}=${proof('recipientActorId')}
-    OR EXISTS(SELECT 1 FROM json_each(n.body,'$.payload.recipientActorIds') WHERE value=${proof('recipientActorId')}))`
+ const listedRecipient=`EXISTS(SELECT 1 FROM json_each(n.body,'$.payload.recipientActorIds') WHERE value=${proof('recipientActorId')})`
+ const recipient=`(${notice('payload.replyToActorId')}=${proof('recipientActorId')} OR ${listedRecipient})`
  const assisted=`EXISTS(SELECT 1 FROM dynamic_notifications n WHERE n.id=${proof('notificationId')}
     AND ${notice('state')}='delivered' AND json_type(n.body,'$.deliveredAt')='text' AND ${notice('payload.atAll')} IS NOT 1
     AND ((${notice('kind')}='router-reply' AND ${notice('payload.conversationId')}=${plan('conversationId')}
@@ -185,8 +185,9 @@ function pendingTaskFollowUp(db) {
       AND ${notice('payload.completionBinding.commandId')}=${field('completion.commandId')} AND ${recipient})
       OR (${notice('kind')}='cross-channel-reply' AND ${notice('payload.crossChannelRequest.conversationId')}=${plan('conversationId')}
       AND ${notice('payload.crossChannelRequest.effectId')}=('task-completed:'||${field('completion.commandId')})
+      AND coalesce(${notice('payload.artifact')},0)=0 AND coalesce(${notice('payload.crossChannelFileSelection')},0)=0
       AND (${notice('payload.channelDestination.type')}='chat' AND ${notice('payload.actorId')}=${proof('recipientActorId')}
-        OR ${notice('payload.channelDestination.type')}='chat-room' AND ${recipient}))))`
+        OR ${notice('payload.channelDestination.type')}='chat-room' AND ${listedRecipient}))))`
  const currentPlan=`FROM dynamic_task_progress_followup f JOIN dynamic_tasks t ON t.id=f.task_id
    WHERE f.task_id=i.id AND ${field('control')}='active' AND ${field('drained')}=1 AND ${field('recovering')} IS NOT 1
     AND ${field('archiveRestoreHold')} IS NOT 1 AND ${field('archiveRestore.reviewRequired')} IS NOT 1
