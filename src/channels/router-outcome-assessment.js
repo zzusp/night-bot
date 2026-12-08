@@ -2,7 +2,7 @@ import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {containsSecret} from '../memory/format.js'
 import {memoryScope} from '../memory/scope.js'
-import {relatedMemoryHints,reviewMemoryClues,sharedDecisionMemory} from '../memory/recall-hints.js'
+import {relatedDecisionMemoryHints,reviewMemoryClues,sharedDecisionMemory} from '../memory/recall-hints.js'
 import {readTemperature,memoryTemperatureId} from '../memory/temperature.js'
 import {readRouterPrinciples} from '../settings/execution-principles.js'
 
@@ -23,7 +23,7 @@ async function reviewMemory(store,evidence,signal){
   const {entries}=await store.index(scope,{renderMarkdown:false})
   const temperature=await readTemperature(store)
   const eligible=entries.filter(row=>sharedDecisionMemory(row)&&temperature?.manual?.[memoryTemperatureId(row.id)]?.state!=='cold')
-  return (await Promise.all(relatedMemoryHints(eligible,clues).map(async row=>{
+  return (await Promise.all(relatedDecisionMemoryHints(eligible,clues).map(async row=>{
    try{
     signal.throwIfAborted()
     const {entries:[entry]}=await store.read(scope,{path:row.path,includeSources:false})

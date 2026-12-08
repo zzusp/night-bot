@@ -301,8 +301,10 @@ test('shared acceptance policy is discoverable in Router messages, Work and retu
   summary:'UAT 测试验证使用现有数据库等中间件；自建 PostgreSQL、Redis 等须事先获负责人授权。',
   path:'categories/preferences/entries/shared-uat.md'}
  const other={...policy,id:'private',key:'private',path:'categories/preferences/entries/private.md',subject:{kind:'actor',actor:'another'}}
+ const experience={...policy,id:'import-experience',key:'import-experience',topic:'experience',title:'数据导入的数据库写入和错误回滚',
+  summary:'UAT 测试验证导入功能，检查数据库写入和错误回滚。',path:'categories/experience/entries/import-experience.md'}
  memory.notices=new Map();memory.actorId=()=> 'actor';memory.provenance=({task})=>({taskId:task.taskId})
- memory.store={directory:()=>'.',now:Date.now,index:async()=>({revision:1,entries:[policy,other]})}
+ memory.store={directory:()=>'.',now:Date.now,index:async()=>({revision:1,entries:[policy,other,experience]})}
  const getPrompt=async(header,messages,subjects=[])=>{
   actor.piSession={sessionManager:{getEntries:()=>[{customType:'night.header',data:{header}}]}}
   memory.bindRecallSources(actor,async()=>subjects)
