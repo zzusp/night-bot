@@ -3768,3 +3768,29 @@ test('new task input cannot revive delivered, uncertain or explicitly stopped Wo
  assert.equal(task.status,'active')
  assert.equal(task.currentInput.sourceId,'actual-owner-request')
 })
+for(const newerFirst of [true,false])test('a timed occurrence is accepted once across both task input paths: '+newerFirst,async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const taskId='a',scheduleId='occurrence-dedup'
+ await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind'})
+ const claim=(await f.command('task.claim',{taskId})).result
+ await f.command('task.wait',{binding:claim.binding,action:'wait',summary:'Wait for next observation',evidence:[],limitations:[]})
+ await f.command('wake.ack',{binding:claim.binding,wakeIds:claim.wakeIds})
+ await f.command('task.drained',{binding:claim.binding})
+ const {result:{eventId}}=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:new Date(Date.now()+1000).toISOString(),instruction:'Check again'})
+ const original=(await f.query('task.get',{taskId}))
+ const next=()=>f.command('router.task-action',{...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,
+    operationId:'new-input',action:{taskId},taskInput:{eventId,text:'Check the currently deployed candidate.'}})
+ const old=(reopen=false)=>f.command('router.schedule.continue',{...scope,eventId,taskId,kind:reopen?'reopen':'resume',
+   ...reopen?{sameGoal:true}:{},operationId:'old-input',useCurrentTask:true})
+ const first=await (newerFirst?next():old())
+ assert.ok(first.result.wakeId)
+ await f.complete(taskId)
+ const wakes=await f.query('wake.list',{taskId})
+ const second=await (newerFirst?old(true):next())
+ assert.equal((await f.query('task.get',{taskId})).status,'completed')
+ assert.equal(second.result.status,'already-continued')
+ assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
+ assert.equal((await f.query('router.schedule-tasks',{...scope,eventId})).continuations.count,1)
+ assert.equal((await f.query('task.get',{taskId})).sessionId,original.sessionId)
+})
