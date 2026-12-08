@@ -271,7 +271,7 @@ test('Router closes an internal investigation with its actual result without clo
    return {tool:'resident_task_plan',args:{operationId:'plan-'+event.source.messageId,sourceId:event.sourceId,messageVersion:event.messageVersion,dependencies:[],tasks:[{
     taskId:event.source.messageId,title:'Investigate',objective:'Check a fixture fact',requirements:[],handoff:'Report the verified fact.',
     workRole:'investigation',reportsFinal:!internal,...internal?{internalReview:true}:{},
-    ...event.source.messageId==='linked-internal'?{internalReviewOf:{taskId:'explicit',taskVersion:[1,1,0]}}:{}
+    ...event.source.messageId==='linked-internal'?{internalReviewOf:{taskId:'explicit'}}:{}
    }]}}
   }
   if(last==='resident_router_settle')return {text:'Done'}
@@ -279,7 +279,7 @@ test('Router closes an internal investigation with its actual result without clo
    assert.equal(event.suppressChannelOutcome,true)
    internalReceipt=true
    if(event.taskId==='linked-internal'&&!last)return {tool:'resident_task_close',args:{
-    eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Internal review result received; no work remains in this subtask.'}}
+    eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
   }
   if(event.kind==='task.completed'&&event.taskId==='explicit'&&!last)return {tool:'resident_router_reply',args:{
    operationId:'explicit-stage',sourceId:explicitSource.sourceId,messageVersion:explicitSource.messageVersion,
@@ -290,9 +290,9 @@ test('Router closes an internal investigation with its actual result without clo
    assert.doesNotMatch(delivery.description,/小时轻量扫账/)
    assert.deepEqual(delivery.parameters.required,['eventId','taskId'])
    assert.match(delivery.parameters.properties.eventId.description,/当前入箱行的 id.*不是 taskEventId.*不要借用另一任务/)
-   assert.match(delivery.parameters.properties.completionCommandId.description,/task\.completed.*不需要.*router\.self-check.*必填/)
+   assert.ok(!delivery.parameters.required.includes('completionCommandId'))
    assert.match(close.description,/只有到期提醒.*不能据此关闭/)
-   assert.match(close.parameters.properties.taskVersion.description,/同一任务的当前详情.*requirementRevision, controlRevision, contextRevision/)
+   assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])
   }
   if(event.source?.messageId==='accept-final'&&!last)return {tool:'resident_task_delivered',args:{
    taskId:'explicit',eventId:event.id,completionCommandId:finalCompletionId}}
@@ -641,7 +641,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
   if(!checkStarted){checkStarted=true;entered.resolve();await release.promise}
   if(!denied.has('resident_task_action'))return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
   if(!denied.has('resident_router_reply'))return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
-  if(!denied.has('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,taskVersion:[1,1,0],reason:'Do not close this fixture.'}}
+  if(!denied.has('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
   return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
  },{config:{globalRouter:true}})
  const input=channelMessage('operator-read-only-fixture')

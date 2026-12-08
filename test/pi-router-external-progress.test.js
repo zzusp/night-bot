@@ -6,7 +6,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema} from '../src/channels/router-external-progress.js'
+import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema,externalProgressTools} from '../src/channels/router-external-progress.js'
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {readInProgressProcess} from '../src/channels/external-progress-reader-process.js'
@@ -51,6 +51,33 @@ test('next step belongs to the current unfinished task version and is independen
  assert.equal(h.query('timing',{taskId:'blocked'}).nextStep.action,'Check for reviewer reply')
  task.completion={goalDeliveredAt:observed}
  assert.equal(h.query('timing',{taskId:'blocked'}).nextStep,undefined)
+})
+
+test('Router progress tools apply to the current task and watch without prompting for revisions',async t=>{
+ const h=ledger(t),original=h.add('advance')
+ h.add('other',{scope:'b'})
+ const task=h.tasks.get('advance')
+ task.requirementRevision=2;task.contextRevision=4
+ const saved=[]
+ const tools=externalProgressTools({service:{readers:()=>[{id:'fixture-reader'}]},conversationId:'a',generation:1,
+  current:async()=>{},command:async(kind,args)=>{
+   saved.push(args)
+   return {result:h.command(kind.slice('router.external-progress.'.length),args)}
+  }})
+ const tool=name=>tools.find(spec=>spec.name===name)
+ const follow=tool('resident_progress_follow_up'),put=tool('resident_external_progress_put'),remove=tool('resident_external_progress_remove')
+ for(const spec of [follow,put,remove])assert.ok(!spec.parameters.required.some(key=>['taskVersion','expectedRevision'].includes(key)))
+ await follow.execute({operationId:'current-plan',taskId:'advance',nextAt})
+ assert.equal(h.query('timing',{taskId:'advance'}).reassessAt,nextAt)
+ const {watch}=await put.execute({operationId:'current-watch',taskId:'advance',key:'acceptance',reader:'fixture-reader',
+   target:'test-object',waitingFor:'Wait for new evidence',nextAt,taskVersion:[1,1,0],expectedRevision:0})
+ assert.equal(watch.id,original.id)
+ assert.equal(watch.revision,2)
+ assert.deepEqual(watch.taskVersion,[2,1,4])
+ await assert.rejects(follow.execute({operationId:'wrong-scope',taskId:'other',nextAt}),/ROUTER_PROGRESS_TASK_STALE/)
+ await remove.execute({operationId:'remove-current',watchId:watch.id,expectedRevision:1})
+ assert.equal(h.query('task',{taskId:'advance'}).watches.length,0)
+ assert.ok(saved.every(args=>!('taskVersion' in args)&&!('expectedRevision' in args)))
 })
 
 test('due pages do not strand 201 ties and share only a same-access read across pages',t=>{
@@ -200,7 +227,8 @@ test('Router registers a generic reader, checks it in the background, and contin
     if(!last)return call('resident_external_progress_readers')
     if(last==='resident_external_progress_readers'||last==='resident_external_progress_put'&&!watchA){
       const put=(taskId,waitingFor)=>call('resident_external_progress_put',{operationId:'put:'+taskId,taskId,key:'candidate',reader:'fixture-reader',
-        target:'scope-confirmed-object',waitingFor,nextAt:observed,taskVersion:[1,1,0],expectedRevision:0})
+        target:'scope-confirmed-object',waitingFor,nextAt:observed,
+        ...taskId===tasks[1]?{taskVersion:[99,99,99],expectedRevision:99}:{}})
       if(last==='resident_external_progress_readers'){
         assert.equal(result().readers[0].id,'fixture-reader')
         return put(tasks[0],'Wait until candidate A is ready')
@@ -332,7 +360,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
     handoff:'Verify the latest candidate and deliver it.',deliveryAt:fixtureDelivery,nextStep:{action:'Verify the candidate',owner:'Work',expectedAt:fixtureDelivery,estimated:false,waitKind:'scheduled'}}]})}
   if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='blocked'){
    originalFinished=true
-   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,taskVersion:[1,1,0],...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
+   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
    return settle()
   }
   if(row.kind==='router.self-check'){

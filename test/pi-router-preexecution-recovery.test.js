@@ -160,10 +160,10 @@ for(const directlyHeld of [false,true])test(`fresh Router scheduling survives a 
    marked=true
    return {tool:'resident_task_delivered',args:{eventId:completion.id,taskId}}
   }
-  if(event?.source.messageId!=='new-instruction'||step>=6)return settle()
+  if(event?.source.messageId!=='new-instruction'||step>=5)return settle()
   const task=await h.query('task.get',{taskId}),attempt=step++
-  const provenance=attempt===0?{sourceId:heldSource,messageVersion:1}:attempt===5&&directlyHeld?{}:{sourceId:event.sourceId,messageVersion:attempt===1?2:event.messageVersion}
-  return {tool:'resident_task_action',args:{operationId:'action-'+attempt,kind:[3,4].includes(attempt)?'arrange':'resume',taskId,...provenance,...(![3,4].includes(attempt)&&provenance.sourceId?{handoff:'继续核对原任务的实际结果。'}:{}),expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision+(attempt===2?1:0),...[3,4].includes(attempt)?{expectedArrangementRevision:(task.arrangementRevision??1)+(attempt===3?1:0),dependencies:[]}:{} }}
+  const provenance=attempt===0?{sourceId:heldSource,messageVersion:1}:attempt===4&&directlyHeld?{}:{sourceId:event.sourceId,messageVersion:attempt===1?2:event.messageVersion}
+  return {tool:'resident_task_action',args:{operationId:'action-'+attempt,kind:(attempt===3)?'arrange':'resume',taskId,...provenance,...(!(attempt===3)&&provenance.sourceId?{handoff:'继续核对原任务的实际结果。'}:{}),expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision+(attempt===2?1:0),...(attempt===3)?{expectedArrangementRevision:(task.arrangementRevision??1)+(attempt===3?1:0),dependencies:[]}:{} }}
  },{wrapStore})
  await h.receive(channelMessage('original-work'));await h.service.whenIdle()
  const original=await h.query('task.get',{taskId})
@@ -172,13 +172,12 @@ for(const directlyHeld of [false,true])test(`fresh Router scheduling survives a 
  assert.ok(heldSource)
  await h.receive(channelMessage('new-instruction',{text:'继续原任务核对实际结果'}));await h.service.whenIdle()
  const actions=h.results.filter(r=>r.name==='resident_task_action')
- assert.equal(actions.length,6)
- for(const [i,code] of ['ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN','ROUTER_SOURCE_FORBIDDEN','DYNAMIC_TASK_REVISION_STALE','ROUTER_ARRANGEMENT_STALE'].entries()){
+ assert.equal(actions.length,5)
+ for(const [i,code] of ['ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN','ROUTER_SOURCE_FORBIDDEN'].entries()){
   assert.equal(actions[i].result.isError,true)
   assert.match(JSON.stringify(actions[i].result),new RegExp(code),`第 ${i+1} 次调度应拒绝；实际 ${JSON.stringify(actions[i].result)}`)
  }
- assert.equal(actions[4].result.isError,false)
- assert.equal(actions[5].result.isError,false)
+ for(const action of actions.slice(2))assert.equal(action.result.isError,false,JSON.stringify(action.result))
  const resumed=await h.query('task.get',{taskId})
  assert.equal(resumed.sessionId,original.sessionId)
  assert.equal(resumed.status,'completed');assert.equal(resumed.completion?.result?.summary,'已完成第 2 次执行')
@@ -554,4 +553,37 @@ test('a prior Router hold cannot prevent recording a current historical review o
  assert.equal(review.state,'consumed')
  assert.equal((await h.query('task.get',{taskId})).controlRevision,taskBefore.controlRevision)
  assert.equal(h.sent.length,0)
+})
+
+test('Router resumes the current task by ID without a model-supplied round', {timeout:nativeTestTimeout(90000)}, async t=>{
+ const taskId='latest-router-task'
+ let run=0
+ const seen=new Set()
+ const h=await residentRouterHost(t,async body=>{
+  if(requestTools(body).includes('task_result')){
+   ++run
+   return {tool:'task_result',args:{decision:{action:'complete',summary:'Work response '+run,evidence:[],limitations:[]}}}
+  }
+  const input=requestEnvelope(body,'Router 请求：'),event=input?.events.find(e=>e.source)
+  if(!input?.events?.length)return {text:'Done'}
+  const first=input.events[0],latest=body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name
+  if(body.messages.at(-1)?.role==='tool'&&latest==='resident_router_settle')return {text:'Done'}
+  if(event&&!seen.has(event.id)){
+   seen.add(event.id)
+   const message=event.source.messageId,identity={sourceId:event.sourceId,messageVersion:event.messageVersion}
+   if(message==='latest-original')return {tool:'resident_task_plan',args:{operationId:'latest-plan',...identity,tasks:[{taskId,title:'Current task',objective:'Check current task',requirements:[],handoff:'Check current task.'}],dependencies:[]}}
+   if(['latest-resume','latest-stale-resume'].includes(message))return {tool:'resident_task_action',args:{operationId:message,...identity,kind:'reopen',sameGoal:true,taskId,handoff:'Continue the same task from the current evidence.',...(message==='latest-stale-resume'?{expectedRequirementRevision:1,expectedControlRevision:1,expectedContextRevision:0}:{})}}
+  }
+  return {tool:'resident_router_settle',args:{operationId:'settle:'+first.id,eventIds:input.events.map(e=>e.id)}}
+ },{config:{globalRouter:true}})
+ for(const [i,message] of ['latest-original','latest-resume','latest-stale-resume'].entries()){
+  await h.receive(channelMessage(message,{text:'Continue the same current task: '+message}));await h.service.whenIdle()
+  const task=await h.query('task.get',{taskId})
+  assert.equal(task?.status,'completed')
+  assert.equal(task?.runSequence,i+1,JSON.stringify(h.results.filter(x=>x.name==='resident_task_action').map(x=>({error:x.result.isError,content:x.result.content?.[0]?.text?.slice(0,420)}))))
+ }
+ const actions=h.results.filter(x=>x.name==='resident_task_action')
+ assert.equal(actions.length,2)
+ assert.ok(actions.every(x=>!x.result.isError),JSON.stringify(actions.map(x=>x.result.details?.nativeResult?.code)))
+ assert.equal(run,3)
 })

@@ -1122,7 +1122,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         ...(args.kind==='arrange'?{expectedArrangementRevision:args.expectedArrangementRevision,dependencies:args.dependencies}:{})}
       if(args.replaceActiveGoalQuote!==undefined)action.replaceActiveGoalQuote=args.replaceActiveGoalQuote
       const hostLiveBinding=args.kind==='supplement'?taskSessions.liveBinding?.(task.taskId):undefined
-      const receipt=await command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,inputSource:args.sourceId!==undefined,...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(hostLiveBinding?{hostLiveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...args.continuation!==undefined?{continuation:args.continuation}:{}},'router-action:'+args.operationId)
+      if(args.useCurrentTask===true){
+        for(const key of ['expectedRequirementRevision','expectedControlRevision','expectedContextRevision','expectedArrangementRevision'])delete action[key]
+      }
+      const continuation=args.useCurrentTask===true&&args.continuation&&typeof args.continuation==='object'
+        ?{eventId:args.continuation.eventId,text:args.continuation.text}:args.continuation
+      const receipt=await command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(hostLiveBinding?{hostLiveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId)
       if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,task)
       // 重放只补排空尚未退出的原租约，不能取消后续已经合法启动的新轮次。
       const originalLease=!task.drained&&task.leaseEpoch===receipt.result.task.leaseEpoch&&task.requirementRevision===receipt.result.task.requirementRevision&&task.controlRevision===receipt.result.task.controlRevision
@@ -1403,8 +1408,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   }
   function continueStandaloneSelfCheck(args){
     return admitTask(args.taskId,async()=>{
-      const receipt=await command('router.self-check.continue',args,'router-self-check-continue:'+args.operationId)
-      if(receipt.result.status==='already-continued')return receipt
+      const {expectedRequirementRevision,expectedControlRevision,expectedContextRevision,...intent}=args
+      const receipt=await command('router.self-check.continue',args.useCurrentTask===true?intent:args,'router-self-check-continue:'+args.operationId)
+      if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,await requireTask(args.taskId))
       if(!receipt.replayed)failures.delete(args.taskId)
       void hostScheduler(()=>schedulePending())
       return receipt
@@ -1594,7 +1600,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           ||event.legacyReminderOrigin&&timer.record?.prompt!==event.schedule.instruction)fail('ROUTER_SCHEDULE_GRANT_STALE')
         return command('router.schedule.continue',args,'schedule-continue:'+hash(args))
       })
-      if(receipt.result.status==='already-continued')return receipt
+      if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,await requireTask(args.taskId))
       if(!receipt.replayed)failures.delete(args.taskId)
       void hostScheduler(()=>schedulePending())
       return receipt
