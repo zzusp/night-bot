@@ -2622,6 +2622,32 @@ test('a ledger reminder can use the ordinary arrangement tool on its original ta
  assert.equal(changes.length,1)
 })
 
+test('fresh ledger gap close is not a replay of a held Router action',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const event={id:'live-gap',kind:'router.self-check',taskId:'a',state:'pending',
+   selfCheck:{taskIds:['a'],taskStateGap:{taskId:'a',reason:'incomplete-follow-up',bindingGap:'missing-assistance-receipt'}}}
+ const invoked=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}
+     :kind==='router.batch-events'?[event]:kind==='task.get'?{taskId:args.taskId,sourceRefs:['prior']}
+     :kind==='router.rotations'?[{id:'old',recovery:{unknownTaskIds:['a','b'],unknownSourceIds:['prior']}}]
+     :kind==='router.held-review.released'?[]:null,
+   command:async (kind,args)=>{invoked.push({kind,args});return {result:{status:'closed'}}},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const close=(taskId,eventId=event.id)=>registered.get('resident_task_close').execute({taskId,eventId,reason:'No remaining work.'},exec)
+ await assert.rejects(close('b'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
+ await assert.rejects(close('a','not-admitted'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
+ await close('a')
+ assert.equal(invoked.length,1)
+ assert.equal(invoked[0].kind,'router.task-close')
+ assert.equal(invoked[0].args.eventId,event.id)
+ assert.equal(invoked[0].args.taskId,'a')
+ assert.equal(invoked[0].args.useCurrentTask,true)
+})
+
 test('hourly self-check continuation uses only the receipt chosen by Router',async()=>{
  const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
