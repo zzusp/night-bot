@@ -714,6 +714,51 @@ test('intake evidence settlement is unavailable after a stale receipt or stronge
  }
 })
 
+test('Host reports a consumed scheduled review with no current next step as a task gap',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ const scope={conversationId:f.conversationId,generation:f.generation}
+ const inbox=()=>f.query('router.inbox',{conversationId:f.conversationId})
+ const gaps=async()=>(await inbox()).filter(row=>row.selfCheck?.taskStateGap)
+ const tick=now=>f.command('router.self-check.tick',{now})
+ const settle=(row,op,followUpDecisions)=>f.command('router.settle',{...scope,eventIds:[row.id],operationId:op,...followUpDecisions?{followUpDecisions}:{}})
+ await f.plan({dependencies:[]})
+ const {event:completed}=await f.complete('a')
+ await settle((await inbox()).find(row=>row.taskEventId===completed.id),'consume-scheduled-origin-result')
+ const task=await f.query('task.get',{taskId:'a'})
+ const {taskId,status,requirementRevision,controlRevision,contextRevision=0,runSequence,leaseEpoch}=task
+ const due=Date.now()+120000
+ const nextStep={action:'Read the agreed verification',owner:'Router',waitKind:'scheduled',expectedAt:new Date(due).toISOString(),estimated:false}
+ const plan={...scope,taskId,taskVersion:[requirementRevision,controlRevision,contextRevision]}
+ await f.command('router.external-progress.follow-up',{...plan,nextStep})
+ await tick(due-60000)
+ assert.deepEqual(await gaps(),[])
+ await tick(due)
+ const root=(await inbox()).find(row=>row.taskId===taskId&&row.selfCheck?.taskReminder)
+ assert.ok(root)
+ await tick(due+60000)
+ assert.deepEqual(await gaps(),[])
+ const {lookup}=(await f.command('router.lookup.submit',{...scope,selfCheckEventId:root.id,taskIds:[taskId],operationId:'scheduled-review'})).result
+ await settle(root,'scheduled-review-accepted')
+ await tick(due+120000)
+ assert.deepEqual(await gaps(),[])
+ const {event}=(await f.command('router.lookup.complete',{conversationId:f.conversationId,lookupId:lookup.id,status:'completed',
+  summary:'The work has not taken the next step.',limitations:[],snapshots:[{taskId,status,requirementRevision,controlRevision,contextRevision,runSequence,leaseEpoch}]})).result
+ await tick(due+180000)
+ assert.deepEqual(await gaps(),[])
+ await settle(event,'scheduled-review-ended',[{eventId:event.id,decision:'unresolved',reason:'No actual next check was recorded.'}])
+ await tick(due+240000)
+ const [gap]=await gaps()
+ assert.equal(gap?.selfCheck.taskStateGap.reason,'expired-scheduled-follow-up')
+ assert.equal(gap.taskId,taskId)
+ await tick(due+300000)
+ assert.deepEqual((await gaps()).map(row=>row.id),[gap.id])
+ await f.command('router.external-progress.follow-up',{...plan,nextStep:{...nextStep,expectedAt:new Date(due+3600000).toISOString()}})
+ await settle(gap,'scheduled-gap-resolved')
+ await tick(due+360000)
+ assert.deepEqual(await gaps(),[])
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
 test('exact due plan dispositions do not get inferred from bare settlement or another task',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan({dependencies:[]})
