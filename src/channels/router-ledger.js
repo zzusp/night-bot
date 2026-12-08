@@ -1454,6 +1454,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     return []
   }
+  function pendingTaskOutcome(task,scope){
+    if(!scope||!task?.taskId)return []
+    return all('dynamic_router_inbox',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending' AND json_extract(body,'$.kind') IN ('task.completed','task.inspection')",[task.taskId,scope])
+      .filter(row=>{const event=row.taskEventId&&readEvent(row.taskEventId);return event&&outcomeBinding(task,event,scope)})
+  }
   function taskStateGap(task,now){
     if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
@@ -1470,8 +1475,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(taskMilestonePending(task,id=>read('notifications',id,true)))return
     const follow=externalProgress.followUp(task,scope)
     if(reminderStep(task,follow))return
-    const openResult=all('dynamic_router_inbox',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending' AND json_extract(body,'$.kind') IN ('task.completed','task.inspection')",[task.taskId,scope])
-      .filter(row=>{const event=row.taskEventId&&readEvent(row.taskEventId);return event&&outcomeBinding(task,event,scope)})
+    const openResult=pendingTaskOutcome(task,scope)
     if(openResult.some(row=>!row.sharedHold&&!row.deliveryHold))return
     const pendingReview=db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
       AND json_extract(body,'$.conversationId')=? AND json_type(body,'$.selfCheck.taskStateGap') IS NULL
@@ -3801,6 +3805,49 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         min(CASE WHEN lookupReply THEN at END) AS lookupAt,
         min(CASE WHEN NOT userMessage AND NOT lookupReply AND NOT selfCheck THEN at END) AS internalAt,
           min(CASE WHEN selfCheck THEN at END) AS selfCheckAt FROM eligible GROUP BY id`).all(Date.now(),JSON.stringify(q.conversationIds))
+    }
+    if(q.kind==='router.task-review-status'){
+      return q.taskIds.filter(id=>{
+        const task=read('tasks',id,true)
+        if(!task||taskGoalDelivered(task)||taskIsClosed(task)||task.completion?.internalSettledAt)return false
+        if(task.metadata?.progressReassessment){
+          const row=internalReassessmentReceipt(task,selfScope(task))
+          return row?.state==='pending'&&!row.sharedHold&&!row.deliveryHold
+        }
+        return pendingTaskOutcome(task,selfScope(task)).some(row=>!row.sharedHold&&!row.deliveryHold)
+      })
+    }
+    if(q.kind==='router.inbox-summary'){
+      const pending = `WITH pending AS (
+        SELECT id, rowid AS seq, body, json_extract(body,'$.createdAt') AS createdAt,
+          CASE WHEN id IN (SELECT value FROM json_each(?)) THEN 'processing'
+            WHEN json_extract(body,'$.deliveryHold') IS NOT NULL OR json_extract(body,'$.sharedHold') IS NOT NULL THEN 'held'
+            ELSE 'waiting' END AS status
+        FROM dynamic_router_inbox WHERE json_extract(body,'$.state')='pending'
+      )`
+      const processingIds=JSON.stringify(q.processingEventIds??[])
+      const counts={processing:0,waiting:0,held:0}
+      for(const {status,count} of db.prepare(pending+' SELECT status,count(*) AS count FROM pending GROUP BY status').all(processingIds))counts[status]=count
+      const total=Object.values(counts).reduce((sum,count)=>sum+count,0)
+      const {offset,limit,status}=q
+      const items=db.prepare(pending+` SELECT id,body,createdAt,status FROM pending WHERE (? IS NULL OR status=?)
+        ORDER BY CASE status WHEN 'processing' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,createdAt,seq LIMIT ? OFFSET ?`)
+        .all(processingIds,status??null,status??null,limit,offset).map(({id,body,createdAt,status})=>{
+          const event=JSON.parse(body)
+          const task=event.taskId?read('tasks',event.taskId,true):undefined
+          const source=event.kind==='source.message'&&event.sourceId?read('sources',event.sourceId,true):undefined
+          const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text
+          const title=typeof value==='string'&&!containsSecret(value)?value.replace(/\s+/g,' ').trim().slice(0,100):''
+          const kind=event.outcomeGapReview||event.selfCheck?.taskStateGap||event.selfCheck?.peerWaitGap||event.selfCheck?.taskReminder?.waitBindingGap
+            ||event.selfCheck?.taskReminder?.assistanceGap?'ledger-gap'
+            :event.selfCheck?.taskReminder?'reminder'
+            :['source.message','operator.message'].includes(event.kind)?'message'
+            :['task.completed','task.blocked'].includes(event.kind)?'task-result'
+            :event.kind==='router.lookup.completed'?'lookup-result':event.selfCheck?'audit':'other'
+          return {id,createdAt,status,kind,...title?{title}:{},...task?{taskId:task.taskId}:{}}
+        })
+      const matching=status?counts[status]:total
+      return {counts,total,items,offset,nextOffset:offset+items.length<matching?offset+items.length:null}
     }
     if(q.kind==='router.inbox-page'){
       const lane=q.lane==='foreground'?` AND NOT ${selfCheckQueueRow}`:q.lane==='self-check'?` AND ${selfCheckQueueRow}`:''

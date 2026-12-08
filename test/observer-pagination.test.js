@@ -119,7 +119,7 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  const saved=db.prepare('INSERT INTO dynamic_task_progress_followup VALUES (?,?)')
  const now='2026-12-04T12:00:00.000Z',old='2026-12-03T12:00:00.000Z',future='2026-12-05T12:00:00.000Z'
  const task={groupId:'scope',conversationId:'scope',status:'completed',control:'active',drained:true,requirementRevision:1,controlRevision:2,updatedAt:now}
- const nextStep={action:'核实测试结果',owner:'Router',expectedAt:future,estimated:false}
+ const nextStep={action:'核实测试结果',owner:'Router',expectedAt:future,estimated:false,waitKind:'scheduled'}
  const add=(id,patch={},follow={})=>{
   put('tasks',id,{...task,...patch,taskId:id})
   if(follow!==null)saved.run(id,JSON.stringify({conversationId:'scope',taskVersion:[1,2,0],nextStep,...follow}))
@@ -157,21 +157,21 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  const args={collection:'tasks',state:'follow-up',limit:2}
  const first=page(args), second=page({...args,offset:2,revision:first.revision}), last=page({...args,offset:4})
  const all=page({...args,limit:100});const attention=page({...args,state:'attention',limit:100})
- assert.equal(first.total,6)
- assert.equal(all.items.length,6)
+ assert.equal(first.total,5)
+ assert.equal(all.items.length,5)
  assert.ok(attention.total>0)
  const allTasks=page({collection:'tasks',limit:100}).items
  assert.ok(attention.items.every(item=>allTasks.some(task=>task.taskId===item.taskId)&&!all.items.some(task=>task.taskId===item.taskId)))
  assert.deepEqual(first.items.map(x=>x.taskId),['a-past','b-current'])
  assert.equal(first.nextOffset,2)
  assert.deepEqual(second.items.map(x=>x.taskId),['c-routed','d-future'])
- assert.deepEqual(last.items.map(x=>x.taskId),['e-standalone','f-watch'])
+ assert.deepEqual(last.items.map(x=>x.taskId),['e-standalone'])
  assert.equal(last.nextOffset,null)
  for(const item of [...first.items,...second.items,...last.items])assert.equal(item.pendingFollowUp,true)
  assert.equal(first.items[0].state,'completed')
  assert.deepEqual(first.items[0].followUpPlan,{action:nextStep.action,owner:nextStep.owner,expectedAt:old,estimated:false,waitingFor:'等对方回复'})
  assert.deepEqual(first.items[1].followUpPlan,{action:nextStep.action,owner:'验收跟进人',expectedAt:future,estimated:true})
- assert.equal(last.items[1].followUpPlan.expectedAt,old,'a watched task still shows the actual recorded reminder, not a substitute or future timestamp')
+ assert.equal(allTasks.find(task=>task.taskId==='f-watch').pendingFollowUp,undefined)
  assert.deepEqual(page({collection:'tasks',taskId:'b-current',archived:'all',limit:1}).items[0].followUpPlan,first.items[1].followUpPlan)
  assert.equal(page({collection:'tasks',taskId:'a-past',archived:'all',limit:1}).items[0].pendingFollowUp,true)
  for(const taskId of ['x-stale','x-unrelated','x-blank','x-time-only','x-delivered']){
@@ -183,10 +183,10 @@ test('follow-up pages only current plans and leaves exceptions visible in all ta
  assert.equal(plain.state,'completed')
  assert.equal(plain.pendingFollowUp,undefined)
  assert.equal(page({...args,archived:true}).total,0)
- assert.equal(page({...args,groupId:'scope',limit:100}).items.filter(x=>x.pendingFollowUp).length,4)
+ assert.equal(page({...args,groupId:'scope',limit:100}).items.filter(x=>x.pendingFollowUp).length,3)
  db.prepare('INSERT INTO dynamic_task_routine_review VALUES (?,?)').run('a-past',now)
  assert.throws(()=>page({...args,revision:first.revision}),{code:'OBSERVER_PAGE_STALE'})
- assert.equal(page({...args,limit:100}).items.filter(x=>x.pendingFollowUp).length,5)
+ assert.equal(page({...args,limit:100}).items.filter(x=>x.pendingFollowUp).length,4)
 })
 test('lifecycle categories page real progress, current plans and exceptions without hiding old dependencies',t=>{
  const {db,put,page}=fixture(t,{archives:true})
@@ -203,7 +203,7 @@ test('lifecycle categories page real progress, current plans and exceptions with
  for(const taskId of ['queued-dependency','with-plan'])put('dependencies','dep:'+taskId,{taskId,state:'pending'})
  const expectedAt='2026-12-01T00:00:00.000Z'
  db.prepare('INSERT INTO dynamic_task_progress_followup VALUES (?,?)').run('with-plan',JSON.stringify({conversationId:'g',taskVersion:[1,1,0],
-  nextStep:{action:'Check original dependency',owner:'Router',expectedAt,estimated:false}}))
+  nextStep:{action:'Check original dependency',owner:'Router',expectedAt,estimated:false,waitKind:'scheduled'}}))
  const progressing=page({collection:'tasks',state:'progressing',limit:2})
  assert.equal(progressing.total,3)
  assert.deepEqual([...progressing.items,...page({collection:'tasks',state:'progressing',limit:2,offset:2,revision:progressing.revision}).items]

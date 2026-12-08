@@ -168,12 +168,6 @@ function pendingTaskFollowUp(db) {
   : 'coalesce('+field('conversationId')+','+field('groupId')+')'
  const standalone="CASE WHEN "+field('conversationId')+" IS NULL AND "+field('groupId')+" IS NULL THEN '"+STANDALONE_SELF_CHECK_SCOPE+"' WHEN "+field('conversationId')+" IS NOT NULL AND "+field('groupId')+" IS NOT NULL THEN "+field('groupId')+" END"
  const reviewed=tableExists(db,'dynamic_task_routine_review')?"coalesce((SELECT reviewed_at FROM dynamic_task_routine_review review WHERE review.task_id=i.id),'')":"''"
- const activeWatch=tableExists(db,'dynamic_external_progress') ? `EXISTS(SELECT 1 FROM dynamic_external_progress w
-   WHERE w.scope=${plan('conversationId')} AND json_extract(w.body,'$.taskId')=t.id
-    AND json_extract(w.body,'$.conversationId')=w.scope AND json_extract(w.body,'$.actorId')=${field('ownerActorId')}
-    AND json_extract(w.body,'$.taskVersion[0]')=${field('requirementRevision')}
-    AND json_extract(w.body,'$.taskVersion[1]')=${field('controlRevision')}
-    AND json_extract(w.body,'$.taskVersion[2]')=coalesce(${field('contextRevision')},0))` : '0'
  const taskState=`i.archived=0 AND i.state IN ('inactive','queued','interrupted','completed')`
  const currentPlan=`FROM dynamic_task_progress_followup f JOIN dynamic_tasks t ON t.id=f.task_id
    WHERE f.task_id=i.id AND ${field('control')}='active' AND ${field('drained')}=1 AND ${field('recovering')} IS NOT 1
@@ -188,11 +182,10 @@ function pendingTaskFollowUp(db) {
     AND json_type(f.body,'$.nextStep.action')='text' AND length(trim(${plan('nextStep.action')})) BETWEEN 1 AND 700
     AND json_type(f.body,'$.nextStep.owner')='text' AND length(trim(${plan('nextStep.owner')})) BETWEEN 1 AND 200
     AND json_type(f.body,'$.nextStep.estimated') IN ('true','false')
-    AND (${plan('nextStep.waitKind')} IS NULL OR ${plan('nextStep.waitKind')} IN ('reply','external-progress','prerequisite','scheduled'))
+    AND ${plan('nextStep.waitKind')} IN ('reply','prerequisite','scheduled')
     AND json_type(f.body,'$.nextStep.expectedAt')='text' AND julianday(${plan('nextStep.expectedAt')}) IS NOT NULL
     AND (${plan('nextStep.expectedAt')} > ${reviewed} OR
-      (${plan('nextStep.waitKind')} IS NOT 'reply' AND json_type(f.body,'$.nextAt')='text' AND julianday(${plan('nextAt')}) IS NOT NULL AND ${plan('nextAt')} > ${reviewed})
-      OR (${plan('nextStep.waitKind')}='external-progress' AND ${activeWatch}))`
+      (${plan('nextStep.waitKind')} IS NOT 'reply' AND json_type(f.body,'$.nextAt')='text' AND julianday(${plan('nextAt')}) IS NOT NULL AND ${plan('nextAt')} > ${reviewed}))`
  return {
   matches:`(${taskState} AND EXISTS(SELECT 1 ${currentPlan}))`,
   plan:`(SELECT json_patch(json_object('action',trim(${plan('nextStep.action')}),'owner',trim(${plan('nextStep.owner')}),

@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {nextStepParameters} from '../src/channels/router-external-progress.js'
 import {verifyDependencyArtifact} from '../src/tasks/dependency-artifact.js'
 import {openDynamicTaskStore} from '../packages/dingtalk-core/dynamic-task-store.js'
 import {observeContinuationClaim,routerTaskReceipt} from '../src/channels/router-task-view.js'
@@ -23,6 +24,44 @@ async function registerRoutineDue(f,taskIds,now){
    selfCheck:{taskIds,occurrenceAt,taskReminderReview:true}}))
  }finally{db.close()}
 }
+
+test('Router chooses only a ledger follow-up type and sees a current result in review',async t=>{
+  assert.deepEqual(nextStepParameters.anyOf[0].properties.waitKind.enum,['reply','prerequisite','scheduled'])
+  assert.ok(nextStepParameters.anyOf[0].required.includes('waitKind'))
+  const f=await fixture(t)
+  await f.plan()
+  const {event}=await f.complete()
+  assert.deepEqual(await f.query('router.task-review-status',{taskIds:['a','b']}),['a'])
+  const db=new DatabaseSync(f.dbPath)
+  try{
+    db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold',json_object('reason','test')) WHERE json_extract(body,'$.taskEventId')=?").run(event.id)
+  }finally{db.close()}
+  assert.deepEqual(await f.query('router.task-review-status',{taskIds:['a','b']}),[])
+})
+
+test('Router inbox projects global unfinished entries without payloads',async t=>{
+  const f=await fixture(t)
+  const db=new DatabaseSync(f.dbPath)
+  try{
+    const insert=db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)')
+    for(const entry of [
+      {id:'held',conversationId:'held-room',sharedHold:{reason:'hidden'},operator:{text:'password: do-not-return'}},
+      {id:'waiting',conversationId:'room-a',operator:{text:'Follow up on candidate'}},
+      {id:'active',conversationId:'room-b',operator:{text:'Current request'}},
+      {id:'consumed',conversationId:'room-c',state:'consumed',operator:{text:'Finished request'}},
+    ])insert.run(entry.id,JSON.stringify({eventId:entry.id,state:'pending',kind:'operator.message',createdAt:'2026-12-08T07:00:00.000Z',...entry}))
+  }finally{db.close()}
+  const page=await f.query('router.inbox-summary',{offset:0,limit:2,processingEventIds:['active','consumed']})
+  assert.deepEqual(page.counts,{processing:1,waiting:1,held:1})
+  assert.equal(page.total,3)
+  assert.equal(page.nextOffset,2)
+  assert.deepEqual(page.items.map(x=>[x.id,x.status,x.title]),[
+    ['active','processing','Current request'],['waiting','waiting','Follow up on candidate'],
+  ])
+  const held=await f.query('router.inbox-summary',{offset:0,limit:2,status:'held'})
+  assert.deepEqual(held.items,[{id:'held',createdAt:'2026-12-08T07:00:00.000Z',status:'held',kind:'message'}])
+  assert.equal(held.nextOffset,null)
+})
 
 async function fixture(t,{channel}={}) {
   const root=await mkdtemp(join(tmpdir(),'night-router-ledger-'))
