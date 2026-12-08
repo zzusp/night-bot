@@ -1,3 +1,4 @@
+import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -3616,7 +3617,8 @@ test('assistance receipt binds to exact original task and recipient without a Wo
     assistanceBinding:{taskId:task.taskId,requirementRevision:task.requirementRevision}}})
  const started=(await f.command('notification.start',{notificationId})).result.notification
  await f.command('notification.receipt',{notificationId,dispatchToken:started.dispatchToken,state:'unknown'})
- await assert.rejects(f.command('router.external-progress.follow-up',plan(task)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(task)),
+  error=>error.code==='ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'&&reportedToolEffect(error)==='not-executed')
  await f.command('notification.reconcile',{notificationId,state:'delivered',evidenceRef:'readback',receipt:{messageId:'delivered-help'}})
  await assert.rejects(f.command('router.external-progress.follow-up',plan(other)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
  await assert.rejects(f.command('router.external-progress.follow-up',plan(task,'someone-else')),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
