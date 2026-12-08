@@ -52,8 +52,9 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  const foreground=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const lookup=Promise.withResolvers(), allowLookup=Promise.withResolvers()
- let blockReminderLookup=false
- t.after(()=>allowLookup.resolve())
+ const observation=Promise.withResolvers(), releaseObservation=Promise.withResolvers()
+ let blockReminderLookup=false,blockObservation=false
+ t.after(()=>{allowLookup.resolve();releaseObservation.resolve()})
  const seen=[]
  const requests=[]
  const h=await residentRouterHost(t,async body=>{
@@ -68,6 +69,9 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
   seen.push(e.source?.messageId??e.kind)
   return settle(input)
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(query){
+   if(blockObservation&&query.kind==='router.outcome-gaps.observe'){
+     observation.resolve();await releaseObservation.promise
+   }
    if(blockReminderLookup&&query.kind==='router.inbox-page'&&query.lane==='self-check'){
      lookup.resolve();await allowLookup.promise
    }
@@ -91,7 +95,9 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  // Prove priority before the reminder is offered, not after it already
  // entered Pi. An already-offered packet must not be removed or reordered.
  blockReminderLookup=true
+ blockObservation=true
  await h.service.routerSelfCheck(nextAt)
+ await observation.promise
  await lookup.promise
  await h.receive(channelMessage('correction',{conversationId:'reminder-room'}))
  blockReminderLookup=false
@@ -99,6 +105,7 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  release.resolve()
  await h.service.whenIdle()
  assert.deepEqual(seen.slice(-3),['busy','correction','router.self-check'])
+ releaseObservation.resolve()
  assert.equal(requests.length,1)
  assert.equal(requests[0].expectedAt,new Date(nextAt).toISOString())
  assert.deepEqual(requests[0].original,{sourceId:source.sourceId,messageVersion:source.version,actorId:source.actorId})
@@ -215,7 +222,13 @@ for(const replan of [false,true])test('a due review callback chooses continuatio
    assert.equal(event.selfCheck.requestEventId,reminderId)
    assert.match(text,/先续办原 Work，不先改原提醒计划.*本条核查回执的入箱 id.*不是原提醒或 lookupId/)
    assert.match(text,/留待下次核查.*只结清本条回执.*不再凭旧回执续办/)
-   if(last==='resident_task_action')return settle(input)
+   if(last==='resident_task_action'){
+    if(replan){
+     assert.match(text,/Not executed: Error: ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+     assert.doesNotMatch(text,/Effect unknown: Error: ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+    }
+    return settle(input)
+   }
    const snap=event.lookupResult.snapshots.find(row=>row.taskId===taskId)
    const {requirementRevision,controlRevision,contextRevision}=snap
    assert.equal(snap.status,'completed')
@@ -256,7 +269,7 @@ for(const replan of [false,true])test('a due review callback chooses continuatio
  if(replan){
   assert.equal(h.results.find(row=>row.name==='resident_progress_follow_up').result.isError,false)
   assert.equal(actions[0].result.isError,true)
-  assert.match(JSON.stringify(actions[0].result),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+  assert.match(JSON.stringify(actions[0].result),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE.*续办未执行/)
   assert.deepEqual((await h.query('router.external-progress.timing',{conversationId,taskId})).nextStep,nextPlan)
   assert.equal(after.leaseEpoch,original.leaseEpoch)
   assert.equal(workRuns,0)
@@ -3256,4 +3269,42 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
    await assert.rejects(run(extra),error=>error.code===code&&isRouterPreexecutionFailure(error))
  assert.equal(applied.length,1)
  assert.equal(continued.length,1)
+})
+
+test('mixed Router batch reads an exact prior task in its original scope without granting channel effects',async()=>{
+ const toolsByName=new Map(),tools={register:t=>toolsByName.set(t.name,t),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'current-room',sessionId:'router',generation:1,global:true}
+ const task={taskId:'original-task',groupId:null,conversationId:null,status:'completed',requirementRevision:3,request:'Original handoff',metadata:{routerOwned:true}}
+ const message={id:'event',kind:'source.message',state:'pending',directRouter:true,sourceId:'source',messageVersion:1}
+ const source={sourceId:'source',groupId:'current-room',version:1,channel:'im',routed:true}
+ let events=[message,{id:'outcome',kind:'task.completed',state:'pending'}],stale=false
+ const reads=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+  query:async(kind,args)=>{
+   if(kind==='router.get')return {generation:1,phase:'active'}
+   if(kind==='router.batch-events')return events
+   if(kind==='source.get')return {...source,retracted:stale}
+   if(kind==='router.source-latest')return true
+   if(kind==='task.get')return args.taskId===task.taskId?task:null
+   if(kind==='router.work-scope')return 'original-room'
+   if(['router.dependencies','router.team-outcome','task.reported-delivery-files'].includes(kind)){
+    reads.push([kind,args.conversationId]);return []
+   }
+   throw Error(kind)
+  },
+  command:async()=>assert.fail('reading must not issue ledger commands'),
+  applyTaskAction:async()=>assert.fail('reading must not change a task')
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'current-room',generation:1,eventIds:['event','outcome']}}
+ const exec={agent:{id:'router',admission:{current:()=>({messages:[packet]})}}}
+ const read=detail=>toolsByName.get('resident_task_query').execute({taskId:task.taskId,detail},exec)
+ assert.equal((await read('summary')).task.taskId,task.taskId)
+ assert.equal((await read('handoff')).request,task.request)
+ assert.equal((await read('full')).task,task)
+ assert.deepEqual(reads.map(([,scope])=>scope),Array(5).fill('original-room'))
+ events=[{...message,kind:'operator.message'}]
+ await assert.rejects(read('full'),/ROUTER_TASK_FORBIDDEN/)
+ events=[message];stale=true
+ await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)
+ assert.equal(reads.length,5)
 })

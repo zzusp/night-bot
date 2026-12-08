@@ -67,6 +67,91 @@ async function fixture(t,{channel}={}) {
     async reopen(){await store.close();store=await openDynamicTaskStore({...config,initialize:false})}}
 }
 
+test('outcome gap observation sees one consumed current result, never pending work or a valid follow-up',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan()
+  const {event}=await f.complete()
+  const [outcome]=(await f.query('router.inbox',{conversationId:f.conversationId})).filter(row=>row.taskEventId===event.id)
+  const observe=after=>f.query('router.outcome-gaps.observe',{...after&&{after}})
+  assert.deepEqual(await observe(),{examined:0,gaps:[],next:null})
+  await f.command('router.settle',{conversationId:f.conversationId,generation:f.generation,operationId:'settle-gap',eventIds:[outcome.id]})
+  const before=await f.query('task.get',{taskId:'a'})
+  const expected={id:outcome.id,at:outcome.createdAt,taskId:'a',conversationId:f.conversationId,taskEventId:event.id}
+  assert.deepEqual(await observe(),{examined:1,gaps:[expected],next:null})
+  assert.deepEqual(await observe(expected),{examined:0,gaps:[],next:null})
+  await f.reopen()
+  assert.deepEqual((await observe()).gaps,[expected])
+  assert.deepEqual(await f.query('task.get',{taskId:'a'}),before)
+  assert.deepEqual(await f.query('notification.list'),[])
+  await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,
+    taskId:'a',taskVersion:[before.requirementRevision,before.controlRevision,before.contextRevision??0],
+    nextStep:{action:'Read the existing report at the agreed time',owner:'Router',expectedAt:new Date(Date.now()+60000).toISOString(),estimated:false}})
+  assert.deepEqual((await observe()).gaps,[])
+  await f.command('source.record-direct',{source:{sourceId:'retracted-outcome-gap',groupId:f.conversationId,messageId:'user-order',
+    actorId:'alice',version:2,text:'Withdrawn',retracted:true}})
+  assert.deepEqual((await observe()).gaps,[])
+})
+
+test('Host sends one internal wait-binding gap to Router before the check time, without a channel message',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan({tasks:['a','b','c'].map(taskId=>({taskId,request:'Work '+taskId,ownerActorId:'alice',groupId:f.conversationId}))})
+  await f.complete()
+  await f.complete('c')
+  const now=Math.ceil(Date.now()/60000)*60000
+  async function plan(taskId,nextStep){
+    const task=await f.query('task.get',{taskId})
+    await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,taskId,
+      taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep})
+  }
+  const expectedAt=new Date(now+3600000).toISOString()
+  await plan('a',{action:'Hand off the candidate',owner:'Integration work',expectedAt,estimated:true,waitingFor:'Source isolation ready'})
+  await plan('c',{action:'Use the final build',owner:'Build work',expectedAt,estimated:true,waitingFor:'Candidate published'})
+  const tick=now=>f.command('router.self-check.tick',{now})
+  const gaps=async()=>(await f.query('router.inbox',{conversationId:f.conversationId})).filter(event=>event.selfCheck?.taskReminder?.waitBindingGap)
+  const first=await tick(now)
+  assert.deepEqual(first.result.conversations,[f.conversationId])
+  const [gap]=await gaps()
+  assert.equal(gap.taskId,'a')
+  assert.equal(gap.kind,'router.self-check')
+  assert.equal(gap.selfCheck.taskReminder.expectedAt,expectedAt)
+  assert.equal(gap.selfCheck.taskReminder.waitBindingGap,'unbound-prerequisite')
+  assert.deepEqual(await f.query('notification.list'),[])
+  await f.reopen()
+  await tick(now+60000)
+  assert.deepEqual((await gaps()).map(row=>row.id),[gap.id])
+  assert.deepEqual(await f.query('notification.list'),[])
+  await plan('a',{action:'Read the report at the agreed time',owner:'Router',expectedAt,estimated:false})
+  await tick(now+120000)
+  assert.deepEqual((await gaps()).map(row=>row.taskId).sort(),['a','c'])
+  await tick(now+180000)
+  assert.equal((await gaps()).length,2)
+  assert.deepEqual(await f.query('notification.list'),[])
+})
+
+test('outcome gap observation pages past old and held rows without losing the next valid result',async t=>{
+  const f=await fixture(t,{channel:'chat-room'})
+  await f.plan()
+  const {event}=await f.complete()
+  const [outcome]=(await f.query('router.inbox',{conversationId:f.conversationId})).filter(row=>row.taskEventId===event.id)
+  await f.command('router.settle',{conversationId:f.conversationId,generation:f.generation,operationId:'settle-paged-gap',eventIds:[outcome.id]})
+  const db=new DatabaseSync(f.dbPath)
+  try{
+    const insert=db.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES(?,?)')
+    for(let n=0;n<33;n++){
+      const id='old-result-'+String(n).padStart(2,'0')
+      insert.run(id,JSON.stringify({id,eventId:id,kind:'task.completed',taskEventId:'obsolete-event',state:'consumed',
+        trackOutcome:true,createdAt:'2000-01-01T00:00:00.000Z',outcomeDisposition:{kind:'not-reported'},
+        conversationId:f.conversationId,...n===0&&{sharedHold:{packetId:'older-hold'}}}))
+    }
+  }finally{db.close()}
+  const first=await f.query('router.outcome-gaps.observe')
+  assert.deepEqual(first,{examined:32,gaps:[],next:{at:'2000-01-01T00:00:00.000Z',id:'old-result-32'}})
+  const second=await f.query('router.outcome-gaps.observe',{after:first.next})
+  assert.equal(second.examined,1)
+  assert.deepEqual(second.gaps.map(x=>x.id),[outcome.id])
+  assert.equal(second.next,null)
+})
+
 test('a silent partial Work round stays pending until its real follow-up is saved',async t=>{
  const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f
  const scope={conversationId,generation},inbox=()=>query('router.inbox',{conversationId})
@@ -500,6 +585,89 @@ for(const ordinaryNext of [false,true])test('a same-goal continuation has one du
   assert.equal(fresh.result.task.runSequence,follow+1)
 })
 
+
+for(const achieved of [true,false])test('a carried follow-up step distinguishes verified review progress from an unchanged result: '+achieved,async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation,sourceId}=f
+ const taskId='a',scope={conversationId,generation}
+ await f.plan({dependencies:[]})
+ const check=()=>query('task.get',{taskId})
+ const outcome=async result=>{
+  const {event}=await f.complete(taskId,{result})
+  return (await query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+ }
+ const incomplete={action:'blocked',workConclusion:'not-achieved',summary:'Historical compatibility is not confirmed',evidence:['preview before correction'],limitations:['Required validation absent']}
+ const original=await outcome(incomplete)
+ const c=await check()
+ await command('router.external-progress.follow-up',{...scope,taskId,taskVersion:[c.requirementRevision,c.controlRevision,c.contextRevision??0],nextStep:{action:'Validate historical compatibility',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true}})
+ const apply=async (row,operationId,text)=>{
+  const v=await check()
+  return command('router.task-action',{...scope,sourceId,messageVersion:1,inputSource:false,
+   operationId,kind:'task.reopen',sameGoal:true,
+   action:{taskId,expectedRequirementRevision:v.requirementRevision,expectedControlRevision:v.controlRevision},
+   continuation:{eventId:row.id,text,expectedContextRevision:v.contextRevision??0}})
+ }
+ const first=(await apply(original,'first-review-return','Validate historical compatibility')).result.task
+ const latest=await outcome(achieved?{action:'complete',workConclusion:'achieved',summary:'Historical compatibility is preserved',evidence:['Read back old references after saving'],limitations:['New-source isolation not yet implemented']}:incomplete)
+ const wakes=()=>query('wake.list',{taskId})
+ const before=await wakes()
+ const next=await apply(latest,'finish-remaining-work','Finish the separate new-source isolation')
+ if(achieved){
+  assert.equal(next.result.task.runSequence,first.runSequence+1)
+  assert.equal(next.result.task.sessionId,first.sessionId)
+  assert.equal(next.result.task.metadata.routerOutcomeContinuation.eventId,latest.id)
+  await f.reopen()
+  await assert.rejects(apply(latest,'different-replay-id','Same request differently worded'),/ROUTER_OUTCOME_CONTINUATION_STALE/)
+  assert.equal((await wakes()).length,before.length+1)
+ }else{
+  assert.equal(next.result.status,'already-continued')
+  assert.deepEqual(await wakes(),before)
+ }
+})
+
+for(const validated of [true,false])test('current task review accepts only receipt-bound standalone Web task inputs: '+validated,async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f
+ const taskId='a',scope={conversationId,generation},groupId='task:'+taskId
+ const router=await query('router.get',{conversationId})
+ await command('router.shared.adopt',{conversationId,sessionId:'router-global-v1',expectedId:router.activeSessionId,expectedGeneration:generation,eventIds:[]})
+ scope.generation=(await query('router.get',{conversationId})).generation
+ await command('router.plan',{...scope,sourceId:f.sourceId,messageVersion:1,operationId:'make-work',tasks:[{taskId,request:'Verify A'}]})
+ await initializeMemoryTaskWorkspace(f.store,join(f.root,'workspaces'),taskId)
+ await f.complete(taskId)
+ const before=await query('task.get',{taskId})
+ assert.equal(before.groupId,null)
+ const requestId='operator-input-fixture',actorId='operator',sessionId=before.sessionId,text='Verify the current result on the original assignment.'
+ const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
+ const sourceId='web-task-input:'+hash([actorId,taskId,requestId])
+ const operationId='router-operation:'+hash([groupId,'task-input:'+hash([taskId,requestId])])
+ const action={kind:'task.reopen',taskId,expectedRequirementRevision:before.requirementRevision,expectedControlRevision:before.controlRevision,text,webTaskInput:{sourceId,actorId,sessionId}}
+ await command('source.record',{sourceId,groupId,messageId:sourceId,actorId,channel:'web',timestamp:'',text,
+  requestIdentity:{kind:'task-input',request:{requestId,sessionId,text},action}})
+ const {kind,webTaskInput,...fields}=action
+ await command(kind,{...fields,operationId,sourceRefs:[...before.sourceRefs,sourceId],
+  currentInput:{id:operationId,text,sourceId,messageVersion:1},...validated?{webTaskInput}:{}},operationId)
+ await f.complete(taskId)
+ const task=await query('task.get',{taskId})
+ assert.ok(task.sourceRefs.includes(sourceId))
+ const now=Date.now()
+ await registerRoutineDue(f,[taskId],now)
+ const check=(await query('router.inbox',{conversationId})).find(row=>row.id.startsWith('test-explicit-review:'))
+ const {result:{lookup}}=await command('router.lookup.submit',{...scope,selfCheckEventId:check.id,taskIds:[taskId],operationId:'review'})
+ const snap={taskId,status:task.status,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,
+  leaseEpoch:task.leaseEpoch,runSequence:task.runSequence,contextRevision:task.contextRevision??0}
+ const {result:{event}}=await command('router.lookup.complete',{conversationId,lookupId:lookup.id,status:'completed',summary:'Retained prior findings',limitations:[],snapshots:[snap]})
+ const continuation={...scope,eventId:event.id,taskId,kind:'reopen',sameGoal:true,operationId:'continue-after-input',
+  expectedRequirementRevision:snap.requirementRevision,expectedControlRevision:snap.controlRevision,expectedContextRevision:snap.contextRevision,
+  continuation:'Proceed on the independently verifiable remaining step.'}
+ if(validated){
+  const {result}=await command('router.self-check.continue',continuation)
+  assert.equal(result.task.sessionId,sessionId)
+  assert.equal(result.task.runSequence,task.runSequence+1)
+ }else{
+  const wakes=await query('wake.list',{taskId})
+  await assert.rejects(command('router.self-check.continue',continuation),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+  assert.deepEqual(await query('wake.list',{taskId}),wakes)
+ }
+})
 for (const scheduleFirst of [true,false]) test('schedule and a changed external observation share one wake: '+(scheduleFirst?'schedule first':'external first'),async t=>{
   const f=await fixture(t,{channel:'chat-room'})
   await f.plan({dependencies:[]})
@@ -2846,4 +3014,169 @@ test('minute cutover retires only unheld old patrol, preserving uncertain receip
   assert.equal(row('shared-held').sharedHold.code,'ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN')
   assert.equal(row('delivery-held').deliveryHold.code,'ROUTER_BATCH_NO_PROGRESS')
  }finally{db.close()}
+})
+
+
+for(const state of ['no notification','unknown','delivered','failed'])test('assistance scan distinguishes '+state+' across checks and restart',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.ensure',{conversationId:'helper-room',sessionId:'helper-router'})
+ await f.plan()
+ const {event}=await f.complete(),task=await f.query('task.get',{taskId:'a'})
+ const outcome=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+ const intent={eventId:outcome.id,destinationScopeId:'helper-room',recipientActorId:'helper-actor'}
+ await f.command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+  collaborators:[{name:'Helper',actorId:'helper-actor',responsibility:'Provide sample'}],
+  nextStep:{action:'Provide sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',waitingFor:'Sample',assistanceIntent:intent}})
+ const existing=()=>f.query('router.inbox',{conversationId:f.conversationId})
+ const pending=async()=>(await existing()).filter(row=>row.selfCheck?.taskReminder?.assistanceGap)
+ const at=Date.now()+60000, tick=now=>f.command('router.self-check.tick',{now})
+ await tick(at);assert.equal((await pending()).length,0)
+ if(state!=='no notification'){
+  const {crossChannelReplyId}=await import('../src/channels/router-task-context.js')
+  const notificationId=crossChannelReplyId(event.id,intent.destinationScopeId)
+  const bound=await f.query('router.cross-channel-request',{conversationId:f.conversationId,eventId:outcome.id})
+  await f.command('notification.prepare',{notificationId,routerGeneration:f.generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
+   payload:{conversationId:intent.destinationScopeId,channelDestination:{channelId:'fixture',conversationId:'helper-room',type:'chat'},actorId:intent.recipientActorId,
+    crossChannelRequest:bound.request,destinationName:'Helper',recipientActorIds:[],text:'Please provide the sample.',replyKind:'substantive',replyPurpose:'task-update'}})
+  const started=await f.command('notification.start',{notificationId})
+  await f.command('notification.receipt',{notificationId,dispatchToken:started.result.notification.dispatchToken,state,
+   ...(state==='delivered'?{receipt:{messageId:'same-original'}}:{}),
+   ...(state==='failed'?{error:{phase:'send',knownNotSent:true,retryable:false,message:'Fixture send permanently rejected'}}:{})})
+ }
+ await f.command('router.settle',{...scope,operationId:'assistance-original-settle',eventIds:[outcome.id]})
+ await tick(at+60000);assert.equal((await pending()).length,0)
+ await f.reopen();await tick(at+120000)
+ if(state==='delivered'||state==='unknown'){
+  assert.equal((await pending()).length,0)
+  assert.deepEqual((await f.query('notification.list')).map(n=>n.state),[state])
+  return
+ }
+ const [gap]=await pending();assert.ok(gap)
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.originalEventId,outcome.id)
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.recipientActorId,'helper-actor')
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.reason,state==='failed'?'known-not-sent':'not-recorded')
+ await tick(at+180000);assert.deepEqual((await pending()).map(row=>row.id),[gap.id])
+ assert.equal((await f.query('notification.list')).length,state==='failed'?1:0)
+})
+
+test('current Work collaboration can bind only its delivered receipt for the intended actor',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const {event}=await f.complete()
+ const task=await f.query('task.get',{taskId:'a'})
+ const [outcome]=(await f.query('router.inbox',{conversationId:f.conversationId})).filter(row=>row.taskEventId===event.id)
+ const conversationId=f.conversationId,generation=f.generation
+ const bound=await f.query('router.cross-channel-request',{conversationId,eventId:outcome.id})
+ assert.ok(bound)
+ const {crossChannelReplyId}=await import('../src/channels/router-task-context.js')
+ const destination='fixture-assistance-target',notificationId=crossChannelReplyId(event.id,destination)
+ const actorId='fixture-helper'
+ const args={conversationId,generation,taskId:'a',taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0]}
+ const plan=recipientActorId=>({
+  ...args,collaborators:[{name:'Helper',responsibility:'Provide the sample',actorId:recipientActorId}],
+  nextStep:{action:'Provide the sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,
+   waitKind:'reply',waitingFor:'Authorized sample',assistanceReceipt:{notificationId,recipientActorId}}
+ })
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(actorId)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await f.command('notification.prepare',{notificationId,routerGeneration:generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
+  payload:{conversationId:destination,channelDestination:{channelId:'fixture',conversationId:destination,type:'chat'},actorId,
+   crossChannelRequest:bound.request,destinationName:'Helper',recipientActorIds:[],text:'Please provide the sample.',replyKind:'substantive',replyPurpose:'task-update'}})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(actorId)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ const started=await f.command('notification.start',{notificationId})
+ const dispatchToken=started.result.notification.dispatchToken
+ await f.command('notification.receipt',{notificationId,dispatchToken,state:'unknown',reason:'fixture acknowledgement lost'})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan(actorId)),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ await f.command('notification.reconcile',{notificationId,state:'delivered',evidenceRef:'fixture-readback',receipt:{messageId:'fixture-visible'}})
+ await assert.rejects(f.command('router.external-progress.follow-up',plan('requester')),{code:'ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'})
+ const result=await f.command('router.external-progress.follow-up',plan(actorId))
+ assert.deepEqual(result.result.nextStep.assistanceReceipt,{notificationId,recipientActorId:actorId})
+ await f.reopen()
+ const current=await f.query('router.reply-history',{conversationId,notificationId})
+ assert.equal(current.replies[0].state,'delivered')
+ assert.deepEqual(current.replies[0].recipientActorIds,[actorId])
+ assert.equal((await f.query('notification.list')).length,1)
+})
+
+test('a held assistance gap does not block a different conversation across restart',async t=>{
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.command('router.ensure',{conversationId:'helper-room',sessionId:'helper-router'})
+ async function register(conversationId,sourceId,taskId){
+  await f.plan({conversationId,sourceId,operationId:'plan-'+taskId,tasks:[{taskId,request:'Get sample'}],dependencies:[]})
+  const {event}=await f.complete(taskId),task=await f.query('task.get',{taskId})
+  const scope={conversationId,generation:f.generation}
+  const outcome=(await f.query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+  await f.command('router.external-progress.follow-up',{...scope,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+   collaborators:[{name:'Helper',actorId:'helper-actor',responsibility:'Provide sample'}],
+   nextStep:{action:'Provide sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',waitingFor:'Sample',
+    assistanceIntent:{eventId:outcome.id,destinationScopeId:'helper-room',recipientActorId:'helper-actor'}}})
+  await f.command('router.settle',{...scope,operationId:'settle-'+taskId,eventIds:[outcome.id]})
+ }
+ await register(f.conversationId,f.sourceId,'a')
+ const at=Date.now()+60000,tick=offset=>f.command('router.self-check.tick',{now:at+offset})
+ const gaps=()=>{
+  const db=new DatabaseSync(f.dbPath,{readOnly:true})
+  try{return db.prepare("SELECT body FROM dynamic_router_inbox WHERE json_type(body,'$.selfCheck.taskReminder.assistanceGap')='object' ORDER BY json_extract(body,'$.createdAt')").all().map(({body})=>JSON.parse(body))}
+  finally{db.close()}
+ }
+ await tick(0)
+ await tick(60000)
+ const [a]=gaps();assert.equal(a?.taskId,'a')
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:'source-b',groupId:'conversation-b',messageId:'order-b',actorId:'bob',version:1,channel:'chat-room',text:'Get a different sample'},conversation:{conversationId:'conversation-b'}})
+ await f.command('router.ensure',{conversationId:'conversation-b',sessionId:'other-router'})
+ await register('conversation-b','source-b','b')
+ await tick(120000);await tick(180000)
+ assert.deepEqual(gaps().map(row=>row.id),[a.id])
+ await f.command('router.shared.adopt',{conversationId:f.conversationId,sessionId:GLOBAL_ROUTER_SESSION,expectedId:'router-generation-one',expectedGeneration:f.generation,eventIds:[]})
+ await f.command('router.shared.hold',{conversationId:f.conversationId,generation:f.generation,sessionId:GLOBAL_ROUTER_SESSION,eventIds:[a.id],packetId:'interrupted-assistance-review'})
+ const [held]=gaps();assert.equal(held.sharedHold.packetId,'interrupted-assistance-review')
+ await f.reopen()
+ await tick(240000);assert.deepEqual(gaps(),[held])
+ await tick(300000);await tick(360000)
+ const [stillHeld,b]=gaps();assert.deepEqual(stillHeld,held)
+ assert.equal(b?.taskId,'b');assert.equal(b.conversationId,'conversation-b')
+ assert.equal(gaps().length,2)
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
+test('assistance scan reaches a missing send behind a full page of retries',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ const {crossChannelReplyId}=await import('../src/channels/router-task-context.js')
+ await f.command('router.ensure',{conversationId:'helper-room',sessionId:'helper-router'})
+ const retrying=Array.from({length:32},(_,i)=>'retry-'+String(i).padStart(2,'0'))
+ const missing='unsent'
+ await f.plan({tasks:[...retrying,missing].map(taskId=>({taskId,request:'Get a sample'})),dependencies:[]})
+ const retryIds=[]
+ for(const taskId of [...retrying,missing]){
+  const {event}=await f.complete(taskId),task=await f.query('task.get',{taskId})
+  const outcome=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.taskEventId===event.id)
+  const intent={eventId:outcome.id,destinationScopeId:'helper-room',recipientActorId:'helper-actor'}
+  await f.command('router.external-progress.follow-up',{...scope,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+   collaborators:[{name:'Helper',actorId:'helper-actor',responsibility:'Provide sample'}],
+   nextStep:{action:'Provide sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',waitingFor:'Sample',assistanceIntent:intent}})
+  if(taskId!==missing){
+   const notificationId=crossChannelReplyId(event.id,intent.destinationScopeId)
+   const {request}=await f.query('router.cross-channel-request',{conversationId:f.conversationId,eventId:outcome.id})
+   await f.command('notification.prepare',{notificationId,routerGeneration:f.generation,kind:'cross-channel-reply',taskId:null,requirementRevision:1,
+    payload:{conversationId:intent.destinationScopeId,channelDestination:{channelId:'fixture',conversationId:'helper-room',type:'chat'},actorId:intent.recipientActorId,
+     crossChannelRequest:request,destinationName:'Helper',recipientActorIds:[],text:'Please provide the sample.',replyKind:'substantive',replyPurpose:'task-update'}})
+   const started=await f.command('notification.start',{notificationId})
+   await f.command('notification.receipt',{notificationId,dispatchToken:started.result.notification.dispatchToken,state:'failed',
+    error:{phase:'send',knownNotSent:true,retryable:true,message:'Transport rejected before sending'}})
+   retryIds.push(notificationId)
+  }
+  await f.command('router.settle',{...scope,operationId:'settle-'+taskId,eventIds:[outcome.id]})
+ }
+ const gaps=async()=>(await f.query('router.inbox',{conversationId:f.conversationId})).filter(row=>row.selfCheck?.taskReminder?.assistanceGap)
+ const at=Date.now()+60000,tick=offset=>f.command('router.self-check.tick',{now:at+offset})
+ await tick(0);assert.deepEqual(await gaps(),[])
+ await f.reopen()
+ await tick(60000)
+ const [gap]=await gaps()
+ assert.equal(gap?.taskId,missing)
+ assert.equal(gap.selfCheck.taskReminder.assistanceGap.reason,'not-recorded')
+ await tick(120000);assert.deepEqual((await gaps()).map(row=>row.id),[gap.id])
+ const notices=await f.query('notification.list')
+ assert.deepEqual(notices.map(row=>row.id).sort(),retryIds.sort())
+ assert.ok(notices.every(row=>row.state==='failed'&&row.deliveryError.retryable===true))
 })
