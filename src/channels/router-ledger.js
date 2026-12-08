@@ -3326,12 +3326,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         }
       }
       if(a.noReplyOutcomeEventIds!==undefined&&(!Array.isArray(a.noReplyOutcomeEventIds)||a.noReplyOutcomeEventIds.some(id=>!a.eventIds.includes(id)||!read('router_inbox',id,true)?.trackOutcome)))fail('ROUTER_EVENT_SCOPE')
+      const gapDisposition=row=>{
+        if(!selfCheckEvent(row)||row.selfCheck.historicalReview)return false
+        const rootId=row.selfCheck.round??row.selfCheck.requestEventId
+        const root=row.kind==='router.self-check'?row:rootId&&read('router_inbox',rootId,true)
+        return !!root?.selfCheck?.taskStateGap&&!!root.taskId&&root.conversationId===row.conversationId
+          &&row.selfCheck.taskIds?.length===1&&row.selfCheck.taskIds[0]===root.taskId
+      }
       const followUpDecisions=new Map()
       if(a.followUpDecisions!==undefined){
         if(!Array.isArray(a.followUpDecisions)||a.followUpDecisions.length>30)fail('ROUTER_FOLLOW_UP_DISPOSITION_INVALID')
         for(const item of a.followUpDecisions){
           const row=typeof item?.eventId==='string'&&read('router_inbox',item.eventId,true)
-          if(!row||row.conversationId!==conversation.id||!a.eventIds.includes(row.id)||!dueFollowUpRoot(row)
+          if(!row||row.conversationId!==conversation.id||!a.eventIds.includes(row.id)||!dueFollowUpRoot(row)&&!gapDisposition(row)
             ||followUpDecisions.has(row.id)||!['waiting','unresolved'].includes(item.decision)
             ||typeof item.reason!=='string'||!item.reason.trim()||item.reason.length>1000)fail('ROUTER_FOLLOW_UP_DISPOSITION_INVALID')
           followUpDecisions.set(row.id,{decision:item.decision,reason:item.reason.trim()})
@@ -3380,6 +3387,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             continue
           }
           row.followUpDisposition=disposition
+        }else if(followUpDecisions.has(row.id)&&gapDisposition(row)){
+          row.followUpDisposition=followUpDecisions.get(row.id)
         }
         const event=row.taskEventId?readEvent(row.taskEventId):null
         const workDisposition=workRoundDisposition(row,event)

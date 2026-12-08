@@ -188,9 +188,11 @@ test('Host 提醒当前结果挂起，保留原挂起记录和通知',async t=>{
  const inbox=await f.query('router.inbox',scope)
  const first=inbox.find(row=>row.selfCheck?.taskStateGap)
  assert.equal(first?.selfCheck.taskStateGap.reason,'held-current-result')
- const consumed=new DatabaseSync(f.dbPath)
- try{consumed.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(first.id)}
- finally{consumed.close()}
+ const decision={eventId:first.id,decision:'unresolved',reason:'Original outcome still held; no new effect was started.'}
+ await f.command('router.settle',{...scope,generation:f.generation,eventIds:[first.id],operationId:'settle-first-gap-observation',followUpDecisions:[decision]})
+ const [recorded]=await f.query('router.batch-events',{...scope,eventIds:[first.id]})
+ assert.equal(recorded.state,'consumed')
+ assert.equal(recorded.followUpDisposition.decision,decision.decision)
  const ts=Date.parse(first.createdAt)
  await f.reopen()
  await f.command('router.self-check.tick',{now:ts+180000})

@@ -51,8 +51,18 @@ export const selfCheckPrompt='NIGHT_ROUTER_SELF_CHECK_REVIEW。你是为 Router 
 export function routerSelfCheckTools({binding,currentEvents,startLookup,query,command}){
   if(!startLookup)return []
   const text=(maxLength)=>({type:'string',minLength:1,maxLength})
-  const scope=async(exec,eventId,taskIds)=>{
-    const event=(await currentEvents(exec.agent)).find(event=>event.id===eventId&&selfCheckEvent(event))
+  const scope=async(exec,eventId,taskIds,{evidencePage=false}={})=>{
+    const events=(await currentEvents(exec.agent)).filter(selfCheckEvent)
+    const matches=events.filter(event=>event.id===eventId||event.lookupResult?.lookupId===eventId)
+    let event=matches.length===1?matches[0]:undefined
+    if(!event&&!matches.length&&evidencePage&&taskIds.length===1&&events.some(row=>
+      !row.deliveryHold&&!row.selfCheck.historicalReview&&!row.selfCheck.taskReminder?.readOnlyOperatorCheck
+      &&!row.selfCheck.taskReminderReview?.readOnlyOperatorCheck&&row.selfCheck.taskIds?.includes(taskIds[0]))){
+      const [prior]=await query('router.batch-events',{conversationId:binding.conversationId,eventIds:[eventId]})
+      if(prior?.kind==='router.self-check.completed'&&prior.id===eventId&&prior.state==='pending'&&!prior.sharedHold&&!prior.deliveryHold
+        &&!prior.selfCheck.historicalReview&&!prior.selfCheck.taskReminderReview?.readOnlyOperatorCheck
+        &&prior.selfCheck.taskIds?.includes(taskIds[0]))event=prior
+    }
     const ids=event?.selfCheck?.taskIds??[]
     if(!event||taskIds.some(id=>!ids.includes(id)))throw fail('ROUTER_SELF_CHECK_SCOPE')
     return event
@@ -63,7 +73,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
       async execute(args,exec){
         const event=await scope(exec,args.eventId,[args.taskId])
         if(!event.selfCheck.historicalReview)throw fail('ROUTER_HISTORICAL_REVIEW_STALE')
-        return command('router.historical-review.record',{...args,conversationId:binding.conversationId,generation:binding.generation,
+        return command('router.historical-review.record',{...args,eventId:event.id,conversationId:binding.conversationId,generation:binding.generation,
           operationId:`historical-disposition:${event.id}:${args.taskId}`})
       }},
     {name:'resident_self_check_tasks',isConcurrencySafe:()=>true,description:'分页读取本轮自检任务账本：每页 200 条，不读取执行日志。省略 offset 从已保存的页继续。完成当前页判断后再使用 nextOffset，推进位置；acceptedTaskIds 已有深查回执，不重派。根据最近进展、状态、依赖和约定时间由 Router 判断是否需要深查。',
@@ -71,17 +81,17 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
       execute:async({eventId,offset=0},exec)=>{
         const event=await scope(exec,eventId,[])
         if(event.kind!=='router.self-check')throw fail('ROUTER_SELF_CHECK_SCOPE')
-        await command('router.self-check.page',{conversationId:binding.conversationId,generation:binding.generation,eventId,offset})
-        return query('router.self-check.tasks',{conversationId:binding.conversationId,eventId})
+        await command('router.self-check.page',{conversationId:binding.conversationId,generation:binding.generation,eventId:event.id,offset})
+        return query('router.self-check.tasks',{conversationId:binding.conversationId,eventId:event.id})
       }},
     {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'初次核查也可直接选择 mode=summary（只读账本），需要日志再选择默认详细核查；摘要回执可对其中任一任务继续分页读取证据。仅在任务跟进或核查回报事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。由 Router 按任务关联性和证据量分组，不固定组大小，不限并发组数。独立分组并行提交，回执的 acceptedTaskIds 是本次接纳范围；若返回 overlappingTaskIds，本组未接纳，去掉这些已接纳的任务后自行决定是否重提。多任务超限时用失败回报的 eventId 拆成更小组；单任务超限可用同一回报提交 mode=summary，仅看目标、状态和账本结果。简查后证据不足时，根据成功回报的 eventId 提交 mode=evidence-page，一次查一段；还有 nextCursor 才能继续用最新回报翻页。证据页暂不可读时会保留位置；如需再查，用这次暂不可读回报的 eventId 重试，不连续空转。提交获接纳后结清当前事件，不等结果；各组结果保留独立回执，同轮分批送回 Router。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskIds'],properties:{eventId:text(300),mode:{enum:['summary','evidence-page']},taskIds:{type:'array',minItems:1,uniqueItems:true,items:text(300)},
         methodHints:{type:'array',minItems:1,maxItems:5,items:{type:'object',additionalProperties:false,required:['kind','key','usage'],
           properties:{kind:{enum:['memory','skill']},key:text(140),usage:text(250)}}}}},
       async execute({eventId,taskIds,mode,methodHints},exec){
-        const event=await scope(exec,eventId,taskIds)
+        const event=await scope(exec,eventId,taskIds,{evidencePage:mode==='evidence-page'})
         if(!canReviewSelfCheckGroup(event,taskIds,mode))throw fail('ROUTER_SELF_CHECK_RECURSION',event.kind==='router.self-check.completed'?selfCheckReviewAvailability(event):undefined)
-        return startLookup({conversationId:binding.conversationId,generation:binding.generation,selfCheckEventId:eventId,taskIds,...mode?{mode}:{},...methodHints?{methodHints}:{}})
+        return startLookup({conversationId:binding.conversationId,generation:binding.generation,selfCheckEventId:event.id,taskIds,...mode?{mode}:{},...methodHints?{methodHints}:{}})
       }},
   ]
 }

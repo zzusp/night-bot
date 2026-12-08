@@ -124,7 +124,7 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
    if(firstRun)originalSessionId=(await h.query('task.get',{taskId:'two-formats'})).sessionId
    if(firstRun&&!memoryDenied){
     if(requiresReview)assert.ok(result.outcomeAssessment.review.gaps.some(gap=>gap.nextStep))
-    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,continuationOutcomeId:result.id,continuation:rework,expectedRequirementRevision:1,expectedControlRevision:1})
+    return call('resident_task_action',{operationId:'continue',taskId:'two-formats',kind:'reopen',sameGoal:true,continuationOutcomeId:result.taskEventId,continuation:rework,expectedRequirementRevision:1,expectedControlRevision:1})
    }
    if(!memoryDenied){
     assert.ok(texts.includes(JSON.stringify({text:rework})), 'the second Router review sees the exact previous rework, not just chat history')
