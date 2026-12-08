@@ -676,3 +676,31 @@ test('a current accepted peer park is visible without becoming follow-up', t=>{
  put('wakes','return',{taskId:'parked',kind:'task.peer.message',state:'pending'})
  assert.equal(page({collection:'tasks',taskId:'parked',archived:'all'}).items[0].lifecycleStage,'queued')
 })
+
+test('a sent same-channel task assistance reply is a current follow-up without a Work result', t => {
+ const {db,put,page}=fixture(t)
+ db.exec('CREATE TABLE dynamic_task_progress_followup(task_id TEXT PRIMARY KEY,body TEXT)')
+ const save=db.prepare('INSERT INTO dynamic_task_progress_followup VALUES (?,?)')
+ const sent='2026-12-08T17:27:07.000Z', check='2026-12-09T02:00:00.000Z'
+ function add(id,{wrongActor=false,oldRequirement=false,unknown=false,newer=false,multiple=false}={}){
+  const sourceId='source-'+id, notificationId='notification-'+id
+  const source={sourceId,groupId:'scope',channel:'chat-room',version:1,messageId:id,actorId:'owner',routed:true}
+  put('sources',sourceId,source)
+  if(newer)put('sources','new-'+id,{...source,sourceId:'new-'+id,version:2})
+  put('tasks',id,{taskId:id,status:'completed',control:'active',drained:true,conversationId:'scope',
+   groupId:'scope',ownerActorId:'owner',sourceRefs:[sourceId],requirementRevision:5,controlRevision:5,updatedAt:sent})
+  put('notifications',notificationId,{kind:'router-reply',state:unknown?'sending-unknown':'delivered',deliveredAt:sent,payload:{
+   conversationId:'scope',sourceId,sourceVersion:1,replyPurpose:'assistance-request',
+   assistanceBinding:{taskId:id,requirementRevision:oldRequirement?4:5},recipientActorIds:wrongActor?['other']:multiple?['supplier','other']:['supplier']}})
+  save.run(id,JSON.stringify({conversationId:'scope',taskVersion:[5,5,0],nextStep:{action:'Send the sample',owner:'Supplier',
+   estimated:false,expectedAt:check,waitKind:'reply',assistanceReceipt:{notificationId,recipientActorId:'supplier'}}}))
+ }
+ add('verified');add('other-recipient',{wrongActor:true});add('old-requirement',{oldRequirement:true})
+ add('unknown-send',{unknown:true});add('newer-source',{newer:true});add('multiple-recipients',{multiple:true})
+ const filter=page({collection:'tasks',state:'follow-up'})
+ assert.equal(filter.total,1)
+ assert.deepEqual(filter.items.map(task=>task.taskId),['verified'])
+ const detail=page({collection:'tasks',taskId:'verified'}).items[0]
+ assert.equal(detail.pendingFollowUp,true)
+ assert.equal(detail.followUpPlan.expectedAt,check)
+})

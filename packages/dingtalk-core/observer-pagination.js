@@ -178,11 +178,30 @@ function pendingTaskFollowUp(db) {
  const proof=name=>`CASE WHEN json_type(f.body,'$.nextStep.assistanceReceipt')='object' THEN ${plan('nextStep.assistanceReceipt.'+name)} ELSE ${plan(name==='notificationId'?'assistanceExpectedNotificationId':'nextStep.assistanceIntent.recipientActorId')} END`
  const listedRecipient=`EXISTS(SELECT 1 FROM json_each(n.body,'$.payload.recipientActorIds') WHERE value=${proof('recipientActorId')})`
  const recipient=`(${notice('payload.replyToActorId')}=${proof('recipientActorId')} OR ${listedRecipient})`
+ const source=name=>"json_extract(s.body,'$."+name+"')"
+ const taskAssistance=`
+      ${notice('payload.replyPurpose')}='assistance-request'
+      AND ${notice('payload.assistanceBinding.taskId')}=t.id
+      AND ${notice('payload.assistanceBinding.requirementRevision')}=${field('requirementRevision')}
+      AND json_array_length(n.body,'$.payload.recipientActorIds')=1 AND ${listedRecipient}
+      AND EXISTS(SELECT 1 FROM dynamic_sources s WHERE s.id=${notice('payload.sourceId')}
+        AND ${source('version')}=${notice('payload.sourceVersion')}
+        AND ${source('sourceId')}=coalesce(${field('metadata.authorizationSourceId')},${field('metadata.work.sourceId')},${field('sourceRefs[0]')})
+        AND EXISTS(SELECT 1 FROM json_each(t.body,'$.sourceRefs') WHERE value=${source('sourceId')})
+        AND ${source('actorId')}=${field('ownerActorId')} AND ${source('groupId')}=${plan('conversationId')}
+        AND ${source('channel')} IN ('im','chat','chat-room') AND ${source('routed')}=1
+        AND ${source('retracted')} IS NOT 1 AND ${source('authorizationRevoked')} IS NOT 1
+        AND ${source('triageHold')} IS NOT 1 AND ${source('archiveRestoreHold')} IS NOT 1
+        AND NOT EXISTS(SELECT 1 FROM dynamic_sources newer
+          WHERE json_extract(newer.body,'$.groupId')=${source('groupId')}
+            AND json_extract(newer.body,'$.messageId')=${source('messageId')}
+            AND json_extract(newer.body,'$.version')>${source('version')}))`
  const assisted=`EXISTS(SELECT 1 FROM dynamic_notifications n WHERE n.id=${proof('notificationId')}
     AND ${notice('state')}='delivered' AND json_type(n.body,'$.deliveredAt')='text' AND ${notice('payload.atAll')} IS NOT 1
     AND ((${notice('kind')}='router-reply' AND ${notice('payload.conversationId')}=${plan('conversationId')}
-      AND ${notice('payload.completionBinding.taskId')}=t.id
-      AND ${notice('payload.completionBinding.commandId')}=${field('completion.commandId')} AND ${recipient})
+      AND (CASE WHEN json_type(n.body,'$.payload.assistanceBinding')='object' THEN (${taskAssistance}) ELSE (
+        ${notice('payload.completionBinding.taskId')}=t.id
+        AND ${notice('payload.completionBinding.commandId')}=${field('completion.commandId')} AND ${recipient}) END))
       OR (${notice('kind')}='cross-channel-reply' AND ${notice('payload.crossChannelRequest.conversationId')}=${plan('conversationId')}
       AND ${notice('payload.crossChannelRequest.effectId')}=('task-completed:'||${field('completion.commandId')})
       AND coalesce(${notice('payload.artifact')},0)=0 AND coalesce(${notice('payload.crossChannelFileSelection')},0)=0
