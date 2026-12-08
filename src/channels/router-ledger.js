@@ -1454,7 +1454,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return []
   }
   function taskStateGap(task,now){
-    if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending)return
+    if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
     if(!scope||!viewExternalTask(task.taskId,scope))return
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
@@ -1472,6 +1472,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const openResult=all('dynamic_router_inbox',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending' AND json_extract(body,'$.kind') IN ('task.completed','task.inspection')",[task.taskId,scope])
       .filter(row=>{const event=row.taskEventId&&readEvent(row.taskEventId);return event&&outcomeBinding(task,event,scope)})
     if(openResult.some(row=>!row.sharedHold&&!row.deliveryHold))return
+    const pendingReview=db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
+      AND json_extract(body,'$.conversationId')=? AND json_type(body,'$.selfCheck.taskStateGap') IS NULL
+      AND json_extract(body,'$.selfCheck.taskReminderReview')=1
+      AND EXISTS (SELECT 1 FROM json_each(json_extract(body,'$.selfCheck.taskIds')) WHERE value=?) LIMIT 1`)
+    if(pendingReview.get(scope,task.taskId))return
     const heldResult=openResult.some(row=>row.sharedHold||row.deliveryHold)
     return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
       reason:heldResult?'held-current-result':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition'}

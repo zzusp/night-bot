@@ -2723,7 +2723,7 @@ test('self-check overlap returns receipt members and preserves Router control of
  await assert.rejects(submit(last,['c'],'past-end','evidence-page'),/ROUTER_SELF_CHECK_SCOPE/)
 })
 
-test('an old Work wait does not manufacture a Router reminder',async t=>{
+test('an old Work wait does not create an early reminder; after its time the missing ledger disposition is audited',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
  const claim=(await f.command('task.claim',{taskId:'a'})).result
@@ -2733,9 +2733,10 @@ test('an old Work wait does not manufacture a Router reminder',async t=>{
  await f.command('task.drained',{binding:claim.binding})
  await f.command('router.self-check.tick',{now})
  assert.deepEqual((await f.command('router.self-check.tick',{now:now+3600000})).result.conversations,[])
- assert.deepEqual((await f.command('router.self-check.tick',{now:due})).result.conversations,[])
+ assert.deepEqual((await f.command('router.self-check.tick',{now:due})).result.conversations,[f.conversationId])
  const [check]=(await f.query('router.inbox',scope)).filter(row=>row.kind==='router.self-check')
- assert.equal(check,undefined)
+ assert.equal(check.selfCheck.taskReminder,undefined)
+ assert.equal(check.selfCheck.taskStateGap.reason,'missing-task-disposition')
 })
 
 test('routine clock selects due plans without importing an unplanned historical backlog',async t=>{
