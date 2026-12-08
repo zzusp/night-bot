@@ -2349,7 +2349,7 @@ test('上轮已冻结但未确认送达的通知，不能抵本轮已隔离的�
   assert.equal((await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[event.id]}))[0].state,'pending')
 })
 
-test('peer wait audit uses accepted current parks and reminds Router just once for a lost peer',async t=>{
+test('peer wait audit rechecks a lost peer only while the current park remains unresolved',async t=>{
  const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f
  const role=(taskId,workRole,reportsFinal)=>({taskId,request:'Fixture '+taskId,workRole,reportsFinal})
  await f.plan({tasks:[role('a','development',true),role('b','verification',false)],dependencies:[]})
@@ -2376,16 +2376,29 @@ test('peer wait audit uses accepted current parks and reminds Router just once f
  assert.equal(gap.selfCheck.peerWaitGap.reason,'peer-unavailable')
  assert.deepEqual(gap.selfCheck.taskIds,['a'])
  const task=await query('task.get',{taskId:'a'})
- const lookup=(await command('router.lookup.submit',{conversationId,generation,selfCheckEventId:gap.id,
-   taskIds:['a'],operationId:'peer-wait-lookup'})).result.lookup
- const {taskId,status,requirementRevision,controlRevision,leaseEpoch,contextRevision=0,runSequence=0}=task
- const done=(await command('router.lookup.complete',{conversationId,lookupId:lookup.id,status:'completed',
-   summary:'No peer can continue this check',limitations:[],snapshots:[{taskId,status,requirementRevision,controlRevision,leaseEpoch,contextRevision,runSequence}]})).result.event
  await command('router.settle',{conversationId,generation,eventIds:[gap.id],operationId:'settle-peer-wait-reminder'})
  await command('router.self-check.tick',{now:now+120000})
  assert.equal((await gaps()).length,0)
  assert.equal((await query('router.peer-waits.observe',{}))[0].reason,'peer-unavailable')
  assert.equal((await query('task.get',{taskId:'a'})).status,'active')
+ await command('router.self-check.tick',{now:now+660000})
+ const [retry]=await gaps()
+ assert.ok(retry)
+ assert.notEqual(retry.id,gap.id)
+ assert.equal(retry.selfCheck.peerWaitGap.permitId,gap.selfCheck.peerWaitGap.permitId)
+ assert.equal(retry.selfCheck.peerWaitGap.reason,'peer-unavailable')
+ await command('router.self-check.tick',{now:now+1260000})
+ assert.equal((await gaps()).length,1)
+ const lookup=(await command('router.lookup.submit',{conversationId,generation,selfCheckEventId:retry.id,
+   taskIds:['a'],operationId:'peer-wait-lookup'})).result.lookup
+ await command('router.settle',{conversationId,generation,eventIds:[retry.id],operationId:'settle-peer-wait-retry'})
+ await command('router.self-check.tick',{now:now+1860000})
+ assert.equal((await gaps()).length,0)
+ const {taskId,status,requirementRevision,controlRevision,leaseEpoch,contextRevision=0,runSequence=0}=task
+ const done=(await command('router.lookup.complete',{conversationId,lookupId:lookup.id,status:'completed',
+   summary:'No peer can continue this check',limitations:[],snapshots:[{taskId,status,requirementRevision,controlRevision,leaseEpoch,contextRevision,runSequence}]})).result.event
+ await command('router.self-check.tick',{now:now+1920000})
+ assert.equal((await gaps()).length,0)
  const resumed=(await command('router.self-check.continue',{conversationId,generation,eventId:done.id,taskId:'a',
    kind:'resume',operationId:'resume-peer-gap',expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision})).result
  assert.equal(resumed.task.sessionId,task.sessionId)
