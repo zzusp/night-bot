@@ -1314,7 +1314,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   }
   function waitBindingGap(task,follow){
     const step=follow?.nextStep
-    if(!step?.waitingFor||step.assistanceIntent||step.assistanceReceipt||step.waitKind)return
+    if(task.status!=='completed'||!step?.waitingFor||step.assistanceIntent||step.assistanceReceipt||step.waitKind)return
     const bound=heldDependencies.all(task.taskId).some(({body})=>{
       const edge=JSON.parse(body)
       return !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
@@ -1332,7 +1332,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return false
   }
   function emitWaitBindingGap(now){
-    const candidates=db.prepare("SELECT f.task_id,f.body FROM dynamic_task_progress_followup f JOIN dynamic_tasks t ON t.id=f.task_id WHERE json_type(f.body,'$.nextStep.waitingFor')='text' AND json_type(f.body,'$.nextStep.waitKind') IS NULL AND coalesce(json_extract(f.body,'$.operatorCheck'),0)<>1 AND json_extract(t.body,'$.drained')=1 AND json_extract(t.body,'$.control')='active' AND json_extract(t.body,'$.status') IN ('active','completed') ORDER BY json_extract(t.body,'$.updatedAt'),f.task_id")
+    const candidates=db.prepare("SELECT f.task_id,f.body FROM dynamic_task_progress_followup f JOIN dynamic_tasks t ON t.id=f.task_id WHERE json_type(f.body,'$.nextStep.waitingFor')='text' AND json_type(f.body,'$.nextStep.waitKind') IS NULL AND coalesce(json_extract(f.body,'$.operatorCheck'),0)<>1 AND json_extract(t.body,'$.drained')=1 AND json_extract(t.body,'$.control')='active' AND json_extract(t.body,'$.status')='completed' ORDER BY json_extract(t.body,'$.updatedAt'),f.task_id")
     for(const {task_id,body} of candidates.iterate()){
       const task=read('tasks',task_id,true),scope=task&&selfScope(task)
       if(!scope)continue
