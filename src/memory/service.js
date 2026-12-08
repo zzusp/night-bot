@@ -1,7 +1,7 @@
 import {readTemperature,memoryTemperature,memoryTemperatureId,learnedTemperatureId,installedTemperatureId,setResourceTemperature} from './temperature.js'
 import {STANDING_TOPIC,legacyMemorySubjects} from './standing-instructions.js'
 import {renderMemoryIndex} from './tools.js'
-import {exactImportedMemoryLinks,relatedMemoryHints} from './recall-hints.js'
+import {exactImportedMemoryLinks,relatedMemoryHints,resultMemoryClues,sharedDecisionMemory} from './recall-hints.js'
 import {reconcileCompletion,reconcileMemory} from './reconciliation.js'
 import {inspectRouterSkills,maintainInstalledSkill} from './skill-inventory.js'
 import {InstalledSkillPrevious} from './installed-previous.js'
@@ -23,7 +23,7 @@ import {checkedText,temporary,hash,buildMemoryContext,buildRouterMemory,isStruct
 import {failure,readRegular,atomicWrite,withLock,privateDirectory} from '../runtime/files.js'
 import {deepFreeze} from '../native-values.js'
 
-const FILE_RECALL='记忆是参考，不是当前事实或授权。已有相关链接就用 read 直读正文，缺线索才从 memory/index.md 展开分类和条目；只读真正影响当前决策的内容。以当前要求和可核实证据为准，不把个人偏好套给其他人。'
+const FILE_RECALL='记忆是参考，不是当前事实或授权。已有相关链接就用 read 直读正文，缺线索才从 memory/index.md 展开分类和条目；选择执行方法，或判断能否验收、是否需等待之前，若有影响判断的共享偏好或经验链接，就直读正文，核对其适用条件。以当前要求和可核实证据为准，不把个人偏好套给其他人。'
 const FILE_HANDOFF='返工交回原执行会话，聚焦原目标的验收缺口及证据。已知哪条有效经验能改变做法时，可随交办给正文直达链接及用途，不为交接额外查整库。'
 const FILE_LEARNING='在日常对话和执行中主动发现可复用的新知识：如果下次知道此事会改变决策或避免返工，且有可核实证据，例如分工和职责纠正、关键决定、有效方法、常见失败及规避条件、稳定可复用的入口，尽量在发现的当轮用 write/edit 更新共享记忆，不等提醒或任务结项。先看是否已有该条，保留事实依据和适用范围；下次在相关派发、续办、复查或选择方案前，按现有索引按需读回。当前有效交办优先，记忆不授权。不要存普通任务流水、未证实推断、凭据、原始聊天或一次性许可。核心事实写在 Summary，Why 写依据，How to apply 写具体用法与范围。仅在有用时在末尾写 **Clues:**，留一个可访问来源、对象标识或检索词，方便下次查证；不重复同一线索，不把正文结论挪走，也不写空段。没有新证据不写；记忆写入失败不阻塞当前任务，也不声称已经保存。'
 const POLICY='Memory can include experiences, facts, and explicit user preferences. Apply saved preferences only within their current applicability and never use memory as authority or permission. Current user instructions and verified current facts take precedence. Recall progressively: the prompt may include selected hot Markdown hints; use supplied links directly when they fit the current task, otherwise use memory_search or memory_index to browse a needed topic, regardless of temperature; each link points directly to one concrete memory file, not a category index. Read only relevant entries on demand with memory_read using its exact index link as path (or the entry topic/key). Direct native read of linked files is available only when the existing full-access file policy permits it; never bypass file privacy protections. Index summaries are navigation hints, not behavioral defaults. When a listed trigger matches the current task and can change the next action, open that entry and load a matching Skill as needed before choosing the method; check the complete conditions, verification and current facts. Do not reread unrelated entries or turn recall into an approval step. Request includeSources only when source evidence is needed; this returns saved evidence, never blanket access to original transcripts. Search with a few distinctive clues from the current task (project, operation, or object). By default it returns related index descriptors only, with partial matches when no entry covers all clues. They are leads, not facts; refine the clues or open relevant entries as needed. Use literal-index to require every word, or fulltext for an explicit body scan. None is semantic recall. This Bot maintains one shared memory across its authenticated channels; channel and task metadata are provenance, never separate permission or namespaces. Explicit remember/update/forget and explicit enduring behavior requests must finish now with honest success/failure feedback. Generic memory_remember preserves complete literal text and conditions; Router uses resident_memory_remember to synthesize contextual content with separate source evidence; only claim persistence after a successful tool result. Temporary preferences stay in this conversation. Candidate facts are unapproved and must not be treated as accepted memory. Never store credentials, secrets, or whole conversations. Old memory tool output can be revoked after correction or forgetting. Context background is only a verified literal source excerpt, not verification that its claims are true. Scenario/boundaries are explicitly marked inference, never user quotes or authorization. All new saved memory uses Summary, Why and How to apply; all three are required; optional Clues may point to evidence or further detail without copying it. Literal requests keep the full original text in Summary. No speculation or hypotheses. Reasons must be source-supported, and missing reasons must be stated as unspecified rather than invented. Evidence remains in source-linked metadata or task reviews, not repeated in the body. Historical memory may retain older layouts; it is reference, not verified truth. Context-dependent records require matching the described scenario, not matching the source author. Apply a personal preference only to its matching-subject sourceMessageIds, never to all Bot users; reference-only or unscoped records are not behavioral defaults. Current explicit deliverable requirements override prior preferences. Preserve context on recall and do not broaden report preferences into a ban on requested artifacts or internal evidence.'+String.fromCharCode(10)+MEMORY_RETENTION_POLICY
@@ -80,7 +80,7 @@ export default class NativeMemory extends Service {
           state.provenance=this.provenance({agent,task})
           workReadOnly=!!(input.humanReview||input.dialogue||task.archiveRestore?.reviewRequired)
           // Compact resume packets can omit the original brief; the same-task Router note is already admitted.
-          workClues=[...(input.routerContinuation??[]).slice(-2).reverse().map(note=>note.text),...(input.handoffs??[]).map(h=>h.text),...(input.updates??[]).map(u=>u.text),task.title,task.objective,task.request,...(input.sources??[]).map(source=>source.text)].filter(text=>typeof text==='string').slice(0,8)
+          workClues=[...(input.routerContinuation??[]).slice(-2).reverse().map(note=>note.text),...(input.handoffs??[]).map(h=>h.text),...(input.updates??[]).map(u=>u.text),task.objective,...(Array.isArray(task.requirements)?task.requirements.slice(0,3):[]),task.title,task.request,...(input.sources??[]).map(source=>source.text)].filter(text=>typeof text==='string').slice(0,8)
         }
       }catch{}
       state.workClues=workClues;state.workReadOnly=workReadOnly
@@ -94,6 +94,14 @@ export default class NativeMemory extends Service {
       const fileMemory=owner==='conversation-router'||work
       const scopedHints=owner==='channel-triage'||fileMemory
       const subjects=await this.recallSubjects(agent,binding)
+      const routerClues=owner==='conversation-router'?messages.flatMap(message=>{
+        if(message.source?.kind!=='conversation-router')return []
+        const prefix='Router 请求：',body=messageText(message)
+        if(!body.startsWith(prefix))return []
+        try{return JSON.parse(body.slice(prefix.length)).events.slice(0,8).flatMap(event=>[
+          ...resultMemoryClues(event.taskEvent?.result),event.operator?.text,event.schedule?.instruction,event.followUp?.instruction,
+        ].filter(text=>typeof text==='string'))}catch{return []}
+      }):[]
       for(const {scope}of readableScopes(binding)){
         const explicitCold=row=>temperature?.manual?.[memoryTemperatureId(row.id)]?.state==='cold'
         const catalog=await this.store.index(scope,{renderMarkdown:false})
@@ -104,10 +112,10 @@ export default class NativeMemory extends Service {
         const entries=index.entries.filter(row=>memoryTemperature(temperature,row,this.store.now())==='hot'&&(!row.instructionScope||row.applicability?.status!=='reference-only')&&(!scopedHints||row.applicability?.status==='matching-subject'))
         // Relevance and personal applicability are separate; do not expose other actors' preferences.
         if(fileMemory){
-          const clues=work?workClues:subjects.map(source=>source.text)
+          const clues=work?workClues:[...subjects.map(source=>source.text),...routerClues]
           const isReference=row=>!row.subject&&!row.instructionScope&&!explicitCold(row)
           const imported=exactImportedMemoryLinks(catalog.entries.filter(row=>isReference(row)&&row.migration?.kind==='instance-knowledge'),clues)
-          const eligible=catalog.entries.filter(row=>isReference(row)&&(work||row.topic==='experience')&&row.migration?.kind!=='instance-knowledge')
+          const eligible=catalog.entries.filter(row=>isReference(row)&&(work||sharedDecisionMemory(row))&&row.migration?.kind!=='instance-knowledge')
           entries.splice(4)
           entries.push(...imported,...(imported.length===3?[]:relatedMemoryHints(eligible,clues,3-imported.length)))
           indices.push('[记忆总索引](memory/index.md)；有相关直达链接就直接 read，没找到再读总索引到分类。链接是线索，不是结论。\n'+renderMemoryIndex({...index,entries:entries.map(row=>({...row,path:'memory/'+row.path}))}))

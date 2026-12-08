@@ -520,3 +520,32 @@ test('three accepted result returns surface the same-task retrospective before a
  assert.equal(task.runSequence,4)
  assert.equal(task.sessionId,session)
 })
+
+test('independent outcome reviewer receives relevant shared acceptance policy, not personal rules or source metadata',{timeout:nativeTestTimeout(35000)},async t=>{
+ const recorded=new Map()
+ const h=await residentRouterHost(t,async body=>{
+  if(!requestText(body).join('\n').includes('NIGHT_ROUTER_OUTCOME_REVIEW'))return {text:'Done'}
+  const input=JSON.parse(body.messages.at(-1).content)
+  if(input.eventId==='unrelated'){
+   assert.equal(input.sharedMemory,undefined)
+   return {text:'{"met":[],"gaps":[]}'}
+  }
+  assert.deepEqual(requestTools(body),[])
+  assert.deepEqual(input.sharedMemory,[{title:'共享 UAT 测试验证',text:'UAT_BODY: 默认用共享 PostgreSQL、Redis；自建需另行授权。'}])
+  assert.doesNotMatch(JSON.stringify(input),/SOURCE_PRIVATE|PERSONAL_BODY|OTHER_BODY/)
+  return {text:'{"met":[],"gaps":[{"item":"自建环境的结果不能算共享 UAT 验收","nextStep":"使用现有 UAT 环境重测"}]}'}
+ })
+ const store=h.host.ctx.memory.store, scope=memoryScope({actorId:'fixture'})
+ const seed=(topic,key,title,text,extra={})=>store.remember(scope,{topic,key,title,text,indexSummary:title,expectedRevision:0,source:{sessionId:'fixture',messageId:'SOURCE_PRIVATE'},...extra})
+ await seed('preferences','shared','共享 UAT 测试验证','UAT_BODY: 默认用共享 PostgreSQL、Redis；自建需另行授权。')
+ await seed('preferences','personal','共享 UAT 测试验证','PERSONAL_BODY',{context:{version:1,subject:{kind:'actor',actor:'e'.repeat(64)},background:{status:'unavailable'},interpretation:{status:'unspecified'}}})
+ await seed('experience','other','月历','OTHER_BODY')
+ const worker=createRouterOutcomeAssessment({ctx:h.host.ctx,models:()=>h.config.model,schedule:()=>{},
+  query:async(_kind,{eventId})=>({key:eventId,evidence:{eventId,result:{summary:eventId==='unrelated'?'绘画展览':'自建 PostgreSQL 和 Redis 后完成 UAT 测试验证'}}}),
+  command:async(_kind,{eventId,review})=>{recorded.set(eventId,review);return {result:{status:'recorded'}}},
+ })
+ t.after(()=>worker.close())
+ for(const id of ['acceptance','unrelated'])assert.equal(await worker.ready('room',{id,trackOutcome:true,outcomeReviewRequested:true}),false)
+ await eventually(()=>recorded.size===2,'both independent reviews persisted')
+ assert.deepEqual(recorded.get('acceptance')?.gaps,[{item:'自建环境的结果不能算共享 UAT 验收',nextStep:'使用现有 UAT 环境重测'}])
+})

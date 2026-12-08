@@ -65,3 +65,16 @@ export function exactImportedMemoryLinks(entries,texts,limit=3){
  }
  return [...links.values()]
 }
+
+export const sharedDecisionMemory = row=>!row.subject&&!row.instructionScope&&!row.migration?.kind
+ &&['experience','preferences'].includes(row.topic)
+
+const strings=rows=>(Array.isArray(rows)?rows:[]).slice(0,4).map(row=>typeof row==='string'?row:row?.summary)
+export function resultMemoryClues(result){
+ return [result?.summary,...strings(result?.limitations),...strings(result?.evidence)].filter(text=>typeof text==='string')
+}
+
+export function reviewMemoryClues(evidence){
+ return [evidence?.objective,...strings(evidence?.requirements),evidence?.title,
+  ...resultMemoryClues(evidence?.result),evidence?.workHandoff,evidence?.original?.text].filter(text=>typeof text==='string')
+}

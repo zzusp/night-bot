@@ -294,3 +294,29 @@ test('background memory review sees the exact original user source separately fr
  for(const invalid of [{...source,version:4},{...source,sourceId:'unrelated'},{...source,receivedAt:'2026-12-05T15:35:00Z'},{...source,text:'password: hidden'}])assert.equal(read(invalid).facts.length,1)
  assert.equal(read(source,{requirementRevision:4}).facts.length,1)
 })
+
+test('shared acceptance policy is discoverable in Router messages, Work and returned results',async()=>{
+ const {memory,actor}=fixture()
+ const policy={id:'shared-uat',key:'shared-uat',topic:'preferences',title:'共享测试环境约定',
+  summary:'UAT 测试验证使用现有数据库等中间件；自建 PostgreSQL、Redis 等须事先获负责人授权。',
+  path:'categories/preferences/entries/shared-uat.md'}
+ const other={...policy,id:'private',key:'private',path:'categories/preferences/entries/private.md',subject:{kind:'actor',actor:'another'}}
+ memory.notices=new Map();memory.actorId=()=> 'actor';memory.provenance=({task})=>({taskId:task.taskId})
+ memory.store={directory:()=>'.',now:Date.now,index:async()=>({revision:1,entries:[policy,other]})}
+ const getPrompt=async(header,messages,subjects=[])=>{
+  actor.piSession={sessionManager:{getEntries:()=>[{customType:'night.header',data:{header}}]}}
+  memory.bindRecallSources(actor,async()=>subjects)
+  await memory.prepareRun(actor,messages,Symbol(),{executeCommands:false})
+  return memory.contexts.get(actor).prompt
+ }
+ const router={runtimeOwner:'conversation-router'},request='导入功能在 UAT 测试验证，检查数据库写入和错误回滚。'
+ const work={id:'work',source:{kind:'task-input',taskSession:{taskId:'import'}},content:JSON.stringify({task:{taskId:'import',requirements:[request]}})}
+ const result={id:'result',source:{kind:'conversation-router'},content:'Router 请求：'+JSON.stringify({events:[{
+  kind:'task.completed',taskEvent:{result:{summary:'自建 PostgreSQL 和 Redis 后完成 UAT 测试验证。'}}
+ }]})}
+ for(const prompt of [await getPrompt(router,[],[{text:request}]),await getPrompt({agentPreset:'night-bot-task'},[work]),await getPrompt(router,[result])]){
+  assert.match(prompt,/entries\/shared-uat\.md/)
+  assert.doesNotMatch(prompt,/entries\/private\.md/)
+ }
+ assert.doesNotMatch(await getPrompt(router,[],[{text:'今天周几？'}]),/entries\/shared-uat\.md/)
+})
