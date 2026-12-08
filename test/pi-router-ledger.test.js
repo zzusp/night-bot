@@ -117,6 +117,14 @@ test('Host 查账为已中断且没有跟进的原任务发断点，不重放旧
  assert.equal(gaps.length,1)
  assert.equal(gaps[0].taskId,'a')
  assert.equal(gaps[0].selfCheck.taskStateGap.reason,'missing-task-disposition')
+ const t0=await f.query('task.get',{taskId:'a'})
+ await f.command('router.external-progress.follow-up',{conversationId:f.conversationId,taskId:'a',
+  taskVersion:[t0.requirementRevision,t0.controlRevision,t0.contextRevision??0],
+  nextStep:{action:'Verify the real UAT evidence',owner:'Router',expectedAt:'2099-01-01T00:00:00.000Z',estimated:false}})
+ await f.command('router.self-check.tick',{now:Date.now()+240000})
+ const planGap=(await inbox()).find(row=>row.selfCheck?.taskReminder?.waitBindingGap)
+ assert.equal(planGap?.taskId,'a')
+ assert.equal(planGap?.selfCheck.taskReminder.waitBindingGap,'missing-wait-kind')
  assert.deepEqual(await f.query('notification.list'),[])
 })
 

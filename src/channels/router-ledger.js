@@ -1403,6 +1403,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function waitBindingGap(task,follow){
     const step=follow?.nextStep
     if(!reminderOpen(task)||!step)return
+    if(task.status==='active'&&!interruptionIsCurrent(task)&&!inspectionHoldsExecution(task)&&!(task.runSequence>0))return
     if(step.waitKind==null)return 'missing-wait-kind'
     if(!followUpWaitKinds.includes(step.waitKind))return 'invalid-wait-kind'
     if(step.waitKind==='reply'&&!step.assistanceIntent&&!step.assistanceReceipt)return 'missing-assistance-receipt'
