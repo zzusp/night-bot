@@ -3088,6 +3088,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ...note?{routerContinuation:note}:{},...reopening?{sameGoal:true}:a.hostLiveBinding?{liveBinding:a.hostLiveBinding}:{}},commandId,{routerScheduling:true})
         if(!internal){recordRouterHandoff(result.result.task,source,a.operationId,text);link(result.result.task,source,reopening?'task.reopen':'task.supplement')}
         if(!reopening&&task.inspection?.pending)Object.assign(result.result.task.inspection,{pending:false,resolvedAt:new Date().toISOString(),resolvedOperationId:a.operationId})
+        if(note&&outcome&&['task.completed','task.blocked'].includes(outcome.kind)&&outcomeBinding(task,outcome,a.conversationId)){
+          const next=result.result.task
+          next.metadata={...next.metadata,routerOutcomeContinuation:{...note,
+            requirementRevision:next.requirementRevision,controlRevision:next.controlRevision,contextRevision:next.contextRevision??0}}
+        }
         saveTask(result.result.task)
         if(!reopening){const reuseConversations=endChangedReuse(result.result.task);if(reuseConversations.length)result.result.reuseConversations=reuseConversations}
         const wake=read('wakes','wake:'+commandId,true)
