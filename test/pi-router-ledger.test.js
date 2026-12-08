@@ -181,7 +181,21 @@ test('Host 提醒当前结果挂起，保留原挂起记录和通知',async t=>{
  }finally{db.close()}
  await f.command('router.self-check.tick',{now:Date.now()+120000})
  const inbox=await f.query('router.inbox',scope)
- assert.equal(inbox.find(row=>row.selfCheck?.taskStateGap)?.selfCheck.taskStateGap.reason,'held-current-result')
+ const first=inbox.find(row=>row.selfCheck?.taskStateGap)
+ assert.equal(first?.selfCheck.taskStateGap.reason,'held-current-result')
+ const consumed=new DatabaseSync(f.dbPath)
+ try{consumed.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(first.id)}
+ finally{consumed.close()}
+ const ts=Date.parse(first.createdAt)
+ await f.reopen()
+ await f.command('router.self-check.tick',{now:ts+180000})
+ assert.equal((await f.query('router.inbox',scope)).filter(x=>x.selfCheck?.taskStateGap).length,0)
+ await f.command('router.self-check.tick',{now:ts+360000})
+ const retry=(await f.query('router.inbox',scope)).filter(x=>x.selfCheck?.taskStateGap)
+ assert.equal(retry.length,1)
+ assert.equal(retry[0].selfCheck.taskStateGap.previousReminderId,first.id)
+ await f.command('router.self-check.tick',{now:ts+720000})
+ assert.equal((await f.query('router.inbox',scope)).filter(x=>x.selfCheck?.taskStateGap).length,1)
  const check=new DatabaseSync(f.dbPath,{readOnly:true})
  try{
   const row=JSON.parse(check.prepare('SELECT body FROM dynamic_router_inbox WHERE id=?').get(result.id).body)

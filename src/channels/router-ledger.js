@@ -1492,7 +1492,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       AND json_type(body,'$.selfCheck.taskStateGap')='object'`)
     for(const {body} of pending.iterate()){
       const row=JSON.parse(body),gap=taskStateGap(read('tasks',row.taskId,true),now)
-      if(gap&&taskStateGapKey(gap)===row.eventId)return true
+      if(gap&&taskStateGapKey(gap)===taskStateGapKey(row.selfCheck.taskStateGap))return true
     }
     return false
   }
@@ -1503,10 +1503,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     for(const {body} of candidates.iterate()){
       const task=JSON.parse(body),gap=taskStateGap(task,now)
       if(!gap)continue
-      const scope=selfScope(task),id=taskStateGapKey(gap)
-      if(inboxByEvent(scope,id))continue
+      const scope=selfScope(task),key=taskStateGapKey(gap),prior=inboxByEvent(scope,key)
+      const id=prior?key+':unresolved-recheck':key
+      if(prior&&(prior.state!=='consumed'||prior.sharedHold||prior.deliveryHold
+        ||!(now-Date.parse(prior.createdAt)>=5*ROUTER_TASK_REMINDER_INTERVAL)||inboxByEvent(scope,id)))continue
       enqueue(scope,id,{kind:'router.self-check',taskId:task.taskId,selfCheck:{occurrenceAt:new Date(now).toISOString(),
-        taskIds:[task.taskId],taskStateGap:{...gap,title:evidenceText(task.title,160)}}})
+        taskIds:[task.taskId],taskStateGap:{...gap,...prior?{previousReminderId:prior.id}:{},title:evidenceText(task.title,160)}}})
       return [scope]
     }
     return []

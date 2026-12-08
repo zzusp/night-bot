@@ -279,7 +279,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       'incomplete-follow-up':'计划未登记有效的动作、负责人或检查时间',
       'missing-task-disposition':'当前轮次没有交付、关闭或有效跟进记录'
     })[taskStateGap.reason]}))
-    if(stateGaps.length)return '账本断点：任务的执行已停，但没有当前交付、关闭或有效跟进记录。原会话真正接手、有终态凭证，或登记三类之一的实际跟进条件才算补齐。仅结清提醒不算，处理方式由 Router 决定。断点：'+JSON.stringify(stateGaps)
+    if(stateGaps.length)return '账本断点：任务的执行已停，但没有当前交付、关闭或有效跟进记录。原会话真正接手、有终态凭证，或登记三类之一的实际跟进条件才算补齐。仅结清提醒不算，处理方式由 Router 决定。断点：'+JSON.stringify(stateGaps)+(stateGaps.some(gap=>gap.previousReminderId)?' 上一条提醒已结清，但原断点还在。重查原任务，按最新证据处置；不要重放旧动作。':'')
       +(events.some(event=>event.selfCheck?.taskReminder)?'\n其余到期提醒按原流程处理。'+reminderRule+decisionEvidence+'\n'+existingFollowUpDisposition+'\n'+dueDispositionRule:'')
     if(events.length===1&&events[0].selfCheck?.peerWaitGap)
       return '账本断点：原执行会话已让出执行位，但对应的内部交接缺失、协作任务已不可用、双方互等，或协作请求没有可接续的处置。以此事件所带的具体断点为准。同一原任务已恢复执行、已有可核对的内部接续，或已登记有效的其他处置才算解决。仅收到提醒不算；这不是需要向人发出的协助消息。'
