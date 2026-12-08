@@ -3777,7 +3777,14 @@ test('new task input cannot revive delivered, uncertain or explicitly stopped Wo
  await assert.rejects(move('a','observer-message','observer-reopen',{text:'Repeat after the observer asked.'}),/ROUTER_TASK_INPUT_STOPPED/)
  await ingress('actual-owner-request','alice')
  await assert.rejects(move('b','actual-owner-request','uncertain-reopen',{text:'Resume without duplicating the uncertain operation.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const historical=new DatabaseSync(f.dbPath)
+ try{historical.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.lastDecision',json(?),'$.completion.result.limitations',json(?)) WHERE id='a'").run(
+   JSON.stringify({action:'blocked',summary:'Prior run had an uncertain effect',evidence:[],limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']}),
+   JSON.stringify(['TASK_HISTORICAL_EFFECT_OUTCOME_UNKNOWN']))}finally{historical.close()}
+ const original=await f.query('task.get',{taskId:'a'})
  const {task}= (await move('a','actual-owner-request','owner-reopen',{text:'Perform the newly requested verification.'})).result
+ assert.equal(task.sessionId,original.sessionId)
+ assert.ok(task.lastDecision.limitations.includes('TASK_EFFECT_UNCERTAIN_NO_REPLAY'))
  assert.equal(task.status,'active')
  assert.equal(task.currentInput.sourceId,'actual-owner-request')
 })
