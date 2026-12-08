@@ -292,8 +292,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       +(events.some(event=>event.selfCheck?.taskReminder)?'\n其余到期提醒按原流程处理。'+reminderRule+decisionEvidence+'\n'+existingFollowUpDisposition+'\n'+dueDispositionRule:'')
     if(events.length===1&&events[0].selfCheck?.peerWaitGap)
       return '账本断点：原执行会话已让出执行位，但对应的内部交接缺失、协作任务已不可用、双方互等，或协作请求没有可接续的处置。以此事件所带的具体断点为准。同一原任务已恢复执行、已有可核对的内部接续，或已登记有效的其他处置才算解决。仅收到提醒不算；这不是需要向人发出的协助消息。'
-    if(events.length===1&&events[0].selfCheck?.taskReminder?.assistanceGap)
-      return '账本断点：这项任务在等人协助，缺少给指定协助人的成功发送记录。原计划有匹配的成功发送回执，或任务已经续办或改为有据可核的其他跟进，才算补齐。仅收到提醒、发送入队或发送结果未知不算。'
+    if(events.length===1&&events[0].selfCheck?.taskReminder?.assistanceGap){
+      const event=events[0]
+      return 'A missing assistance send is an internal notice, not send authority. Give it to the original Work using resident_task_action (kind=supplement, taskId, continuation describing what to check); let Work verify the current facts and report the result. Settle this notice after Work accepts it. Do not replay the consumed outcome, use this notice to send, or retry an unknown send. If the new Work result still needs help, Router may send an authorized assistance request using that new outcome. Record the next step, responsible person and check time only after verified delivery. '+JSON.stringify({taskId:event.taskId,reason:event.selfCheck.taskReminder.assistanceGap.reason})
+    }
     const waitGaps=events.filter(event=>event.selfCheck?.taskReminder?.waitBindingGap)
     if(waitGaps.length){
       const reasons={
