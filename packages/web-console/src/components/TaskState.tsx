@@ -1,4 +1,4 @@
-import { RiCheckboxCircleLine, RiGroupLine, RiPulseLine, RiSendPlaneLine } from '@remixicon/react';
+import { RiCheckboxCircleLine, RiGroupLine, RiPulseLine, RiSendPlaneLine, RiErrorWarningLine } from '@remixicon/react';
 import type { Task, TaskFollowUpPlan } from '../api';
 import { Badge } from './BoardPrimitives';
 
@@ -24,7 +24,8 @@ export function isTaskState(value: string | undefined): value is TaskState {
   return value !== undefined && Object.hasOwn(taskStates, value);
 }
 
-type TaskPresentation = { state?: TaskState; detail?: string; followUp?: TaskFollowUpPlan };
+type TaskPresentation = { state?: TaskState; detail?: string; followUp?: TaskFollowUpPlan; ledgerGap?: true };
+const gapHint = '没有可确认的交付、关闭或跟进记录，需要核对任务去向。';
 
 // Incoming run and control states remain distinct from the task lifecycle.
 export function taskPresentation(task: Task): TaskPresentation {
@@ -41,20 +42,24 @@ export function taskPresentation(task: Task): TaskPresentation {
   if (task.lifecycleStage === 'peer-wait') return {state: 'peer-wait'};
   if (task.pendingReview) return {state: 'review'};
   if (task.state === 'recovering') return {state: 'running', detail: '恢复中'};
-  if (task.state === 'completed' || task.state === 'interrupted') return {detail: '账本断点'};
+  if (task.state === 'completed' || task.state === 'interrupted') return {ledgerGap: true};
   return {};
 }
 
 export function TaskLifecycleStatus({ presentation, showIcon = false }: { presentation: TaskPresentation; showIcon?: boolean }) {
   return <div className="task-lifecycle-status">
     {presentation.state && <TaskStateBadge state={presentation.state} showIcon={showIcon} />}
+    {presentation.ledgerGap && <Badge className="task-ledger-gap" tone="warning" title={gapHint} aria-description={gapHint}>账本断点</Badge>}
     {presentation.detail && <span className="task-lifecycle-detail">{presentation.detail}</span>}
   </div>;
 }
 
 const stateClass = (state: TaskState) => `task-state task-state--${state}`;
 
-export function TaskStateGlyph({ state }: { state: TaskState }) {
+export function TaskLifecycleGlyph({ presentation }: { presentation: TaskPresentation }) {
+  const {state, ledgerGap} = presentation;
+  if (ledgerGap) return <span className="task-glyph task-glyph--ledger-gap" aria-hidden="true"><RiErrorWarningLine size={19} /></span>;
+  if (!state) return null;
   const Icon = taskStates[state].icon;
   return <span className={`task-glyph ${stateClass(state)}`} aria-hidden="true"><Icon size={19} /></span>;
 }
