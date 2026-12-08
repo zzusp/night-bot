@@ -1,7 +1,7 @@
 import {readTemperature,memoryTemperature,memoryTemperatureId,learnedTemperatureId,installedTemperatureId,setResourceTemperature} from './temperature.js'
 import {STANDING_TOPIC,legacyMemorySubjects} from './standing-instructions.js'
 import {renderMemoryIndex} from './tools.js'
-import {exactImportedMemoryLinks,relatedMemoryHints,resultMemoryClues,sharedDecisionMemory} from './recall-hints.js'
+import {exactImportedMemoryLinks,relatedDecisionMemoryHints,resultMemoryClues,sharedDecisionMemory} from './recall-hints.js'
 import {reconcileCompletion,reconcileMemory} from './reconciliation.js'
 import {inspectRouterSkills,maintainInstalledSkill} from './skill-inventory.js'
 import {InstalledSkillPrevious} from './installed-previous.js'
@@ -117,7 +117,7 @@ export default class NativeMemory extends Service {
           const imported=exactImportedMemoryLinks(catalog.entries.filter(row=>isReference(row)&&row.migration?.kind==='instance-knowledge'),clues)
           const eligible=catalog.entries.filter(row=>isReference(row)&&(work||sharedDecisionMemory(row))&&row.migration?.kind!=='instance-knowledge')
           entries.splice(4)
-          entries.push(...imported,...(imported.length===3?[]:relatedMemoryHints(eligible,clues,3-imported.length)))
+          entries.push(...imported,...(imported.length===3?[]:relatedDecisionMemoryHints(eligible,clues,3-imported.length)))
           indices.push('[记忆总索引](memory/index.md)；有相关直达链接就直接 read，没找到再读总索引到分类。链接是线索，不是结论。\n'+renderMemoryIndex({...index,entries:entries.map(row=>({...row,path:'memory/'+row.path}))}))
         }else indices.push('Memory file links are relative to: '+this.store.directory(scope)+String.fromCharCode(10)+renderMemoryIndex({...index,entries}))
       }
