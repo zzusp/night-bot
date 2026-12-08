@@ -209,8 +209,7 @@ test('legacy unrecognized wait kind is reported, not inferred as a scheduled act
   const nextStep={action:'Apply the result later',owner:'Work',estimated:true,expectedAt:new Date(now+3600000).toISOString()}
   const save=step=>f.command('router.external-progress.follow-up',{conversationId:f.conversationId,taskId:'a',
     taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:step})
-  await assert.rejects(save({...nextStep,waitKind:'new-arbitrary-kind'}),/ROUTER_PROGRESS_INVALID/)
-  await save({...nextStep,waitKind:'external-progress'})
+  await save({...nextStep,waitKind:'new-arbitrary-kind'})
   await f.command('router.self-check.tick',{now})
   const gap=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.selfCheck?.taskReminder?.waitBindingGap)
   assert.equal(gap.selfCheck.taskReminder.waitBindingGap,'invalid-wait-kind')

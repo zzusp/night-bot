@@ -466,7 +466,8 @@ test('a late reply quoting a delivered question locates and reopens the same clo
  const waiting=await h.query('task.get',{taskId:'late-work'})
  await cmd('plan-late-reply','router.external-progress.follow-up',{...scope,taskId:waiting.taskId,
   taskVersion:[waiting.requirementRevision,waiting.controlRevision,waiting.contextRevision??0],
-  nextStep:{action:'核对验收记录',owner:'Router',waitKind:'reply',waitingFor:'申请人的验收记录',
+  collaborators:[{name:'原提出人',actorId:origin.actorId,responsibility:'补充验收记录'}],
+  nextStep:{assistanceReceipt:{notificationId:notice.notificationId??notice.id,recipientActorId:origin.actorId},action:'核对验收记录',owner:'原提出人',waitKind:'reply',waitingFor:'申请人的验收记录',
    expectedAt:new Date(now+3600000).toISOString(),estimated:true}})
  const quotedMessage={messageId:'visible-1',text:question}
  await h.receive(channelMessage('on-time',{text:'验收记录正在整理。',quotedMessage}));await h.service.whenIdle()

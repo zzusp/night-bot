@@ -1268,7 +1268,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function waitReviewAvailable(task,follow,at){
     const step=follow?.nextStep
     if(step?.waitKind==='reply')return task.control==='active'&&step.expectedAt<=at
-    if(step?.waitKind==='scheduled'||step?.waitKind==='prerequisite'||step?.waitKind==='external-progress')return task.control==='active'&&step.expectedAt<=at
+    if(step?.waitKind==='external-progress')return task.control==='active'&&step.expectedAt<=at
     return true
   }
   function reviewSnapshot(task,scope){
@@ -3998,6 +3998,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   }
   function assistanceReceiptValid(task,scope,{notificationId,recipientActorId}){
     const notice=read('notifications',notificationId,true),p=notice?.payload,request=p?.crossChannelRequest
+    if(notice?.kind==='router-reply'){
+      const binding=p?.completionBinding,event=binding?.eventId&&readEvent(binding.eventId)
+      return notice.state==='delivered'&&!!notice.deliveredAt&&p.conversationId===scope&&!p.atAll
+        &&binding?.taskId===task.taskId&&binding.commandId===task.completion?.commandId
+        &&!!event&&(event.contextRevision??0)===(task.contextRevision??0)&&outcomeBinding(task,event,scope)
+        &&(p.recipientActorIds?.includes(recipientActorId)||p.replyToActorId===recipientActorId)
+    }
     if(notice?.kind!=='cross-channel-reply'||notice.state!=='delivered'||!notice.deliveredAt
       ||request?.conversationId!==scope||!request.eventId||!crossChannelSourceCurrent(request)
       ||p.artifact||p.crossChannelFileSelection||p.atAll)return false
