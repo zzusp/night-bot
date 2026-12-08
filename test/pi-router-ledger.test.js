@@ -3085,6 +3085,28 @@ test('Router can start with a scoped ledger summary and selectively request a si
  assert.equal(review.title,undefined)
 })
 
+test('a live ledger gap can close the original stopped task without replaying its consumed outcome',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const {event}=await f.complete('a')
+ const db=new DatabaseSync(f.dbPath)
+ try{
+   db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE json_extract(body,'$.taskEventId')=?").run(event.id)
+   db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.updatedAt',?) WHERE id='a'").run(new Date(Date.now()-120000).toISOString())
+ }finally{db.close()}
+ await f.command('router.self-check.tick',{now:Date.now()})
+ const gap=(await f.query('router.inbox',scope)).find(row=>row.selfCheck?.taskStateGap?.taskId==='a')
+ assert.equal(gap?.selfCheck.taskStateGap.reason,'missing-task-disposition')
+ const close=(taskId,operationId)=>f.command('router.task-close',{...scope,eventId:gap.id,taskId,operationId,
+   useCurrentTask:true,reason:'The original requester no longer needs the diagnostic result.'})
+ await assert.rejects(close('b','not-this-task'),/ROUTER_TASK_CLOSE_STALE/)
+ await close('a','close-live-gap')
+ const original=await f.query('task.get',{taskId:'a'})
+ assert.equal(original.control,'cancelled')
+ assert.equal(original.completion.goalDeliveredAt,undefined)
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
 test('two completed siblings cannot borrow each other’s delivery or closure event',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
