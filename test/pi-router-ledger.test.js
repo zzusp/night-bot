@@ -4124,6 +4124,14 @@ test('a saved authenticated message reopens the original Work after its inbox re
  const original=await f.query('task.get',{taskId:'a'}),sourceId='acceptance-record-previous-inbox',text='The acceptance record is available now.'
  await f.command('source.record-direct',{routeDirect:true,source:{sourceId,groupId:scope.conversationId,messageId:sourceId,actorId:original.ownerActorId,version:1,channel:'im',text},conversation:{conversationId:scope.conversationId}})
  const item=(await f.query('router.inbox',scope)).find(row=>row.sourceId===sourceId)
+ const attempt={...scope,kind:'task.supplement',useCurrentTask:true,sourceId,messageVersion:1,operationId:'held-acceptance-not-replayed',action:{taskId:'a'},taskInput:{text:'Check saved evidence.'}}
+ const db=new DatabaseSync(f.dbPath)
+ try{
+  db.prepare('update dynamic_router_inbox set body=? where id=?').run(JSON.stringify({...item,sharedHold:{packetId:'old-unresolved-packet'}}),item.id)
+  await assert.rejects(f.command('router.task-action',attempt),/ROUTER_TASK_INPUT_SCOPE/)
+  assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,original.runSequence)
+  db.prepare('update dynamic_router_inbox set body=? where id=?').run(JSON.stringify(item),item.id)
+ }finally{db.close()}
  await f.command('router.settle',{...scope,operationId:'settle-acceptance-receipt',eventIds:[item.id],noTaskDispositions:[{eventId:item.id,outcome:'context-only',sourceQuote:text,reason:'Saved for the original task.'}]})
  const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId,messageVersion:1,operationId:'attach-saved-acceptance',action:{taskId:'a'},taskInput:{text:'Check the saved acceptance evidence.'}}
  const res=(await f.command('router.task-action',a)).result.task
