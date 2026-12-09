@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {routerContextWindow} from '../server/router-context-window.js'
+import {routerContextWindow, globalRouterContextWindow} from '../server/router-context-window.js'
+import {captureRouterRequestUsage} from '../../../src/runtime/router-request-usage.js'
+import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../../../src/channels/router-identity.js'
 function fixture(){
  const row={id:'room',phase:'active',generation:2,activeSessionId:'router-2'}
  const actor={id:'router-2',metadata:{runtimeOwner:'conversation-router',conversationId:'room',generation:2},lifecycle:{signal:new AbortController().signal},piSession:{sessionId:'router-2',model:{provider:'fixture',id:'model',contextWindow:1000000},getContextUsage:()=>({tokens:820000,contextWindow:1000000,secret:'never expose'})}}
@@ -41,3 +43,28 @@ for(const [name,change,reason] of [
  ['invalid count',f=>f.actor.piSession.getContextUsage=()=>({tokens:NaN,contextWindow:1000000})],['closed owner',f=>f.actor.lifecycle.signal=AbortSignal.abort()],
  ['changed owner during read',f=>{let n=0;f.tasks.store.query=async()=>++n===1?f.row:{...f.row,generation:3}}],
 ])test(name+' remains unavailable rather than zero',async()=>{const f=fixture();change(f);assert.deepEqual(await routerContextWindow(f.tasks,f.agents,'room'),{status:'unavailable',...reason&&{reason}})})
+
+
+test('global Router distinguishes the selected outgoing request from the preceding provider measurement',()=>{
+ const {actor,agents}=fixture(), session=actor.piSession
+ actor.id=session.sessionId=GLOBAL_ROUTER_SESSION
+ Object.assign(actor.metadata,{conversationId:GLOBAL_ROUTER_SCOPE,generation:1})
+ const at='2026-12-09T07:05:56.000Z'
+ const sample=(requestId,estimatedInputTokens)=>captureRouterRequestUsage(session,{phase:'request',requestId,at,model:session.model,
+  estimatedInputTokens,messages:[{role:'user',content:'private request',timestamp:1}]})
+ sample('first',73000)
+ captureRouterRequestUsage(session,{phase:'result',requestId:'first',at,inputTokens:66566})
+ assert.deepEqual(globalRouterContextWindow(agents).providerInput,{tokens:66566,at,sameRequest:true})
+ sample('second',134715)
+ captureRouterRequestUsage(session,{phase:'result',requestId:'first',at,inputTokens:42})
+ let view=globalRouterContextWindow(agents)
+ assert.equal(view.basis,'router-request-estimate')
+ assert.equal(view.tokens,134715)
+ assert.equal(view.categories.reduce((sum,row)=>sum+row.tokens,0),view.tokens)
+ assert.deepEqual(view.providerInput,{tokens:66566,at,sameRequest:false})
+ assert.doesNotMatch(JSON.stringify(view),/private request|first|second/)
+ captureRouterRequestUsage(session,{phase:'result',requestId:'second',at,upstreamInputTokens:309665,upstreamInputLimit:272000})
+ view=globalRouterContextWindow(agents)
+ assert.deepEqual(view.overflow,{tokens:309665,limit:272000})
+ assert.equal(view.tokens,134715)
+})
