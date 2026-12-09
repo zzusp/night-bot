@@ -827,19 +827,19 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
  const settle=(operationId,eventIds,followUpDecisions)=>f.command('router.settle',{conversationId:f.conversationId,
   generation:f.generation,operationId,eventIds,...followUpDecisions?{followUpDecisions}:{}})
  const waiting=eventId=>({eventId,decision:'waiting',reason:'The required artifact is not yet present after the exact read.'})
- await assert.rejects(settle('bare',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ const pendingA=[{eventId:a.id,taskId:'a',reason:'ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED'}]
+ assert.deepEqual((await settle('bare',[a.id])).result.pendingTaskOutcomes,pendingA)
  const currentPlan=await f.query('router.external-progress.timing',{conversationId:f.conversationId,taskId:'a'})
  const currentTask=await f.query('task.get',{taskId:'a'})
  const timingChange={conversationId:f.conversationId,taskId:'a',taskVersion:[currentTask.requirementRevision,currentTask.controlRevision,currentTask.contextRevision??0]}
  await f.command('router.external-progress.follow-up',{...timingChange,nextStep:currentPlan.nextStep,deliveryAt:new Date(due+3600000).toISOString()})
- await assert.rejects(settle('delivery-only',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('delivery-only',[a.id])).result.pendingTaskOutcomes,pendingA)
  await f.command('router.external-progress.follow-up',{...timingChange,nextStep:{...currentPlan.nextStep,expectedAt:new Date(due+3600000).toISOString()}})
- await assert.rejects(settle('delay-only',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('delay-only',[a.id])).result.pendingTaskOutcomes,pendingA)
 
  await assert.rejects(settle('foreign',[a.id],[waiting(b.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_INVALID/)
  await assert.rejects(settle('duplicate',[a.id],[waiting(a.id),waiting(a.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_INVALID/)
- await assert.rejects(settle('mixed',[a.id,b.id],[waiting(b.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
- await settle('separate',[b.id],[waiting(b.id)])
+ assert.deepEqual((await settle('mixed',[a.id,b.id],[waiting(b.id)])).result.pendingTaskOutcomes,pendingA)
  const [stillOpen,done]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[a.id,b.id]})
  assert.equal(stillOpen.state,'pending')
  assert.deepEqual(done.followUpDisposition,{decision:'waiting',reason:waiting(b.id).reason})
@@ -871,7 +871,7 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
  await settle('generic-other-watch',[unbound.id])
  assert.equal(bound.selfCheck.round,a.id)
  assert.equal(bound.externalProgress.followUpDispositionRequired,true)
- await assert.rejects(settle('real-watch-bare',[bound.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('real-watch-bare',[bound.id])).result.pendingTaskOutcomes,[{...pendingA[0],eventId:bound.id}])
  const externalId='synthetic-ordinary-external-result'
  const db=new DatabaseSync(f.dbPath)
  try{
@@ -883,7 +883,7 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
   db.prepare('INSERT INTO dynamic_router_actions(id,body) VALUES (?,?)').run(foreignReceipt,JSON.stringify({
    id:foreignReceipt,taskId:'b',eventId:externalId,wakeId:'companion-wake',operationId:'companion-continued'}))
  }finally{db.close()}
- await assert.rejects(settle('external-bare',[externalId]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('external-bare',[externalId])).result.pendingTaskOutcomes,[{...pendingA[0],eventId:externalId}])
  await settle('external-reconciled',[externalId],[{eventId:externalId,decision:'unresolved',reason:'External update is not the expected delivery.'}])
  const [external]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[externalId]})
  assert.equal(external.followUpDisposition.decision,'unresolved')
@@ -1998,9 +1998,9 @@ for(const delivered of [false,true])test(`acknowledged source needs task action 
   const args={conversationId,generation,operationId:'settle-ack',eventIds:[event.id]}
   await assert.rejects(f.command('router.settle',args),/ROUTER_SOURCE_DISPOSITION_REQUIRED/)
   assert.equal((await f.query('router.inbox',{conversationId})).length,1)
-  const disposition={eventId:event.id,outcome:'clarification',sourceQuote:'First verify A; only after the evidence is accepted, produce B',reason:'Need concrete evidence location'}
+  const disposition={eventId:event.id,outcome:'clarification',reason:'Need concrete evidence location'}
   await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[disposition]}),/ROUTER_CLARIFICATION_INFORMATION_REQUIRED/)
-  await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[{...disposition,sourceQuote:'I will investigate.',missingInformation:['evidence location']}]}),/ROUTER_SOURCE_DISPOSITION_INVALID/)
+  await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[{...disposition,sourceQuote:'I will investigate.',missingInformation:['evidence location']}]}),/ROUTER_CLARIFICATION_RECEIPT_REQUIRED/)
   await f.plan()
   await f.command('router.settle',args)
   await f.reopen()
@@ -2011,13 +2011,49 @@ for(const delivered of [false,true])test(`acknowledged source needs task action 
   assert.equal((await f.query('task.list')).length,2)
 })
 
+test('Router settlement preserves a held event without blocking another source',async t=>{
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ const {registerResidentRouterTools}=await import('../src/channels/resident-router-business.js')
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ const original=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.sourceId===f.sourceId)
+ const otherSourceId='another-independent-source'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:otherSourceId,groupId:f.conversationId,messageId:'independent',
+   actorId:'alice',version:1,channel:'im',text:'Only a separate context update.'},conversation:{conversationId:f.conversationId}})
+ const other=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.sourceId===otherSourceId)
+ await f.command('router.shared.adopt',{...scope,sessionId:GLOBAL_ROUTER_SESSION,expectedId:'router-generation-one',expectedGeneration:f.generation,eventIds:[]})
+ await f.command('router.shared.hold',{...scope,sessionId:GLOBAL_ROUTER_SESSION,eventIds:[original.id],packetId:'old-unresolved-effect'})
+ const tools=new Map()
+ const registry={register:tool=>tools.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ registerResidentRouterTools({get:key=>({tools:registry,systemPrompt:{section(){},context(){}}})[key]},
+  {...scope,sessionId:GLOBAL_ROUTER_SESSION,global:true},{command:f.command,query:f.query})
+ let conclusions=0,eventIds=[original.id]
+ const exec={agent:{id:GLOBAL_ROUTER_SESSION,admission:{current:()=>({messages:[{source:{kind:'conversation-router',...scope,eventIds}}]})}},
+  concludeTurn(){conclusions++}}
+ const settle=args=>tools.get('resident_router_settle').execute({eventIds,...args},exec)
+ const held={eventId:original.id,reason:'ROUTER_EVENT_DELIVERY_HELD'}
+ assert.deepEqual((await settle({operationId:'only-held'})).result.pendingTaskOutcomes,[held])
+ eventIds=[original.id,other.id]
+ const args={operationId:'held-and-independent',noTaskDispositions:[
+  {eventId:other.id,outcome:'context-only',reason:'Record the independent update; there is no work to perform.'}]}
+ assert.deepEqual((await settle(args)).result.pendingTaskOutcomes,[held])
+ await f.reopen()
+ assert.deepEqual((await settle(args)).result.pendingTaskOutcomes,[held])
+ const [stillHeld,settled]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds})
+ assert.equal(stillHeld.state,'pending')
+ assert.equal(stillHeld.sharedHold.packetId,'old-unresolved-effect')
+ assert.equal(settled.state,'consumed')
+ assert.deepEqual(settled.noTaskDisposition,args.noTaskDispositions[0])
+ assert.equal(conclusions,0)
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
 test('mistaken triage acknowledgement permits explicit correction without task or expanded authority',async t=>{
   const f=await fixture(t),{conversationId,generation}=f,sourceId='source-for-other'
   const text='Bob will investigate this; assistant, do not act.'
   await f.command('source.record-direct',{source:{sourceId,groupId:conversationId,messageId:'for-other',actorId:'alice',version:1,text},conversation:{conversationId}})
   await f.command('triage.commit',{dispositions:[{sourceId,messageVersion:1,needsHandling:true,reason:'Mistaken triage',reply:'I will investigate.'}]})
   const [event]=await f.query('router.inbox',{conversationId})
-  const args={conversationId,generation,operationId:'correct-triage',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',sourceQuote:text,reason:'Original explicitly assigns Bob and excludes assistant; acknowledgement grants no authority.'}]}
+  const args={conversationId,generation,operationId:'correct-triage',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Original explicitly assigns Bob and excludes assistant; acknowledgement grants no authority.'}]}
   await f.command('router.settle',args)
   assert.deepEqual(await f.query('task.list'),[])
   await f.reopen()
@@ -4099,6 +4135,14 @@ test('settling a result in the current session does not consume the only continu
  const event=(await f.query('router.inbox',scope)).find(row=>row.kind==='task.completed'&&row.taskId==='a')
  assert.ok(event)
  await f.command('router.settle',{...scope,operationId:'settle-review-first',eventIds:[event.id]})
+ const dbBeforeRestart=new DatabaseSync(f.dbPath)
+ try{
+  dbBeforeRestart.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.processedGeneration',0) WHERE id=?").run(event.id)
+ }finally{dbBeforeRestart.close()}
+ await f.reopen()
+ const persisted=await f.query('router.task-outcome-event',{conversationId:f.conversationId,taskId:'a',eventId:event.taskEventId})
+ assert.equal(persisted?.id,event.id);assert.equal(persisted.processedGeneration,0)
+ assert.equal(await f.query('router.task-outcome-event',{conversationId:f.conversationId,taskId:'other',eventId:event.id}),null)
  const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'continue-current-after-settle',
    action:{taskId:'a'},taskInput:{eventId:event.id,text:'Verify the remaining entrance on the original session.'}}
  const accepted=(await f.command('router.task-action',a)).result.task
@@ -4140,4 +4184,75 @@ test('a saved authenticated message reopens the original Work after its inbox re
  assert.equal(res.currentInput.sourceId,sourceId)
  await f.command('router.task-action',a)
  assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,res.runSequence)
+})
+
+test('two direct Router decisions on the original Work each continue once without a fresh channel source',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const original=await f.query('task.get',{taskId:'a'})
+ await f.complete('a')
+ const run=(operationId,continuation)=>f.command('router.task-action',{...scope,sourceId:f.sourceId,messageVersion:1,inputSource:false,useCurrentTask:true,
+   operationId,kind:'task.reopen',sameGoal:true,action:{taskId:'a'},continuation})
+ const first='Verify shared UAT with the existing database.'
+ const second='Verify the remaining original acceptance check.'
+ assert.equal((await run('direct-first',first)).result.task.sessionId,original.sessionId)
+ const wakes=()=>f.query('wake.list',{taskId:'a'})
+ assert.equal((await wakes()).find(wake=>wake.state==='pending'&&wake.kind==='task.reopen').payload.routerContinuation.text,first)
+ await f.complete('a')
+ await f.reopen()
+ const before=await wakes()
+ await run('direct-first',first)
+ assert.deepEqual(await wakes(),before)
+ const resumed=(await run('direct-second',second)).result.task
+ assert.equal(resumed.sessionId,original.sessionId)
+ assert.equal(resumed.runSequence,original.runSequence+2)
+ assert.equal(resumed.currentInput,undefined)
+ assert.equal((await wakes()).find(wake=>wake.state==='pending'&&wake.kind==='task.reopen').payload.routerContinuation.text,second)
+})
+
+test('a direct Router note steers a live lease without restarting it or replaying after lease changes',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const claimed=(await f.command('task.claim',{taskId:'a'})).result
+ const base={...scope,kind:'task.resume',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,inputSource:false,action:{taskId:'a'}}
+ const running=await f.command('router.task-action',{...base,operationId:'only-resume',hostLiveBinding:claimed.binding})
+ assert.equal(running.result.status,'already-running')
+ const note='Check existing shared test data before the final result.'
+ const args={...base,operationId:'steer-original',continuation:note,hostLiveBinding:claimed.binding}
+ const updated=await f.command('router.task-action',args)
+ assert.equal(updated.result.status,'supplemented')
+ assert.equal(updated.result.task.sessionId,claimed.task.sessionId)
+ assert.equal(updated.result.task.leaseEpoch,claimed.task.leaseEpoch)
+ assert.equal(updated.result.task.runSequence,claimed.task.runSequence)
+ assert.equal(updated.result.task.currentInput,undefined)
+ assert.equal(updated.result.task.liveSupplements.at(-1).routerContinuation.text,note)
+ const before=await f.query('wake.list',{taskId:'a'})
+ const {hostLiveBinding,...durableRetry}=args
+ assert.equal((await f.command('router.task-action',durableRetry)).result.status,'supplemented')
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),before)
+ await assert.rejects(f.command('router.task-action',{...durableRetry,continuation:'Different action under the same operation ID'}),/ROUTER_OPERATION_CONFLICT/)
+})
+
+test('a captured live binding cannot hide stopped Work from a new bare Router resume',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const {binding,task,wakeIds}= (await f.command('task.claim',{taskId:'a'})).result
+ const args={...scope,kind:'task.resume',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,inputSource:false,
+   action:{taskId:'a'},hostLiveBinding:binding}
+ const running=await f.command('router.task-action',{...args,operationId:'no-op-on-exact-live-lease'})
+ assert.equal(running.result.status,'already-running')
+ assert.equal(running.result.task.leaseEpoch,task.leaseEpoch)
+ await f.command('task.wait',{binding,action:'wait',summary:'Work stopped before the Router decision committed.',evidence:[],limitations:[]})
+ await f.command('wake.ack',{binding,wakeIds})
+ await f.command('task.drained',{binding})
+ const wakes=()=>f.query('wake.list',{taskId:'a'})
+ const before=await wakes()
+ assert.equal((await f.command('router.task-action',{...args,operationId:'no-op-on-exact-live-lease'})).result.status,'already-running')
+ assert.deepEqual(await wakes(),before,'retrying the no-op must not start a new action')
+ const resumed=await f.command('router.task-action',{...args,operationId:'new-decision-with-stale-hint'})
+ assert.notEqual(resumed.result.status,'already-running')
+ assert.equal(resumed.result.task.sessionId,task.sessionId)
+ assert.equal((await wakes()).filter(wake=>wake.state==='pending'&&wake.kind==='task.control').length,1)
+ const next=(await f.command('task.claim',{taskId:'a'})).result
+ assert.equal(next.task.leaseEpoch,task.leaseEpoch+1)
 })

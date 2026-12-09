@@ -40,13 +40,15 @@ test('partial settlement exposes a pending count without publishing task or even
   ]}
   const entries=[call('partial',settle,input),result('partial',settle,{result:receipt}),
     call('dependency',settle,input),result('dependency',settle,{result:{...receipt,pendingTaskOutcomes:[{reason:'ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED'}]}}),
+    call('held',settle,input),result('held',settle,{result:{...receipt,pendingTaskOutcomes:[{reason:'ROUTER_EVENT_DELIVERY_HELD'}]}}),
+    call('due',settle,input),result('due',settle,{result:{...receipt,pendingTaskOutcomes:[{reason:'ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED'}]}}),
     call('invalid',settle,input),result('invalid',settle,{result:{...receipt,pendingTaskOutcomes:[{reason:'PRIVATE_UNKNOWN'}]}})]
   const page=await routerSessionView(makeOptions(entries))
-  const [partial,dependency,malformed]=rows(page)
+  const [partial,dependency,held,due,malformed]=rows(page)
   assert.deepEqual(JSON.parse(partial.text),{settled:false,requestedEventCount:2,pendingTaskOutcomeCount:1})
-  assert.equal(dependency.text,partial.text)
+  for(const row of [dependency,held,due])assert.equal(row.text,partial.text)
   assert.match(malformed.text,/缺少可核对的回执/)
-  assert.doesNotMatch(JSON.stringify(page),/PRIVATE_|ROUTER_TASK_LIFECYCLE|ROUTER_DEPENDENCY/)
+  assert.doesNotMatch(JSON.stringify(page),/PRIVATE_|ROUTER_TASK_LIFECYCLE|ROUTER_DEPENDENCY|ROUTER_EVENT_DELIVERY|ROUTER_FOLLOW_UP/)
 })
 
 test('Router communication tools expose statuses and counts without queried messages, quotes, identities or pagination cursors',async()=>{

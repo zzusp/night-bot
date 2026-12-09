@@ -1131,19 +1131,22 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         ...(args.kind==='control'?{control:args.control,reason:args.reason??source.text}:{}),
         ...(args.kind==='arrange'?{expectedArrangementRevision:args.expectedArrangementRevision,dependencies:args.dependencies}:{})}
       if(args.replaceActiveGoalQuote!==undefined)action.replaceActiveGoalQuote=args.replaceActiveGoalQuote
-      const hostLiveBinding=args.kind==='supplement'?taskSessions.liveBinding?.(task.taskId):undefined
+      const directContinuation=args.useCurrentTask===true&&(args.kind==='resume'&&args.humanRequestId===undefined
+        ||args.kind==='reopen'&&args.sameGoal===true||args.kind==='control'&&args.control==='active')
+      const hostLiveBinding=args.kind==='supplement'||directContinuation?taskSessions.liveBinding?.(task.taskId):undefined
       if(args.useCurrentTask===true){
         for(const key of ['expectedRequirementRevision','expectedControlRevision','expectedContextRevision','expectedArrangementRevision'])delete action[key]
       }
       const continuation=args.useCurrentTask===true&&args.continuation&&typeof args.continuation==='object'
         ?{eventId:args.continuation.eventId,text:args.continuation.text}:args.continuation
       const receipt=await submitLiveOrDurable('router-action:'+args.operationId,hostLiveBinding,liveBinding=>command('router.task-action',{conversationId:args.conversationId,generation:args.generation,sourceId:source.sourceId,messageVersion:source.version,operationId:args.operationId,kind:'task.'+args.kind,action,...args.useCurrentTask===true?{useCurrentTask:true}:{},inputSource:args.sourceId!==undefined,...args.lookupEventId?{lookupEventId:args.lookupEventId}:{},...args.taskInput?{taskInput:args.taskInput}:{},...(args.handoff!==undefined?{handoff:args.handoff}:{}),...(liveBinding?{hostLiveBinding:liveBinding}:{}),...(args.sameGoal!==undefined?{sameGoal:args.sameGoal}:{}),...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.continuationKey!==undefined?{continuationKey:args.continuationKey}:{},...continuation!==undefined?{continuation}:{}},'router-action:'+args.operationId))
-      if(receipt.result.status==='already-continued')return observeContinuationClaim(receipt,task)
+      if(['already-continued','already-running'].includes(receipt.result.status))return observeContinuationClaim(receipt,task)
+      const supplemented=args.kind==='supplement'||receipt.result.status==='supplemented'
       // 重放只补排空尚未退出的原租约，不能取消后续已经合法启动的新轮次。
       const originalLease=!task.drained&&task.leaseEpoch===receipt.result.task.leaseEpoch&&task.requirementRevision===receipt.result.task.requirementRevision&&task.controlRevision===receipt.result.task.controlRevision
-      if(!(args.kind==='supplement'||args.kind==='resume'&&args.humanRequestId!==undefined)&&(!receipt.replayed||originalLease))await cancelLiveTask(task.taskId,oldTask,oldExecutions)
+      if(!(supplemented||args.kind==='resume'&&args.humanRequestId!==undefined)&&(!receipt.replayed||originalLease))await cancelLiveTask(task.taskId,oldTask,oldExecutions)
       if(!receipt.replayed)failures.delete(task.taskId)
-      if(args.kind==='supplement')deliverRouterSupplement(task.taskId,hostLiveBinding)
+      if(supplemented)deliverRouterSupplement(task.taskId,hostLiveBinding)
       void hostScheduler(()=>schedulePending());return observeContinuationClaim(receipt,task)
     })
   }

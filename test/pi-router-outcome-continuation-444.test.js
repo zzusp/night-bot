@@ -7,11 +7,11 @@ const call=(tool,args)=>({tool,args})
 const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
 const workInput=body=>requestText(body).flatMap(text=>{try{const value=JSON.parse(text);return value?.task?.taskId?[value]:[]}catch{return []}}).at(-1)
 
-test('ordinary blocked Work receives and executes the verified follow-up only after current outcome admission',{timeout:nativeTestTimeout(45000)},async t=>{
+test('ordinary blocked Work reuses its exact verified result after Router settles the inbox entry',{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='work-outcome-follow-up',path='work/cached-catalog.txt',proof='catalog record 444: verified'
  const note='Only read the cached catalog record at work/cached-catalog.txt; no change to the original goal.'
  const workSessions=new Set()
- let readAttempt=false,readVerified=false,completed=false,failed=0,receivedNote,firstOutcome,original,scope
+ let readAttempt=false,readVerified=false,completed=false,checked=false,receivedNote,firstOutcome,original,scope
  const h=await residentRouterHost(t,async body=>{
    const last=lastCall(body),tools=requestTools(body)
    if(tools.includes('task_result')){
@@ -33,7 +33,7 @@ test('ordinary blocked Work receives and executes the verified follow-up only af
    }
    const events=requestEnvelope(body,'Router 请求：')?.events
    const event=events?.[0]
-   if(!event||last==='resident_router_settle')return {text:'Done'}
+   if(!event||last==='resident_router_settle'&&event.id!==firstOutcome?.id)return {text:'Done'}
    const settle=()=>call('resident_router_settle',{operationId:'settle:'+event.id,eventIds:[event.id]})
    if(event.kind==='source.message'){
      original=event
@@ -53,67 +53,29 @@ test('ordinary blocked Work receives and executes the verified follow-up only af
        sourceId:original.sourceId,messageVersion:original.messageVersion,
        action:{taskId,expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision},
        continuation:{eventId:firstOutcome.id,text:note}}}),/ROUTER_OUTCOME_CONTINUATION_STALE/)
+     assert.equal((await h.query('task.get',{taskId})).runSequence,2)
      completed=true
      return settle()
    }
-   const args={kind:'reopen',sameGoal:true,taskId,expectedRequirementRevision:event.taskEvent.requirementRevision,
-      expectedControlRevision:event.taskEvent.controlRevision}
-   const continuation={continuationOutcomeId:event.id,continuation:note}
+   const args={kind:'reopen',sameGoal:true,taskId,continuation:note}
    if(!last){
      firstOutcome=event
-     return call('resident_task_action',{...args,...continuation,operationId:'wrong-result',continuationOutcomeId:'another-outcome'})
+     return call('resident_task_action',{...args,operationId:'wrong-result',continuationOutcomeId:'another-outcome'})
    }
-   const result=JSON.stringify(body.messages.at(-1).content)
-   if(failed===0){
-     assert.match(result,/Not executed: Error: ROUTER_OUTCOME_CONTINUATION_SCOPE/)
-     assert.match(result,/Choose the current result for the same task/)
-     assert.doesNotMatch(result,/earlier attempt is unresolved/)
-     failed++
-     return call('resident_task_action',{...args,...continuation,operationId:'wrong-task',taskId:'related-task'})
-   }
-   if(failed===1){
-     assert.match(result,/Not executed: Error: ROUTER_OUTCOME_CONTINUATION_SCOPE/)
-     assert.match(result,/only the Work task named by that result/)
-     assert.doesNotMatch(result,/earlier attempt is unresolved/)
-     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
+   if(!checked){
+     assert.match(JSON.stringify(body.messages.at(-1).content),/Not executed: Error: ROUTER_OUTCOME_CONTINUATION_SCOPE/)
      assert.equal(readAttempt,false)
-     failed++
-     return call('resident_task_action',{...args,...continuation,operationId:'old-version',expectedControlRevision:args.expectedControlRevision+1})
+     checked=true
+     return settle()
    }
-   if(failed===2){
-     assert.match(result,/DYNAMIC_TASK_REVISION_STALE/)
-     failed++
-     return call('resident_task_action',{...args,operationId:'bare-reopen'})
-   }
-   if(failed===3){
-     assert.match(result,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
-     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
-     assert.equal(readAttempt,false)
-     failed++
-     return call('resident_task_action',{...args,operationId:'reuse-old-source',sourceId:original.sourceId,messageVersion:original.messageVersion,
-       handoff:'Verify the catalog record.'})
-   }
-   if(failed===4){
-     assert.match(result,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
-     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
-     failed++
-     const {sameGoal,...current}=args
-     return call('resident_task_action',{...current,kind:'supplement',operationId:'supplement-old-source',sourceId:original.sourceId,
-       messageVersion:original.messageVersion,handoff:'Verify the catalog record.'})
-   }
-   if(failed===5){
-     assert.match(result,/ROUTER_OUTCOME_CONTINUATION_REQUIRED/)
-     assert.equal((await h.query('task.get',{taskId})).runSequence,1)
-     failed++
-     return call('resident_task_action',{...args,...continuation,operationId:'current-result'})
-   }
-   assert.doesNotMatch(result,/ROUTER_OUTCOME_CONTINUATION|DYNAMIC_TASK_REVISION_STALE/)
-   return settle()
+   if(last==='resident_router_settle')return call('resident_task_action',{...args,operationId:'current-result',continuationOutcomeId:event.id})
+   assert.doesNotMatch(JSON.stringify(body.messages.at(-1).content),/ROUTER_OUTCOME_CONTINUATION|DYNAMIC_TASK_REVISION_STALE/)
+   return {text:'Done'}
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('work-444',{text:'Verify the catalog record without changing external data.'}))
  await eventually(()=>completed,'same Work completed the follow-up read')
  await h.service.whenIdle()
- assert.equal(failed,6)
+ assert.equal(checked,true)
  assert.ok(readAttempt&&readVerified)
  assert.equal(workSessions.size,1)
  assert.equal((await h.query('task.get',{taskId})).runSequence,2)
