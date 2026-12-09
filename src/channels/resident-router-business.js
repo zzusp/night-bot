@@ -1199,7 +1199,10 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       // 普通调度继续使用事务和执行层校验；独立的新依赖安排须核对当前明确来源。
       const scheduling=tool.name==='resident_task_action'&&args.kind!=='arrange'
       // These event-scoped ledger decisions do not replay Work or a channel send.
-      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record','resident_task_close'].includes(tool.name)
+      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record'].includes(tool.name)
+        ||tool.name==='resident_task_close'&&admittedEvents.some(event=>event.id===args.eventId
+          &&!event.selfCheck?.historicalReview&&(event.taskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
+            ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId)||event.schedule?.targetTaskId===taskId))
       const localFollowUp=tool.name==='resident_progress_follow_up'
       if(taskId&&!scheduling&&!materialFetch&&!lifecycleRecord&&!localFollowUp){
         const task=await query('task.get',{taskId})

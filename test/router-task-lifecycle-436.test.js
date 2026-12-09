@@ -295,7 +295,7 @@ test('Router closes an internal investigation with its actual result without clo
    assert.deepEqual(delivery.parameters.required,['eventId','taskId'])
    assert.match(delivery.parameters.properties.eventId.description,/同一任务已保存的入箱行 id.*不是 taskEventId.*不要借用另一任务/)
    assert.ok(!delivery.parameters.required.includes('completionCommandId'))
-   assert.match(close.description,/只有到期提醒.*不能据此关闭/)
+   assert.match(close.description,/提醒和复查都可用于定位原任务，先查实当前状态再决定关闭/)
    assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])
   }
   if(event.source?.messageId==='accept-final'&&!last)return {tool:'resident_task_delivered',args:{
