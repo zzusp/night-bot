@@ -3567,6 +3567,74 @@ test('mixed Router batch accepts a scoped ledger gap resume with a reason and co
  assert.equal(actions.length,3)
 })
 
+for(const compact of [false,true])test('Router resumes the original stopped Work after foreground steering'+(compact?' and real Pi compaction':''),{timeout:nativeTestTimeout(65000)},async t=>{
+ const taskId='steered-release-work',original='Verify the release evidence.',foreground='A new unrelated question.'
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ let h,firstOutcome=false,source,sessionId,claimed=0,overflow=false,summaries=0
+ if(compact){
+  const {SettingsManager}=await import('@earendil-works/pi-coding-agent')
+  const inMemory=SettingsManager.inMemory
+  t.mock.method(SettingsManager,'inMemory',function(settings,...options){
+   const overrides=settings?.compaction?.modelOverrides
+   return inMemory.call(this,overrides?.['fixture/m']?{...settings,compaction:{...settings.compaction,
+    modelOverrides:{...overrides,'fixture/m':{...overrides['fixture/m'],keepRecentTokens:200}}}}:settings,...options)
+  })
+ }
+ h=await residentRouterHost(t,async body=>{
+  const last=lastCall(body),work=taskInput(body)
+  if(!requestTools(body).length&&JSON.stringify(body).includes('NIGHT_ROLE_SUMMARY=router')){
+   summaries++;return {text:'Old business steps need rechecking. No raw inputs are retained.'}
+  }
+  if(work){
+   if(last==='task_result')return {text:'Recorded'}
+   assert.equal(work.task.taskId,taskId)
+   sessionId??=work.task.sessionId
+   assert.equal(work.task.sessionId,sessionId)
+   claimed++
+   return decision(claimed===1?'Candidate verified, more work remains.':'Original work continued.')
+  }
+  const input=requestEnvelope(body,'Router 请求：')
+  if(!input)return {text:'Done'}
+  const active=input.events.find(x=>x.source?.text===foreground)||input.events[0]
+  if(active.source?.text===foreground){
+   if(compact&&!overflow){overflow=true;return {error:'maximum context length is 262144 tokens'}}
+   if(last==='resident_router_reply')return {text:'Done'}
+   return call('resident_router_reply',{operationId:'answer-foreground-question',sourceId:active.sourceId,
+    messageVersion:active.messageVersion,replyPurpose:'direct-answer',text:'Answered the unrelated question.'})
+  }
+  if(last==='resident_router_settle')return {text:'Done'}
+  if(active.source?.text===original){
+   source=active
+   if(last==='resident_task_plan')return settle(input)
+   return call('resident_task_plan',{operationId:'start-release-work',sourceId:active.sourceId,messageVersion:active.messageVersion,
+    dependencies:[],tasks:[{taskId,title:original,objective:original,requirements:[],handoff:original}]})
+  }
+  if(active.kind==='task.completed'&&active.taskId===taskId&&!firstOutcome){
+   firstOutcome=true;entered.resolve();await release.promise
+   return call('resident_router_settle',{operationId:'record-partial-outcome',eventIds:[active.id],noReplyOutcomeEventIds:[active.id]})
+  }
+  if(active.selfCheck?.taskStateGap?.taskId===taskId){
+   if(last==='resident_task_action')return settle(input)
+   return call('resident_task_action',{operationId:'recover-release-work',kind:'reopen',taskId,sameGoal:true,selfCheckEventId:active.id,
+    continuation:'Finish the remaining acceptance checks without repeating completed actions.'})
+  }
+  return {...settle(input),args:{...settle(input).args,noReplyOutcomeEventIds:input.events.filter(x=>x.trackOutcome).map(x=>x.id)}}
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('create-release-work',{text:original}))
+ await entered.promise
+ await h.receive(channelMessage('interrupt-with-foreground',{text:foreground}))
+ await eventually(async()=>!!(await h.query('source.list')).find(x=>x.messageId==='interrupt-with-foreground'),'new message has entered the inbox')
+ release.resolve()
+ await h.service.whenIdle()
+ assert.equal(h.sent.some(x=>x.text==='Answered the unrelated question.'),true,JSON.stringify(h.results.slice(-6).map(r=>[r.name,r.result.isError,r.result.error?.code])))
+ assert.equal(claimed,2,JSON.stringify(h.results.filter(r=>r.result.isError).slice(-4)))
+ if(compact){assert.ok(overflow);assert.ok(summaries>=1)}
+ assert.equal(h.sent.filter(x=>x.text==='Answered the unrelated question.').length,1)
+ assert.equal((await h.query('task.list')).filter(x=>x.taskId===taskId).length,1)
+ assert.ok(source?.sourceId)
+})
+
 test('mixed Router batch resumes the original Work on new permission evidence before replying',{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='original-document-review',serviceGoal='Read the uploaded document',fresh='The document download permission has now been enabled.'
  let originalSession,runs=0,prior;

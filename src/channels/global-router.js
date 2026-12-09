@@ -291,10 +291,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   }
 
   async function settleSteered(turn,owner,error){
+    const interrupted=[]
     for(let i=0;i<turn.inputs.length;i++){
       const {row,packet,batch}=turn.inputs[i]
       if(owner.agent.admission.status(packet.id)!=='admitted')continue
       const laterAdmitted=turn.inputs.slice(i+1).some(input=>owner.agent.admission.status(input.packet.id)==='admitted')
+      if(!backgroundBatch(batch)&&(laterAdmitted||error&&i===(turn.activeIndex??0)))interrupted.push({row,batch,packet})
       if(i===0&&!laterAdmitted)continue
       const unresolved=(await query('router.batch-events',{conversationId:row.id,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending'&&!event.sharedHold)
       if(!unresolved.length)continue
@@ -316,6 +318,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         }
         await holdEvents(row.id,packet.id,[event]);errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
       }
+    }
+    for(const {row,batch,packet} of interrupted){
+      const eventIds=batch.filter(event=>event.taskId).map(event=>event.id)
+      if(!eventIds.length)continue
+      try{
+        const {result}=await command('router.interrupted-task.notify',{conversationId:row.id,generation:row.generation,eventIds},'router-interrupted-task:'+packet.id)
+        if(result.conversationId){void schedule(result.conversationId).catch(cause=>errors.set(result.conversationId,cause));break}
+      }catch(cause){ctx.logger?.warn?.(cause.code??'ROUTER_INTERRUPTED_TASK_NOTIFY_FAILED')}
     }
     if(turn.inputs.slice(1).some(input=>owner.agent.admission.status(input.packet.id)==='admitted'))wakeDeferredReviews(turn.inputs[0].row.id)
   }
