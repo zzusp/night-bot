@@ -29,7 +29,7 @@ test('classifies the current Pi projection without counting superseded system se
  const get=async()=>(await routerContextWindow(f.tasks,f.agents,'room')).categories
  assert.deepEqual(await get(),[{key:'messages',tokens:4},{key:'skills',tokens:2},{key:'memory',tokens:3},{key:'systemTools',tokens:6},{key:'system',tokens:2},{key:'tools',tokens:2},{key:'unclassified',tokens:21}])
  assert.deepEqual(await get(),await get());assert.equal(reads,1)
- total=6;assert.deepEqual(await get(),[{key:'unclassified',tokens:6}]);assert.equal(reads,1)
+ total=6;assert.deepEqual(await get(),[{key:'messages',tokens:1},{key:'memory',tokens:1},{key:'systemTools',tokens:2},{key:'system',tokens:1},{key:'tools',tokens:1}]);assert.equal(reads,1)
  total=40;leaf='after-edit';messages.splice(0,4)
  assert.deepEqual(await get(),[{key:'messages',tokens:1},{key:'skills',tokens:1},{key:'memory',tokens:1},{key:'tools',tokens:2},{key:'unclassified',tokens:35}]);assert.equal(reads,2)
 })

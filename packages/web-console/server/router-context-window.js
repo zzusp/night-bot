@@ -52,12 +52,19 @@ function classify(session,total){
 function classifiedRows(counts,total) {
  const classified=Object.entries(counts)
  const sum=classified.reduce((n,[,tokens])=>n+tokens,0)
- // Pi's measured aggregate and its per-message estimates can disagree.
- // Never force a fit by scaling categories or arbitrarily dropping one.
- const usable=classified.every(([,tokens])=>Number.isSafeInteger(tokens)&&tokens>=0)&&sum<=total
- const rows=usable?classified.filter(([,tokens])=>tokens>0).map(([key,tokens])=>({key,tokens})):[]
- const remainder=usable?total-sum:total
- if(remainder)rows.push({key:'unclassified',tokens:remainder})
+ if(!classified.every(([,tokens])=>Number.isSafeInteger(tokens)&&tokens>=0))return [{key:'unclassified',tokens:total}]
+ // The provider reports the total, not per-category usage. If content estimates
+ // exceed it, use them as weights without replacing the native total.
+ const scale=sum>total?total/sum:1
+ let estimated=0,allocated=0
+ const rows=classified.flatMap(([key,tokens])=>{
+  estimated+=tokens
+  const end=estimated===sum?Math.min(sum,total):Math.floor(estimated*scale)
+  const next=end-allocated
+  allocated=end
+  return next>0?[{key,tokens:next}]:[]
+ })
+ if(allocated<total)rows.push({key:'unclassified',tokens:total-allocated})
  return rows
 }
 

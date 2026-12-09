@@ -7,7 +7,7 @@ const unavailableDetails = {
   'not-loaded': '当前进程尚未加载此 Router；加载完成后会自动更新。',
   'awaiting-model-usage': '上下文刚压缩，等待下一次有效的模型响应。',
 };
-export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; categories?: {key: string; tokens: number}[]};
+export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; modelWindow?: number; categories?: {key: string; tokens: number}[]};
 const compact = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
 
 export function ContextWindow({snapshot, loading, task = false}: {snapshot?: ContextWindowSnapshot; loading: boolean; task?: boolean}) {
@@ -27,10 +27,15 @@ export function ContextWindow({snapshot, loading, task = false}: {snapshot?: Con
   // Never fabricate free space when usage is unknown, or let an overflow grow
   // the chart beyond its frame. Text retains the actual over-window estimate.
   const available = valid && hasWindow ? Math.max(0, window! - total!) : 0;
+  const exact = valid ? [
+    `当前会话 ${total!.toLocaleString('zh-CN')} tokens`,
+    hasWindow && `窗口上限 ${window!.toLocaleString('zh-CN')} tokens`,
+    hasWindow && snapshot.modelWindow && snapshot.modelWindow > window! && `模型窗口 ${snapshot.modelWindow.toLocaleString('zh-CN')} tokens`,
+  ].filter(Boolean).join('；') : undefined;
   const percent = (n: number) => `${(n / window! * 100).toFixed(1)}%`;
   return <section className={task ? "detail-section context-window task-context-window" : "rail-section context-window"} aria-label="上下文窗口">
     <div className="context-window-heading">
-      <h3>上下文窗口</h3><span className="context-window-summary">{valid ? `${compact(total!)}${hasWindow ? ` / ${compact(window!)} (${+(total! / window! * 100).toFixed(1)}%)` : ' tokens'}` : '—'}</span>
+      <h3>上下文窗口</h3><span className="context-window-summary" title={exact}>{valid ? `${compact(total!)}${hasWindow ? ` / ${compact(window!)} (${+(total! / window! * 100).toFixed(1)}%)` : ' tokens'}` : '—'}</span>
     </div>
     {valid && committed && <p className="rail-empty">已保存上下文估算{snapshot.windowBasis === 'current-model-config' ? ' · 上限按当前模型配置' : ' · 未知窗口上限'}</p>}
     {valid && hasWindow && <div className="context-window-bar" role="img" aria-label={`上下文占用 ${percent(total!)}，可用 ${percent(available)}`}>
@@ -38,6 +43,7 @@ export function ContextWindow({snapshot, loading, task = false}: {snapshot?: Con
         </div>}
     <div>
       {valid ? <div className="context-window-legend">
+        {rows.some(row => row.key !== 'unclassified') && <small className="context-window-estimate">分项为估算</small>}
         {rows.map((row,index) => <div className="context-window-row" key={`${row.key}-${index}`}><i className={`context-color-${row.key}`}/><span>{kinds[row.key as keyof typeof kinds]}</span><span className="context-window-tokens">{compact(row.tokens)}</span><span className="context-window-percent">{hasWindow ? percent(row.tokens) : ''}</span></div>)}
         {hasWindow && <div className="context-window-row"><i className="context-color-available"/><span>可用空间</span><span className="context-window-tokens">{compact(available)}</span><span className="context-window-percent">{percent(available)}</span></div>}
       </div> : <p className="rail-empty">{loading ? '读取中…' : '暂无可靠的上下文计数'}{!loading && snapshot?.status === 'unavailable' && snapshot.reason && Object.hasOwn(unavailableDetails, snapshot.reason) && <><br/>{unavailableDetails[snapshot.reason]}</>}</p>}
