@@ -2977,7 +2977,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||a.useCurrentTask!==true&&![internalReviewParent.requirementRevision,internalReviewParent.controlRevision,internalReviewParent.contextRevision??0]
             .every((part,i)=>part===reviewOf.taskVersion[i]))fail('DYNAMIC_TASK_REVISION_STALE')
       }
-      const collaborative=a.tasks.some(task=>task.workRole!==undefined||task.reportsFinal!==undefined)
+      const collaborative=a.tasks.length>1&&a.tasks.some(task=>task.workRole!==undefined||task.reportsFinal!==undefined)
       const peer=a.peerRequestEventId===undefined?null:read('router_inbox',a.peerRequestEventId,true)
       let parent
       if(a.peerRequestEventId!==undefined){
@@ -3000,7 +3000,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const handoff=input.handoff===undefined?undefined:normalizeRouterHandoff(input.handoff)
         if(handoff!==undefined){if(!standalone)sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')}
         const {workRole,reportsFinal,deliveryAt,deliveryAtEstimated,followUpAt,nextStep,internalReview,internalReviewOf,...taskInput}=input
-        const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
+        const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:!collaborative&&!parent&&!selfCheckParent&&!internalReview?true:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
         if((parent||selfCheckParent)&&work.reportsFinal){
           for(const previous of rows('tasks').filter(item=>item.metadata?.work?.id===workId&&item.metadata.work.reportsFinal===true)){
             if(taskScope(previous)!==taskScope(parent??selfCheckParent)||previous.ownerActorId!==(parent??selfCheckParent).ownerActorId)fail('ROUTER_WORK_PLAN_INVALID')

@@ -4256,3 +4256,12 @@ test('a captured live binding cannot hide stopped Work from a new bare Router re
  const next=(await f.command('task.claim',{taskId:'a'})).result
  assert.equal(next.task.leaseEpoch,task.leaseEpoch+1)
 })
+
+test('standalone development is not a team and reports its own result',async t=>{
+ const f=await fixture(t,{channel:'im'})
+ await f.plan({tasks:[{taskId:'a',request:'Implement the requested change',workRole:'development',reportsFinal:false}],dependencies:[]})
+ const task=await f.query('task.get',{taskId:'a'})
+ assert.equal(task.metadata.work.role,'development')
+ assert.equal(task.metadata.work.reportsFinal,true)
+ assert.equal(task.metadata.work.cooperative,false)
+})
