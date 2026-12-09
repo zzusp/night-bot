@@ -2731,6 +2731,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(digest(event.wake)!==digest(wake))fail('ROUTER_FOLLOW_UP_CONFLICT')
       return changed({status:'queued',eventId:event.id})
     }
+    if(kind==='router.source-reaction.enqueue'){
+      const conversationId=required(a.conversationId),nativeEventId=required(a.nativeEventId),r=a.reaction??{}
+      const reaction={messageId:required(r.messageId),originalActorId:required(r.originalActorId),actorId:required(r.actorId),
+        operation:required(r.operation),occurredAt:required(r.occurredAt),...r.operatorName?{operatorName:r.operatorName}:{},...r.name?{name:r.name}:{},...r.text?{text:r.text}:{}}
+      if(nativeEventId.length>256||Object.values(reaction).some(value=>typeof value!=='string'||value.length>256)||!Number.isFinite(Date.parse(reaction.occurredAt)))fail('ROUTER_REACTION_INVALID')
+      const event=enqueue(conversationId,'reaction:'+nativeEventId,{kind:'source.reaction',reaction})
+      return changed({status:event.state,eventId:event.id})
+    }
     if(kind==='router.intake-evidence.enqueue'){
       const conversationId=required(a.conversationId),nativeId=required(a.nativeId),at=required(a.occurredAt)
       if(nativeId.length>256||!Number.isFinite(Date.parse(at))||!(/^[a-f0-9]{64}$/).test(a.eventKey)||!(/^[a-f0-9]{64}$/).test(a.scope))fail('ROUTER_INTAKE_EVIDENCE_INVALID')

@@ -680,6 +680,8 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
             && isDeepStrictEqual(source.eventIds,input.events.map(event=>event.id))) {
             for (const [n,event] of input.events.entries()) {
               const label={
+                'source.reaction':'消息表情回应',
+                'source.retracted':'消息已撤回',
                 'router.self-check':event.selfCheck?.taskReminder?'任务到期提醒':event.selfCheck?.historicalReview?'历史任务复核':'定时自检',
                 'router.self-check.completed':event.selfCheck?.taskReminderReview?'到期核查结果已返回':'自检结果已返回',
                 'task.peer.request':'执行会话请求协作成员','router.follow-up':'定时跟进','task.inspection':'Host 任务巡检',
