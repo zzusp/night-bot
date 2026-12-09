@@ -3450,10 +3450,16 @@ test('mixed Router batch accepts a scoped ledger gap resume with a reason and co
  await run({kind:'resume',selfCheckEventId:event.id})
  assert.deepEqual(actions.map(({kind,eventId,taskId,useCurrentTask})=>({kind,eventId,taskId,useCurrentTask})),
    Array(2).fill({kind:'resume',eventId:event.id,taskId:task.taskId,useCurrentTask:true}))
- await assert.rejects(run({kind:'control',control:'paused'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ delete event.selfCheck.taskStateGap
+ event.selfCheck.taskReminder={expectedAt:'2026-12-01T00:00:00Z'}
+ const continuation='Keep the original objective and check the new evidence.'
+ await run({kind:'control',control:'active',continuation})
+ assert.equal(actions[2].kind,'resume')
+ assert.equal(actions[2].continuation,continuation)
+ await assert.rejects(run({kind:'control',control:'paused',selfCheckEventId:event.id}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
  await assert.rejects(run({kind:'resume',selfCheckEventId:'old-gap'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
  await assert.rejects(run({kind:'control',control:'active',taskId:'foreign'}),/ROUTER_SELF_CHECK_SCOPE/)
- assert.equal(actions.length,2)
+ assert.equal(actions.length,3)
 })
 
 test('mixed Router batch resumes the original Work on new permission evidence before replying',{timeout:nativeTestTimeout(45000)},async t=>{
