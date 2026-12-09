@@ -235,8 +235,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     return {source:original,recipientActorIds:assistance?args.recipientActorIds:[original.actorId],
       ...completed?{completionBinding:outcome}:{blockedBinding:outcome},outboundId:purposeReplyId(baseId,args.replyPurpose)}
   }
-  const canFollowUpTask=(task,wake)=>task?.ownerActorId===wake.actorId
-    &&task.control==='active'&&!task.archivedAt&&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
+  const canReadFollowUpTask=(task,wake)=>task?.ownerActorId===wake.actorId
+    &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
+  const canFollowUpTask=(task,wake)=>canReadFollowUpTask(task,wake)&&task.control==='active'&&!task.archivedAt
     &&(task.status==='active'||task.status==='completed'&&(task.completion?.result?.action??task.lastDecision?.action)==='blocked')
   // Freeze the authorized task IDs per wake so changes during the turn do not
   // shift later pages. Only the current wake is retained in this Router.
@@ -245,7 +246,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>25)fail('ROUTER_TASK_PAGE_INVALID')
     if(followUpTaskSnapshot?.eventId!==event.id){
       const rows=query('router.work-list',{conversationId})
-      followUpTaskSnapshot={eventId:event.id,tasks:Promise.resolve(rows).then(tasks=>tasks.filter(task=>canFollowUpTask(task,event.wake)).map(task=>({
+      followUpTaskSnapshot={eventId:event.id,tasks:Promise.resolve(rows).then(tasks=>tasks.filter(task=>canReadFollowUpTask(task,event.wake)).map(task=>({
         taskId:task.taskId,title:task.title,status:task.status,control:task.control,drained:task.drained,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,
         lastAction:task.completion?.result?.action??task.lastDecision?.action??null,providerReason:task.technicalFailure?.providerReason??null
       })))}
@@ -531,7 +532,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       await learningSource(args,exec);if(!args.arrangement&&!args.taskIds?.length)fail('ROUTER_LOOKUP_TASK_IDS_REQUIRED')
       return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
     }},
-    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查且只返回原发起人可跟进的任务；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
+    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查原发起人的任务，包含已关闭等历史状态；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
       const unavailable=()=>{throw reportToolEffect(routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取任务。请核对任务 ID，或回原交办会话查询；处理定时通知时，使用回执绑定的任务。'),'not-executed')}
       if(args.detail==='progress'||args.sourceId!==undefined||args.messageVersion!==undefined||args.cursor!==undefined)fail('ROUTER_PROGRESS_DELEGATE_REQUIRED')
       if(args.detail==='outcome-sources'){
@@ -563,9 +564,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           targetScope=conversationId
         if(!targetScope)unavailable()
         if(targetScope!==conversationId){
-          const events=binding.global?(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message'&&event.directRouter):[]
-          if(!events.length
-            ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))
+          const events=binding.global?await currentEvents(exec.agent):[]
+          const direct=events.filter(event=>event.kind==='source.message'&&event.directRouter)
+          const schedule=conversationId===GLOBAL_ROUTER_SCOPE&&events.find(event=>event.kind==='router.schedule'
+            &&event.state==='pending'&&!event.sharedHold&&!event.deliveryHold&&event.schedule?.targetTaskId)
+          if(schedule)await query('router.schedule-tasks',{conversationId,eventId:schedule.id})
+          else if(!direct.length
+            ||!(await currentSources(exec.agent,direct)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))
             unavailable()
         }
         if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')unavailable();return result}
@@ -1051,7 +1056,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           args={...input,kind:'supplement',eventId:timed.id}
         }else return routerTaskReceipt(await routerSchedules.continue({...intent,useCurrentTask:true,conversationId,generation,eventId:timed.id},exec.signal),{continuation:true})
       }
-      if(['resident_task_query','resident_task_action'].includes(tool.name))await query('router.schedule-tasks',{conversationId,eventId:timed.id})
+      if(tool.name==='resident_task_action')await query('router.schedule-tasks',{conversationId,eventId:timed.id})
     }
     if(tool.name==='resident_task_action'&&args.continuation!==undefined
       &&admittedEvents.length===1&&admittedEvents[0].schedule?.targetTaskId===args.taskId
@@ -1113,7 +1118,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       }
       if(tool.name==='resident_task_query'||tool.name==='resident_task_action'){
         const task=args.taskId&&await query('task.get',{taskId:args.taskId})
-        if(await workScope(task)!==conversationId||!canFollowUpTask(task,wake))fail('ROUTER_FOLLOW_UP_TASK_FORBIDDEN')
+        if(await workScope(task)!==conversationId||!(tool.name==='resident_task_query'?canReadFollowUpTask:canFollowUpTask)(task,wake))fail('ROUTER_FOLLOW_UP_TASK_FORBIDDEN')
         if(tool.name==='resident_task_action'){
           if(!task.drained||args.sourceId!==undefined||args.messageVersion!==undefined||args.humanRequestId||args.handoff!==undefined
             ||Object.keys(args).some(key=>!['taskId','kind','expectedRequirementRevision','expectedControlRevision','operationId','sameGoal'].includes(key))

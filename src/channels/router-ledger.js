@@ -190,11 +190,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&source.actorId===actorId&&source.version===version&&!source.retracted&&!source.authorizationRevoked
       &&!source.triageHold&&!source.archiveRestoreHold&&latest(source)
   }
-  function scheduleGrantTask(grant){
+  function scheduleGrantTask(grant,readOnly=false){
     if(!grant||grant.revoked)return null
     const task=read('tasks',grant.taskId,true),source=read('sources',grant.sourceId,true)
     const originId=outcomeOriginId(task),origin=originId&&read('sources',originId,true)
-    return task&&!taskIsClosed(task)&&taskScope(task)===grant.conversationId&&task.ownerActorId===grant.actorId&&!task.archivedAt
+    return task&&(readOnly||!taskIsClosed(task)&&!task.archivedAt)&&taskScope(task)===grant.conversationId&&task.ownerActorId===grant.actorId
       &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
       &&scheduleAuthority(source,grant.conversationId,grant.actorId,grant.messageVersion)
       &&scheduleAuthority(origin,grant.conversationId,grant.actorId,origin?.version)?task:null
@@ -222,7 +222,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(typeof value!=='string'||!value.trim()||value.length>2000)fail('ROUTER_CONTINUATION_INVALID')
     return {eventId,text:value.trim()}
   }
-  function boundScheduleTask(event,conversationId,allowConsumed=false){
+  function boundScheduleTask(event,conversationId,allowConsumed=false,readOnly=false){
     if(event?.kind!=='router.schedule'||(event.state!=='pending'&&!(allowConsumed&&event.state==='consumed'))||event.sharedHold||event.deliveryHold
       ||event.conversationId!==conversationId||!event.schedule?.targetTaskId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
     // A confirmed legacy reminder is scoped only for this occurrence, never a
@@ -231,14 +231,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(scheduleGrant(event.schedule.scheduleId))fail('ROUTER_SCHEDULE_GRANT_STALE')
       const origin=read('sources',event.legacyReminderOrigin.sourceId,true)
       const task=origin&&origin.groupId===conversationId&&origin.version===event.legacyReminderOrigin.messageVersion
-        &&scheduleGrantTask(legacyGrant(event.schedule.targetTaskId,origin))
-      if(!selfCheckReviewCandidate(task))fail('ROUTER_SCHEDULE_GRANT_STALE')
+        &&scheduleGrantTask(legacyGrant(event.schedule.targetTaskId,origin),readOnly)
+      if(!task||!readOnly&&!selfCheckReviewCandidate(task))fail('ROUTER_SCHEDULE_GRANT_STALE')
       return task
     }
     const grant=scheduleGrant(event.schedule.scheduleId)
     if(grant?.revision!==event.schedule.grantRevision||grant?.taskId!==event.schedule.targetTaskId
       ||grant?.conversationId!==conversationId)fail('ROUTER_SCHEDULE_GRANT_STALE')
-    return scheduleGrantTask(grant)??fail('ROUTER_SCHEDULE_GRANT_STALE')
+    return scheduleGrantTask(grant,readOnly)??fail('ROUTER_SCHEDULE_GRANT_STALE')
   }
   function selfCheckAcceptedTasks(eventId,taskIds){
     return db.prepare(`SELECT DISTINCT task.value AS taskId FROM dynamic_router_actions action
@@ -4041,7 +4041,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(event.sharedHold||event.deliveryHold)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       if(event.schedule.targetTaskId){
         if(q.cursor!==undefined)fail('ROUTER_SCHEDULE_CURSOR_INVALID')
-        const task=boundScheduleTask(event,q.conversationId,true)
+        const task=boundScheduleTask(event,q.conversationId,true,true)
         const {taskId,title,status,control,drained,updatedAt,requirementRevision,controlRevision,completion,lastDecision}=task
         const result=completion?.result??lastDecision
         return {tasks:[{taskId,title:evidenceText(title,256),status,control,drained,updatedAt,requirementRevision,controlRevision,
