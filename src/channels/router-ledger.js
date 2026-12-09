@@ -1390,7 +1390,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(event.kind==='router.self-check'&&plan.investigation?.eventId===event.id)return {decision:'investigation-accepted'}
     if(selfCheckAcceptedTasks(event.id,[root.taskId]).length)return {decision:'review-accepted'}
     if(root.selfCheck.taskReminder.readOnlyOperatorCheck){
-      if(!decision)fail('ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED')
+      if(!decision)return {decision:'disposition-required',reason:'ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED'}
       return decision
     }
     const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body))
@@ -1405,7 +1405,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     // or hand off an authorized check before acknowledging this reminder.
     if(dependencies.some(edge=>edge.state!=='satisfied')&&current.expectedAt<=root.selfCheck.occurrenceAt)
       return {decision:'disposition-required',reason:'ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED'}
-    if(!decision)fail('ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED')
+    if(!decision)return {decision:'disposition-required',reason:'ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED'}
     return decision
   }
   const taskReminderId=(taskId,step)=>'task-reminder:'+hash([taskId,step])

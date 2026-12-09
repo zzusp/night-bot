@@ -85,7 +85,7 @@ export function residentRouterActivityOutput(name, value, identity, input, event
       || !integer(input?.requestedEventCount,30)) return
     const pending = value.result.pendingTaskOutcomes
     const pendingCount = pending === undefined ? 0 : count(pending,input.requestedEventCount)
-    const pendingReasons = ['ROUTER_TASK_LIFECYCLE_DISPOSITION_REQUIRED','ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED']
+    const pendingReasons = ['ROUTER_TASK_LIFECYCLE_DISPOSITION_REQUIRED','ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED','ROUTER_EVENT_DELIVERY_HELD','ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED']
     if (pendingCount === undefined || pending?.some(row=>!object(row) || !pendingReasons.includes(row.reason))) return
     // Report the whole request as settled only when no task outcome was left.
     // This still makes no claim about business completion or delivery.

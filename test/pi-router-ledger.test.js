@@ -827,19 +827,19 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
  const settle=(operationId,eventIds,followUpDecisions)=>f.command('router.settle',{conversationId:f.conversationId,
   generation:f.generation,operationId,eventIds,...followUpDecisions?{followUpDecisions}:{}})
  const waiting=eventId=>({eventId,decision:'waiting',reason:'The required artifact is not yet present after the exact read.'})
- await assert.rejects(settle('bare',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ const pendingA=[{eventId:a.id,taskId:'a',reason:'ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED'}]
+ assert.deepEqual((await settle('bare',[a.id])).result.pendingTaskOutcomes,pendingA)
  const currentPlan=await f.query('router.external-progress.timing',{conversationId:f.conversationId,taskId:'a'})
  const currentTask=await f.query('task.get',{taskId:'a'})
  const timingChange={conversationId:f.conversationId,taskId:'a',taskVersion:[currentTask.requirementRevision,currentTask.controlRevision,currentTask.contextRevision??0]}
  await f.command('router.external-progress.follow-up',{...timingChange,nextStep:currentPlan.nextStep,deliveryAt:new Date(due+3600000).toISOString()})
- await assert.rejects(settle('delivery-only',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('delivery-only',[a.id])).result.pendingTaskOutcomes,pendingA)
  await f.command('router.external-progress.follow-up',{...timingChange,nextStep:{...currentPlan.nextStep,expectedAt:new Date(due+3600000).toISOString()}})
- await assert.rejects(settle('delay-only',[a.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('delay-only',[a.id])).result.pendingTaskOutcomes,pendingA)
 
  await assert.rejects(settle('foreign',[a.id],[waiting(b.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_INVALID/)
  await assert.rejects(settle('duplicate',[a.id],[waiting(a.id),waiting(a.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_INVALID/)
- await assert.rejects(settle('mixed',[a.id,b.id],[waiting(b.id)]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
- await settle('separate',[b.id],[waiting(b.id)])
+ assert.deepEqual((await settle('mixed',[a.id,b.id],[waiting(b.id)])).result.pendingTaskOutcomes,pendingA)
  const [stillOpen,done]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[a.id,b.id]})
  assert.equal(stillOpen.state,'pending')
  assert.deepEqual(done.followUpDisposition,{decision:'waiting',reason:waiting(b.id).reason})
@@ -871,7 +871,7 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
  await settle('generic-other-watch',[unbound.id])
  assert.equal(bound.selfCheck.round,a.id)
  assert.equal(bound.externalProgress.followUpDispositionRequired,true)
- await assert.rejects(settle('real-watch-bare',[bound.id]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('real-watch-bare',[bound.id])).result.pendingTaskOutcomes,[{...pendingA[0],eventId:bound.id}])
  const externalId='synthetic-ordinary-external-result'
  const db=new DatabaseSync(f.dbPath)
  try{
@@ -883,7 +883,7 @@ test('exact due plan dispositions do not get inferred from bare settlement or an
   db.prepare('INSERT INTO dynamic_router_actions(id,body) VALUES (?,?)').run(foreignReceipt,JSON.stringify({
    id:foreignReceipt,taskId:'b',eventId:externalId,wakeId:'companion-wake',operationId:'companion-continued'}))
  }finally{db.close()}
- await assert.rejects(settle('external-bare',[externalId]),/ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED/)
+ assert.deepEqual((await settle('external-bare',[externalId])).result.pendingTaskOutcomes,[{...pendingA[0],eventId:externalId}])
  await settle('external-reconciled',[externalId],[{eventId:externalId,decision:'unresolved',reason:'External update is not the expected delivery.'}])
  const [external]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds:[externalId]})
  assert.equal(external.followUpDisposition.decision,'unresolved')

@@ -426,7 +426,7 @@ test('one unresolved due receipt cannot hold a sibling or new ordinary source',{
  const first=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const taskIds=['due-disposition-a','due-disposition-b'],events=new Map()
- let missingRejected=false,ordinarySeen=false,bareSent=false
+ let missingReported=false,ordinarySeen=false,bareSent=false
  const h=await residentRouterHost(t,async body=>{
   const input=requestEnvelope(body,'Router 请求：')
   if(!input)return {text:'Done'}
@@ -439,7 +439,7 @@ test('one unresolved due receipt cannot hold a sibling or new ordinary source',{
      bareSent=true;first.resolve();await release.promise
      return call('resident_router_settle',{operationId:'refuse-a-without-disposition',eventIds:[event.id]})
     }
-    missingRejected=true
+    missingReported=true
     return {text:'Do not submit another tool call in this fixture.'}
    }
    if(lastCall(body)==='resident_router_settle')return {text:'Done'}
@@ -470,13 +470,14 @@ test('one unresolved due receipt cannot hold a sibling or new ordinary source',{
  const arrival=h.receive({...seed,messageId:'normal-during-due',text:'Independent ordinary question'})
  release.resolve()
  await arrival;await h.service.whenIdle()
- await eventually(()=>ordinarySeen&&events.size===2&&missingRejected,'the valid due sibling and normal source proceed independently')
+ await eventually(()=>ordinarySeen&&events.size===2&&missingReported,'the valid due sibling and normal source proceed independently')
  await h.service.whenIdle()
  const [a,b]=await h.query('router.batch-events',{conversationId,eventIds:taskIds.map(id=>events.get(id))})
  assert.equal(a.state,'pending');assert.ok(a.sharedHold)
  assert.equal(b.state,'consumed');assert.equal(b.followUpDisposition.decision,'waiting')
  assert.ok(!b.sharedHold)
- assert.ok(h.results.some(row=>row.name==='resident_router_settle'&&row.result.isError))
+ assert.ok(h.results.some(row=>row.name==='resident_router_settle'&&!row.result.isError
+  &&row.result.value?.result?.pendingTaskOutcomes?.some(item=>item.eventId===a.id&&item.reason==='ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED')))
  assert.equal(h.sent.length,0)
 })
 
