@@ -106,3 +106,20 @@ test('completed task displays saved context with or without a known window',asyn
  await expect(card.locator('.context-window-bar')).toHaveCount(0)
  await expect(card).not.toContainText('可用空间')
 })
+
+
+test('Router labels current outgoing estimate separately from the previous provider result',async({page})=>{
+ const at='2026-12-09T07:06:01.000Z';
+ await page.route('**/api/router/context-window',r=>r.fulfill({json:{
+  status:'ready',basis:'router-request-estimate',tokens:134715,contextWindow:262144,modelWindow:262144,
+  requestAt:at,categories:[{key:'messages',tokens:134715}],
+  providerInput:{tokens:66566,at:'2026-12-09T07:05:56.000Z',sameRequest:false},
+  overflow:{tokens:309665,limit:272000}
+ }}));
+ await login(page);
+ const card=page.getByRole('region',{name:'上下文窗口',exact:true});
+ await expect(card).toContainText('134.7k / 262.1k (51.4%)');
+ await expect(card).toContainText('最近请求估算');
+ await expect(card).toContainText('上一成功请求实际输入：66.6k');
+ await expect(card).toContainText('供应商拒绝：309.7k / 272k');
+});

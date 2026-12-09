@@ -87,13 +87,16 @@ export function providerRequestDiagnostics(model,options,log){
      if(requestShape&&status>=200&&status<300&&['stop','length','toolUse'].includes(result?.stopReason)){
       const {input,cacheRead,cacheWrite}=result.usage??{}
       const inputUsage=Object.fromEntries(Object.entries({input,cacheRead,cacheWrite}).filter(([,value])=>Number.isSafeInteger(value)&&value>=0))
-      log?.('NIGHT_MODEL_REQUEST_SUCCEEDED '+JSON.stringify(details({requestShape,inputUsage})))
+      log?.('NIGHT_MODEL_REQUEST_SUCCEEDED '+JSON.stringify(details({requestShape,inputUsage,...extra})))
      }
-     return
+     const usage=result?.usage
+     const inputTokens=['input','cacheRead','cacheWrite'].reduce((sum,key)=>sum+(Number.isSafeInteger(usage?.[key])&&usage[key]>=0?usage[key]:0),0)
+     return {requestShape,...inputTokens>0?{inputTokens}:{}}
     }
     const overflow=result.errorMessage?.match(/prompt is too long: (\d+) tokens > (\d+) maximum/i)
     const record=details({firstOutput,failureCode:classifyPiFailure(result,model.contextWindow)?.code,...overflow?{requestShape,upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{},...extra})
     log?.('NIGHT_MODEL_REQUEST_FAILED '+JSON.stringify(record))
+    return {requestShape,...overflow?{upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{}}
    }catch{}
   },
  }

@@ -2,43 +2,11 @@ import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../../../src/channels/r
 import {calculateContextTokens,estimateTokens} from '@earendil-works/pi-coding-agent'
 import {getCurrentSystemMessage} from '@earendil-works/pi-ai'
 import {officialConversationContextBudget} from '../../../src/runtime/pi-official-settings.js'
+import {estimateBreakdown,routerRequestUsage} from '../../../src/runtime/router-request-usage.js'
 
 // Keep only numeric detail for the current Pi leaf. A polling request never
 // re-estimates the same projection or opens a cold session.
 const breakdowns=new WeakMap()
-const skillReads=new Set(['skill','resident_skill_query'])
-const memoryReads=new Set(['memory_index','memory_read','memory_search','resident_memory_review'])
-function estimateBreakdown(messages){
- const counts={messages:0,skills:0,memory:0,systemTools:0,system:0,tools:0}
- const current=getCurrentSystemMessage(messages)
- if(current){
-  const {toolsAdded,sections,...prompt}=current, remaining={...sections}
-  const estimate=()=>estimateTokens({...prompt,sections:remaining})
-  let tokens=estimateTokens(current)
-  // Subtract native token estimates of successive disjoint prompt parts, so
-  // independent rounding never manufactures extra tokens.
-  const take=(key,section)=>{delete remaining[section];const next=estimate();counts[key]+=tokens-next;tokens=next}
-  take('systemTools','tools')
-  take('skills','skills')
-  take('memory','night_memory_index')
-  take('messages','night_current_input_reference')
-  counts.system=tokens
- }
- for(const message of messages){
-  switch(message.role){
-   case 'custom':
-    if(message.customType==='night.business-input'||message.customType==='night.router-handoff')counts.messages+=estimateTokens(message)
-    else if(message.customType==='night.skill-version-notice')counts.skills+=estimateTokens(message)
-    break
-   case 'user':case 'assistant':case 'branchSummary':case 'compactionSummary':
-    counts.messages+=estimateTokens(message);break
-   case 'toolResult':
-    counts[!message.isError&&skillReads.has(message.toolName)?'skills':!message.isError&&memoryReads.has(message.toolName)?'memory':'tools']+=estimateTokens(message);break
-   case 'bashExecution':counts.tools+=estimateTokens(message);break
-  }
- }
- return counts
-}
 function classify(session,total){
  const manager=session.sessionManager,leaf=manager?.getLeafId?.()
  let detail=breakdowns.get(session)
@@ -70,12 +38,25 @@ function classifiedRows(counts,total) {
 
 const unavailable={status:'unavailable'}
 
+function globalRequestContextWindow(session) {
+ const sample=routerRequestUsage(session)
+ if (!sample) return nativeContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens)
+ const {model,estimatedInputTokens,counts,at,measured,result}=sample
+ let budget
+ try{budget=officialConversationContextBudget(model,'ROUTER').budgetTokens}catch{return unavailable}
+ const providerInput=measured?{tokens:measured.inputTokens,at:measured.at,sameRequest:measured.requestId===sample.requestId}:undefined
+ const overflow=result?.upstreamInputTokens>0&&result?.upstreamInputLimit>0
+  ?{tokens:result.upstreamInputTokens,limit:result.upstreamInputLimit}:undefined
+ return {status:'ready',basis:'router-request-estimate',tokens:estimatedInputTokens,contextWindow:budget,modelWindow:model.contextWindow,
+  categories:classifiedRows(counts,estimatedInputTokens),requestAt:at,providerInput,overflow}
+}
+
 export function globalRouterContextWindow(agents){
  const actor=agents?.get?.(GLOBAL_ROUTER_SESSION),session=actor?.piSession,meta=actor?.metadata
  if(!actor)return {...unavailable,reason:'not-loaded'}
  if(actor.id!==GLOBAL_ROUTER_SESSION||session?.sessionId!==GLOBAL_ROUTER_SESSION||meta?.runtimeOwner!=='conversation-router'
    ||meta.conversationId!==GLOBAL_ROUTER_SCOPE||meta.generation!==1||actor.lifecycle?.signal.aborted||typeof session.getContextUsage!=='function')return unavailable
- return nativeContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens)
+ return globalRequestContextWindow(session)
 }
 export async function routerContextWindow(tasks, agents, conversationId) {
  if(!tasks?.store?.query||!agents?.get)return unavailable
@@ -88,7 +69,7 @@ export async function routerContextWindow(tasks, agents, conversationId) {
  if(actor.id!==sessionId||session?.sessionId!==sessionId||meta?.runtimeOwner!=='conversation-router'||meta.conversationId!==(shared?GLOBAL_ROUTER_SCOPE:conversationId)||meta.generation!==(shared?1:row.generation)||actor.lifecycle?.signal.aborted||typeof session.getContextUsage!=='function')return unavailable
  const current=await tasks.store.query({kind:'router.get',conversationId})
  if((current?.sharedSessionId??current?.activeSessionId)!==sessionId||current.generation!==row.generation||current.phase!=='active'||agents.get(sessionId)!==actor||actor.lifecycle?.signal.aborted)return unavailable
- return nativeContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens)
+ return shared?globalRequestContextWindow(session):nativeContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens)
 }
 
 export async function taskContextWindow(readTask, agents, taskId, {persistence,describeModel}={}) {

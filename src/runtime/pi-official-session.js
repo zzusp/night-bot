@@ -12,6 +12,7 @@ import {bindOfficialDurability} from './pi-official-durability.js'
 import {bindApprovalAudit} from '../native-approval.js'
 import {isGlobalRouter} from '../channels/router-identity.js'
 import {ROUTER_TOOL_SEARCH,routerDeferredTool,routerTurnToolNames} from './pi-router-tool-loadout.js'
+import {captureRouterRequestUsage} from './router-request-usage.js'
 
 /** Assemble official SDK components with explicit application capabilities.
  * No global/home resources, alternate message model or model loop is installed.
@@ -69,12 +70,13 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   toolBatchGuard=bindPiToolCallBatchGuard(session)
   if(resolved.requestImageLimitsFor)imageBudget=bindPiRequestImageBudget({session,getLimits:resolved.requestImageLimitsFor})
   const stream=session.agent.streamFunction
+  const onContextMeasurement=deferRouterTools?sample=>captureRouterRequestUsage(session,sample):undefined
   session.agent.streamFunction=(model,request,options)=>{
    const configured=resolved.requestOptions??{}
    // Pi clamps output to its remaining context budget before dispatch. A lower
    // application cap may reduce that value, but must never increase it again.
    const maxTokens=configured.maxTokens===undefined?options?.maxTokens:Math.min(configured.maxTokens,options?.maxTokens??configured.maxTokens)
-   return stream(model,request,{...options,...configured,...maxTokens===undefined?{}:{maxTokens}})
+   return stream(model,request,{...options,...configured,...maxTokens===undefined?{}:{maxTokens},...onContextMeasurement?{onContextMeasurement}:{}})
   }
   durability=bindOfficialDurability({session,store,tools,measurePhase,beforeStoreClose:()=>beforeStoreClose?.(actor),beforeRequest:async(...args)=>{if(failure)throw failure;await beforeRequest?.(actor,...args);if(imageBudget?.failure)throw imageBudget.failure
     if(bridge.policyFailure)throw bridge.policyFailure}})
