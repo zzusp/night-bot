@@ -2740,6 +2740,26 @@ test('scheduled self-check must settle the matching pending standalone inspectio
  assert.ok(!(await f.query('router.inbox',{conversationId})).some(event=>event.id===old.id))
 })
 
+test('Router resumes the same channel task from its inspection with a new independent step',async t=>{
+ const f=await fixture(t,{channel:'im'});await f.plan({dependencies:[]})
+ const scope={conversationId:f.conversationId,generation:f.generation}
+ const claim=(await f.command('task.claim',{taskId:'a'})).result
+ await f.command('task.interrupted',{binding:claim.binding,action:'blocked',summary:'Previous tool result unknown',evidence:[],limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']})
+ await f.command('wake.ack',{binding:claim.binding,wakeIds:claim.wakeIds})
+ await f.command('task.drained',{binding:claim.binding})
+ const {inspectionVersion}=await import('../src/tasks/inspection.js')
+ await f.command('task.inspect',{taskId:'a',expected:inspectionVersion(await f.query('task.get',{taskId:'a'}))})
+ const incident=(await f.query('router.inbox',scope)).find(e=>e.kind==='task.inspection'&&e.taskId==='a')
+ assert.ok(incident)
+ const continuation='Verify the currently deployed build without replaying the previous command.'
+ const args={...scope,eventId:incident.id,taskId:'a',kind:'resume',operationId:'resume-inspected-task',useCurrentTask:true,continuation}
+ await assert.rejects(f.command('router.self-check.continue',{...args,taskId:'b',operationId:'resume-wrong-task'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await f.command('router.self-check.continue',args)
+ const resumed=(await f.command('task.claim',{taskId:'a'})).result
+ assert.equal(resumed.task.sessionId,claim.task.sessionId)
+ assert.ok(resumed.wakes.some(w=>w.payload?.routerContinuation?.text===continuation))
+})
+
 for(const variant of ['valid','inspection','origin','support'])test('self-check resumes multi-author tasks only with valid sources: '+variant,async t=>{
  const revoked=variant==='origin'||variant==='support'?variant:null
  const f=await fixture(t,{channel:'im'})
@@ -4131,7 +4151,7 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  await assert.rejects(f.command('router.task-action',{...input,operationId:'no-implied-resume',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_STOPPED/)
  assert.equal((await f.query('task.get',{taskId:'b'})).control,'paused')
 })
-test('new task input cannot revive delivered, uncertain or explicitly stopped Work without authorization',async t=>{
+test('authorized new task input reopens uncertain Work without reviving unrelated or delivered Work',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
  await f.complete('a')
@@ -4148,7 +4168,13 @@ test('new task input cannot revive delivered, uncertain or explicitly stopped Wo
  await ingress('observer-message','bob')
  await assert.rejects(move('a','observer-message','observer-reopen',{text:'Repeat after the observer asked.'}),/ROUTER_TASK_INPUT_STOPPED/)
  await ingress('actual-owner-request','alice')
- await assert.rejects(move('b','actual-owner-request','uncertain-reopen',{text:'Resume without duplicating the uncertain operation.'}),/ROUTER_TASK_INPUT_STOPPED/)
+ const uncertainBefore=await f.query('task.get',{taskId:'b'})
+ const reopened=(await move('b','actual-owner-request','uncertain-reopen',{text:'Read the existing evidence without repeating the previous operation.'})).result.task
+ assert.equal(reopened.sessionId,uncertainBefore.sessionId)
+ assert.equal(reopened.currentInput.sourceId,'actual-owner-request')
+ const reclaimed=(await f.command('task.claim',{taskId:'b'})).result
+ assert.equal(reclaimed.task.sessionId,uncertainBefore.sessionId)
+ assert.equal(reclaimed.task.currentInput.text,'Read the existing evidence without repeating the previous operation.')
  const historical=new DatabaseSync(f.dbPath)
  try{historical.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.lastDecision',json(?),'$.completion.result.limitations',json(?)) WHERE id='a'").run(
    JSON.stringify({action:'blocked',summary:'Prior run had an uncertain effect',evidence:[],limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']}),

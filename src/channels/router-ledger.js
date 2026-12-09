@@ -2331,7 +2331,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(external){
           if(!evidence)fail('ROUTER_PROGRESS_CONTINUATION_SCOPE')
         }else if(incident){
-          if(a.conversationId!==STANDALONE_SELF_CHECK_SCOPE||incident.taskId!==task.taskId||incident.sessionId!==task.sessionId||incident.inspectionKey!==task.inspection?.key
+          if(incident.taskId!==task.taskId||incident.sessionId!==task.sessionId||incident.inspectionKey!==task.inspection?.key
             ||!inspectionIsCurrent(task)||!task.inspection?.pending||a.kind!=='resume')fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         }else if(!stateGap&&!reminder&&(event.kind!=='router.self-check.completed'||lookup?.state!=='completed'||lookup.conversationId!==a.conversationId
           ||lookup.selfCheckEventId!==event.selfCheck?.requestEventId||!event.selfCheck?.taskIds.includes(a.taskId)
@@ -2373,7 +2373,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
-        if(incident&&a.continuation!==undefined)fail('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         const continuation=optionalContinuation(a.continuation,event.id)
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
           ...continuation?{routerContinuation:continuation}:{}}
@@ -3154,9 +3153,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const validState=reopening?closedByRouter||task.status==='completed'&&task.control==='active':task.status==='active'&&task.control==='active'
       if(!a.handoff||!validState||source.resources?.length
         ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length
-          ||autoInput&&(source.actorId!==task.ownerActorId||task.effectReconciliations?.some(effect=>effect.state==='prepared')
-            ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
-              ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))
+          ||autoInput&&(source.actorId!==task.ownerActorId||task.effectReconciliations?.some(effect=>effect.state==='prepared')))
         ||a.useCurrentTask!==true&&(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0)))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
       const text=normalizeRouterHandoff(a.handoff)
@@ -3202,9 +3199,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             &&!(watchId===undefined&&currentEvent.externalProgress?.reassessment?.taskId===task.taskId&&currentEvent.externalProgress.reassessment.canContinue)
             &&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.status==='changed'
               &&item.canContinue&&(watchId===undefined||item.watchId===watchId)))
-          ||!internal&&source.actorId!==task.ownerActorId
-          ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
-            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))fail('ROUTER_TASK_INPUT_STOPPED')
+          ||!internal&&source.actorId!==task.ownerActorId))fail('ROUTER_TASK_INPUT_STOPPED')
         if(task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.recovering
           ||task.control!=='active'&&!(reopening&&task.closeKind==='not-pursuing')
           ||!reopening&&task.status!=='active'||reopening&&(!task.drained||blockers(task.taskId).operations.length
@@ -3250,9 +3245,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(source.actorId!==task.ownerActorId||taskGoalDelivered(task)
           ||task.status!=='completed'||task.control!=='active'||!task.drained||task.recovering
           ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||blockers(task.taskId).operations.length
-          ||task.effectReconciliations?.some(effect=>effect.state==='prepared')
-          ||(task.completion?.result?.limitations??task.lastDecision?.limitations??[]).some(code=>
-            ['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code)))fail('ROUTER_TASK_INPUT_STOPPED')
+          ||task.effectReconciliations?.some(effect=>effect.state==='prepared'))fail('ROUTER_TASK_INPUT_STOPPED')
       }
       if(!['task.supplement','task.resume','task.revise','task.reopen','task.control','task.arrange'].includes(a.kind))fail('ROUTER_TASK_ACTION_INVALID')
       let outcomeContinuation,continuationOutcome,continuationEvent
@@ -3288,8 +3281,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const directWork=direct&&(sameWork||typeof a.continuation==='string')
       if(directWork&&(source.retracted||source.actorId!==task.ownerActorId||!latest(source)||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold))
         fail('ROUTER_SOURCE_STALE')
-      if(directWork&&(task.recovering||task.archiveRestoreHold||task.archiveRestore?.reviewRequired
-        ||[...(task.completion?.result?.limitations??[]),...(task.lastDecision?.limitations??[])].some(code=>['TASK_EFFECT_UNCERTAIN_NO_REPLAY','TASK_JOB_UNCERTAIN_NO_REPLAY'].includes(code))))
+      if(directWork&&(task.recovering||task.archiveRestoreHold||task.archiveRestore?.reviewRequired))
         fail('ROUTER_TASK_INPUT_STOPPED')
       const receipt=sameWork&&!direct?continuationReceipt(a,task,{source,outcome:continuationOutcome}):null
       if(receipt?.prior)return receipt.prior
