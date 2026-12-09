@@ -100,6 +100,8 @@ jobs:
           node --experimental-test-module-mocks --test
           --test-name-pattern 'explicit immediate text|contextual sends keep private'
           test/pi-router-cross-channel.test.js
+      - run: node --test --test-name-pattern 'schedule task pages retain older active work' test/pi-router-global-schedules.test.js
+      - run: node --test --test-name-pattern 'fresh ledger gap close is not a replay of a held Router action' test/pi-global-router.test.js
       - run: >-
           node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt|Router links a verified same-group reference'
           test/pi-router-inbox-history.test.js
