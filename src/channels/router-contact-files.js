@@ -25,10 +25,9 @@ export function routerContactFiles(paths){
   const write=async(_file,text)=>{await check();await atomicWrite(target,text);committed=true}
   const operations=kind==='read'?{access:check,readFile:read,detectImageMimeType:async()=>undefined}
     :kind==='write'?{mkdir:check,writeFile:write}:{access:check,readFile:read,writeFile:write}
-  const token='contact.md'
   try{
-   const result=await factories[kind](root,{operations}).execute(exec.callId,{...args,path:token},exec.signal,undefined,{cwd:root,model:exec.agent?.piSession?.model})
-   const text=result.content.filter(block=>block.type==='text').map(block=>block.text.replaceAll(token,path)).join('\n')
+   const result=await factories[kind](parent,{operations}).execute(exec.callId,{...args,path},exec.signal,undefined,{cwd:parent,model:exec.agent?.piSession?.model})
+   const text=result.content.filter(block=>block.type==='text').map(block=>block.text).join('\n')
    return kind==='read'?{kind:'night-router-contact-file',text,view:{entries:[]}}:reportToolEffect({text},'confirmed')
   }catch(error){
    throw reportToolEffect(error,committed?'confirmed':error.committed?'unknown':'not-executed')
