@@ -512,7 +512,9 @@ export async function apply(ctx,config={},dependencies={}){
         from=earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
       }
       const endAt=Date.parse(end)
+      revisionScanEnd=revisionCompareBefore=undefined
       if(endAt-lastRevisionScan>=60_000){
+        lastRevisionScan=endAt
         revisionScanEnd=end
         revisionCompareBefore=Date.parse(from)
         from=earlier(from,new Date(Math.max(Date.parse(firstStartedAt),endAt-300_000)).toISOString())
@@ -544,7 +546,7 @@ export async function apply(ctx,config={},dependencies={}){
       await recoverRecalls()
       await writeCursor(ingressStore.completedRange(range))
       if(!(Date.parse(ingressStore.snapshot().backfillThroughAt??'')>=Date.parse(range.end)))throw failure('DINGTALK_HISTORY_RECOVERY_FAILED')
-      if(revisionScanEnd===range.end){lastRevisionScan=Date.parse(range.end);revisionScanEnd=undefined}
+      if(revisionScanEnd===range.end)revisionScanEnd=revisionCompareBefore=undefined
     }
     stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,selectHistory,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
     // Shutdown also writes a paused checkpoint. Only the Host-selected user
