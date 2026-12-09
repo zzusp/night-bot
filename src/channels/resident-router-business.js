@@ -821,7 +821,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         ...(note!==undefined||outcomeContinuation?{continuation:outcomeContinuation??note}:{}),handoff,
         conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:sameGoal})
     }},
-    {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。用已保存且绑定同一任务的结果、有效账本断点或已核对的复查事件，回执已处理也可使用；只有到期提醒、未核对该任务结果时不能据此关闭。遇到证据失效，回查同一任务的真实交付或复查证据，不换任务或猜参数。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'已保存的入箱事件 id，无需还在待处理；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
+    {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。用已保存且绑定同一任务的结果、有效账本断点或已核对的复查事件，回执已处理也可使用；提醒和复查都可用于定位原任务，先查实当前状态再决定关闭。关闭是本地登记，不表示历史操作已确认，也不会重放旧操作。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'已保存的入箱事件 id，无需还在待处理；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
       const {taskVersion:_,...intent}=args
       await current(exec)
       try{return routerTaskReceipt(await command('router.task-close',{conversationId,generation,...intent,
@@ -1186,20 +1186,20 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const heldTasks=new Set(recoveries.flatMap(rotation=>rotation.recovery.unknownTaskIds??[]))
       const refuse=()=>{throw routerPreexecutionFailure('ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN','The earlier attempt is unresolved. Inspect its receipt without replaying.')}
       const reply=tool.name==='resident_router_reply'?await boundTextOutcome(args,exec.agent):undefined
+      const plainAssistance=tool.name==='resident_router_reply'&&args.replyPurpose==='assistance-request'
+        &&!args.taskDelivery&&!args.teamReview&&!args.outcomeEventId&&!args.completionEventId
       // An attachment source is provenance, not the identity of a new read.
       // Keep the requesting message fenced and let the material ledger
       // independently validate its current source, task binding and receipt.
       const materialFetch=tool.name==='resident_task_fetch_materials'
-      if(held.has(materialFetch?args.requestSourceId:args.sourceId)&&!reply)refuse()
+      if(held.has(materialFetch?args.requestSourceId:args.sourceId)&&!reply&&!plainAssistance)refuse()
       const unboundTextOutcome=tool.name==='resident_router_reply'&&!!args.outcomeEventId&&!reply&&!args.taskDelivery
       if(tool.name==='resident_router_reply'&&args.outcomeEventId&&!reply&&!unboundTextOutcome)fail('ROUTER_TASK_OUTCOME_REPLY_STALE')
       const taskId=args.taskId??args.taskDelivery?.taskId
       // 普通调度继续使用事务和执行层校验；独立的新依赖安排须核对当前明确来源。
       const scheduling=tool.name==='resident_task_action'&&args.kind!=='arrange'
       // These event-scoped ledger decisions do not replay Work or a channel send.
-      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record'].includes(tool.name)
-        ||tool.name==='resident_task_close'&&admittedEvents.some(event=>event.id===args.eventId
-          &&event.taskId===taskId&&event.selfCheck?.taskStateGap&&!event.selfCheck?.historicalReview)
+      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record','resident_task_close'].includes(tool.name)
       const localFollowUp=tool.name==='resident_progress_follow_up'
       if(taskId&&!scheduling&&!materialFetch&&!lifecycleRecord&&!localFollowUp){
         const task=await query('task.get',{taskId})
@@ -1252,7 +1252,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         }
         return !distinctAuthenticatedAction&&prior.taskId&&prior.taskId===args.taskId&&prior.kind===args.kind
       }
-      if(unknown.some(sameUnresolvedAction))fail('ROUTER_PRIOR_EFFECT_UNRESOLVED')
+      if(!plainAssistance&&unknown.some(sameUnresolvedAction))fail('ROUTER_PRIOR_EFFECT_UNRESOLVED')
       if(reply)return prepareReply({...args,...reply,conversationId,generation,...args.replyPurpose==='assistance-request'?{unquoted:true}:{preferOutcomeQuote:true}},exec)
       if(tool.name==='resident_router_reply'&&args.replyPurpose==='assistance-request'&&!args.taskDelivery&&!args.teamReview){
         if(args.recipientActorIds?.length!==1)throw routerPreexecutionFailure('ROUTER_ASSISTANCE_AUDIENCE_REQUIRED')
