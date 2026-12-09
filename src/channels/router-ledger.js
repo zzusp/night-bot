@@ -3055,10 +3055,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.inbox-link')return operation(a,()=>{
       const conversation=conversationOf(a),source=sourceOf(a)
       const task=read('tasks',required(a.taskId),true),scope=taskScope(task),origin=read('sources',required(a.originalSourceId),true)
-      const event=sourceMessageEvent(source)
       const closedByRouter=task?.status==='closed'&&task.closeKind==='not-pursuing'
       if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION||scope===a.conversationId
-        ||!task||!origin||!activeChannelSource(source,a.conversationId)||event?.state!=='pending'||event.sharedHold||event.deliveryHold
+        ||!task||!origin||!activeChannelSource(source,a.conversationId)
         ||!activeChannelSource(origin,scope)||origin.version!==a.originalMessageVersion||!task.sourceRefs?.includes(origin.sourceId)
         ||!sourceLinks.all(scope,origin.sourceId,origin.version).some(row=>JSON.parse(row.body).taskId===task.taskId)||origin.actorId!==a.verifiedOriginActorId||task.ownerActorId!==origin.actorId
         ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.control==='cancelled'&&!closedByRouter
@@ -3109,11 +3108,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||settled&&(acceptedEventInput(event,task)||outcomeBinding(task,recordedOutcome,a.conversationId)))
           ||watchId!==undefined&&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===watchId&&item.status==='changed')
           ||event.kind==='router.schedule'&&boundScheduleTask(event,a.conversationId).taskId!==task.taskId))fail('ROUTER_TASK_INPUT_SCOPE')
-        const source=read('sources',required(a.sourceId),true),message=source&&sourceMessageEvent(source)
+        const source=read('sources',required(a.sourceId),true)
         if(!source||source.version!==a.messageVersion||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source)
           ||source.channel==='internal'||selfScope(task)!==a.conversationId
           ||(internal?(source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId):
-            (source.groupId!==a.conversationId||message?.state!=='pending'||message.sharedHold||message.deliveryHold)))
+            source.groupId!==a.conversationId))
           fail('ROUTER_TASK_INPUT_SCOPE')
         if(event&&acceptedEventInput(event,task))return changed({task,status:'already-continued'})
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'

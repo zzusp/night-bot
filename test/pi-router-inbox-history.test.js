@@ -12,7 +12,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  const text='发布清单：PROJ-41、PROJ-42（内部备注 PRIVATE_RELEASE_MARKER）。'
  const at='2026-12-01T08:00:00+08:00', filters={conversation:'发布群',author:'李甲',after:'2026-12-01T00:00:00+08:00',before:'2026-12-02T00:00:00+08:00'}
  const statusPages=[]
- let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked
+ let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked, historicalLink=false
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
   if(tools.includes('task_result')){
@@ -32,7 +32,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
   }
   if(!['question','status-second','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
-  const asks={requestSourceId:source.sourceId,requestMessageVersion:source.version}
+  const asks=id==='question'?{}:{requestSourceId:source.sourceId,requestMessageVersion:source.version}
   if(!last){
    assert.ok(tools.includes('resident_inbox_query'),JSON.stringify({id,tools}))
    assert.ok(requestText(body).some(value=>value.includes('「已完成」「已中断」是执行轮次的事实，不是任务状态')))
@@ -54,7 +54,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     return call('resident_task_lookup_context',{kind:'search',keywords:['发布']})
    }
    if(id==='search-broad')return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:1})
-   return call('resident_inbox_query',{...asks,...filters,...id.startsWith('foreign')?{keyword:'PRIVATE_RELEASE_MARKER'}:{},
+   return call('resident_inbox_query',{...asks,...filters,...id==='question'?{conversation:'release-a'}:{},...id.startsWith('foreign')?{keyword:'PRIVATE_RELEASE_MARKER'}:{},
     ...id==='withdrawn-keyword'?{keyword:'unrelated-keyword'}:{},
     ...id==='missing'?{after:'2026-12-02T00:00:00+08:00',before:'2026-12-03T00:00:00+08:00'}:{},
     ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} })
@@ -114,7 +114,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     knownRef=result.sources[0]
     assert.equal(knownRef.text,text)
     assert.deepEqual(knownRef.taskIds,['release-review','second-release-review'])
-    return call('resident_inbox_query',{...asks,...filters,sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion})
+    return call('resident_inbox_query',{sourceId:knownRef.sourceId})
    }
    assert.equal(result.source.text,text)
    second=source
@@ -123,12 +123,19 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
   }
   if(last==='resident_inbox_link_task'){
    const receipt=JSON.parse(body.messages.at(-1).content)
-   assert.equal(receipt.status,'linked')
    if(id==='status-second'){
     assert.equal(receipt.taskId,'second-release-review')
-    assert.match(receipt.summary,/PROJ-42 仍待验收/u)
+    if(!historicalLink){
+     assert.equal(receipt.status,'linked')
+     assert.match(receipt.summary,/PROJ-42 仍待验收/u)
+     historicalLink=true
+     return call('resident_inbox_link_task',{operationId:'reference-saved-message',sourceId:second.sourceId,messageVersion:second.version,
+      originalSourceId:first.sourceId,originalMessageVersion:first.version,taskId:'second-release-review',relation:'reference'})
+    }
+    assert.equal(receipt.status,'already-linked')
     return call('resident_router_reply',{operationId:'status-second-answer',sourceId:source.sourceId,messageVersion:source.version,text:'还没通过。发布清单第二项 PROJ-42 仍待验收。'})
    }
+   assert.equal(receipt.status,'linked')
    if(!linked){
     linked=receipt
     return call('resident_inbox_link_task',{operationId:'link-second',sourceId:source.sourceId,messageVersion:source.version,

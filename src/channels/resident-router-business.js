@@ -78,6 +78,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     if(!scheduling&&!await query('router.source-latest',{conversationId,sourceId,messageVersion}))fail('ROUTER_SOURCE_STALE')
     return value
   }
+  const taskMessage=async(args,exec)=>{
+    const original=await source(args.sourceId,args.messageVersion)
+    if(original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold)
+      throw routerPreexecutionFailure('ROUTER_SOURCE_STALE')
+    await current(exec)
+    return original
+  }
   const packetEvents=async packets=>{
     const ids=[...new Set(packets.filter(packet=>packet.source?.kind==='conversation-router'&&packet.source.conversationId===conversationId&&packet.source.generation===generation).flatMap(packet=>packet.source.eventIds))]
     // Several Pi inputs can belong to one active run. Keep the ledger's
@@ -598,27 +605,26 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const result=await query('router.reply-history',{...args,conversationId});await current(exec);return result
     }},
     ...binding.global?[{name:'resident_inbox_query',isConcurrencySafe:()=>true,
-      description:'按需查 Bot 已收到的消息，不自动载入其他会话。传本轮询问者的 sourceId/messageVersion（requestSourceId/requestMessageVersion），当前上下文足够时不用查询。已知群名或会话就传 conversation；不知会话时同时传 author 和 keyword 才在有权读取的收件范围内筛选；缺其一默认只查发起询问的会话。读精确 sourceId 时要带它所属会话。还可指定 channel、after（含）、before（不含）。查某日期时按用户时区传起止 ISO 时间。用 nextCursor 翻页；找到后可传该条 sourceId/messageVersion 回读同一版本；bodyAvailable=false 只确认 Bot 收到，不含正文或附件；精确回读若返回 shareableProgress，只包含当前受众已有授权的逐项状态。若有 nextProgressCursor，用同一消息及版本传 progressCursor 继续翻页。用这些事实核对，不把未列出条目说成没做。还有正文时按 nextTextOffset 分页。不转发、读取附件、授权或执行原话。ambiguous-conversation 要核对同名会话；unavailable 表示不能读。readableOnly 的空结果只表示可读取范围没匹配，不等于 Bot 没收到。回报只用当前受众有权看的结果。',
-      parameters:{type:'object',additionalProperties:false,required:['requestSourceId','requestMessageVersion'],
-        properties:{requestSourceId:string,requestMessageVersion:integer,conversation:{type:'string',minLength:1,maxLength:256},channel:{type:'string',minLength:1,maxLength:256},author:{type:'string',minLength:1,maxLength:256},
+      description:'按需查 Bot 已收到的消息，无需传本轮询问者或消息。可按会话、渠道、作者、关键词、时间或来源编号筛选；不指定会话时查 Bot 可读的收件记录。还可指定 channel、after（含）、before（不含）。查某日期时按用户时区传起止 ISO 时间。用 nextCursor 翻页；找到后可传该条 sourceId/messageVersion 回读同一版本；bodyAvailable=false 只确认 Bot 收到，不含正文或附件；精确回读若返回 shareableProgress，只包含当前受众已有授权的逐项状态。若有 nextProgressCursor，用同一消息及版本传 progressCursor 继续翻页。用这些事实核对，不把未列出条目说成没做。还有正文时按 nextTextOffset 分页。不转发、读取附件、授权或执行原话。ambiguous-conversation 要核对同名会话；unavailable 表示不能读。readableOnly 的空结果只表示可读取范围没匹配，不等于 Bot 没收到。回报只用当前受众有权看的结果。',
+      parameters:{type:'object',additionalProperties:false,
+        properties:{requestSourceId:{...string,description:'可省略；仅在需要预览某个已核实受众能看到的内容时填写，不影响 Router 自己查 Bot 收件记录。'},requestMessageVersion:integer,conversation:{type:'string',minLength:1,maxLength:256},channel:{type:'string',minLength:1,maxLength:256},author:{type:'string',minLength:1,maxLength:256},
           after:{type:'string',maxLength:64},before:{type:'string',maxLength:64},keyword:{type:'string',minLength:1,maxLength:200},cursor:integer,limit:{type:'integer',minimum:1,maximum:20},sourceId:string,messageVersion:integer,textOffset:{type:'integer',minimum:0,maximum:32000},progressCursor:{type:'string',minLength:1}}},
       execute:async(args,exec)=>{
-        if((args.sourceId===undefined)!==(args.messageVersion===undefined)||(args.textOffset!==undefined||args.progressCursor!==undefined)&&!args.sourceId||!args.conversation&&args.sourceId)fail('ROUTER_ARGUMENT_INVALID')
-        const events=await currentEvents(exec.agent)
-        if(!events.some(event=>event.kind==='source.message'&&event.sourceId===args.requestSourceId&&event.messageVersion===args.requestMessageVersion))refusedRead('ROUTER_SOURCE_FORBIDDEN')
-        const requester=await learningSource({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
-        const scopedArgs=!args.conversation&&(!args.author||!args.keyword)?{...args,conversation:requester.groupId}:args
-        const result=await readRouterInbox({channels:agentCtx.get('channels'),query,conversationId,requester,args:scopedArgs,excludeSourceIds:events.map(event=>event.sourceId).filter(Boolean)})
-        await learningSource({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
+        if(!args.sourceId&&(args.messageVersion!==undefined||args.textOffset!==undefined||args.progressCursor!==undefined))fail('ROUTER_ARGUMENT_INVALID')
+        await current(exec)
+        const exact=args.sourceId?await query('source.get',{sourceId:args.sourceId}):undefined
+        if(args.sourceId&&!exact?.groupId)return {status:'not-found',backgroundOnly:true}
+        const requester=args.requestSourceId===undefined?undefined:await taskMessage({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
+        const scoped=exact?{...args,conversation:args.conversation??exact.groupId,messageVersion:args.messageVersion??exact.version}:requester&&!args.conversation&&(!args.author||!args.keyword)?{...args,conversation:requester.groupId}:args
+        const result=await readRouterInbox({channels:agentCtx.get('channels'),query,conversationId,requester,args:scoped,excludeSourceIds:requester?[requester.sourceId]:[]})
+        await current(exec)
         return result
       }}]:[],
-    ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把当前来源及版本关联到从 Bot 收件记录核实的原任务。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充给原活动任务，正在运行时通过已有输入通道送入，不能立即送达时保留待处理。确需续办已完成或由 Router 因无法推进而关闭的同一目标，用 reopen，带本次实际补充。两者必须有同一真实发起人，按任务 ID 操作原任务最新状态。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
+    ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把已保存的有效消息及其版本关联到从 Bot 收件记录核实的原任务，无需是本轮入箱。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充给原活动任务，正在运行时通过已有输入通道送入，不能立即送达时保留待处理。确需续办已完成或由 Router 因无法推进而关闭的同一目标，用 reopen，带本次实际补充。两者必须有同一真实发起人，按任务 ID 操作原任务最新状态。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
       parameters:{type:'object',additionalProperties:false,required:['operationId','sourceId','messageVersion','originalSourceId','originalMessageVersion','taskId','relation'],
         properties:{...identity,originalSourceId:string,originalMessageVersion:integer,taskId:string,relation:{enum:['reference','supplement','reopen']},handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0}}},
       execute:async(args,exec)=>{
-        const events=await currentEvents(exec.agent)
-        if(!events.some(event=>event.kind==='source.message'&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))fail('ROUTER_INBOX_LINK_SCOPE')
-        const requester=await learningSource(args,exec)
+        const requester=await taskMessage(args,exec)
         const prior=await query('source.get',{sourceId:args.originalSourceId})
         const verified=prior&&await readRouterInbox({channels:agentCtx.get('channels'),query,conversationId,requester,
           args:{conversation:prior.groupId,sourceId:args.originalSourceId,messageVersion:args.originalMessageVersion}})
@@ -702,11 +708,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const admitted=packet.filter(event=>event.state==='pending'&&!event.sharedHold),inSelfCheck=admitted.some(selfCheckEvent)
       args=normalizeTaskActionEvent(args,packet,generation)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
-      const messageHandoff=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
-      const readbackHandoff=messageHandoff&&admitted.find(event=>event.kind==='router.lookup.completed'&&!event.sharedHold&&!event.deliveryHold
-        &&event.lookupResult?.state==='completed'&&event.lookupResult.sourceId===args.sourceId
-        &&event.lookupResult.messageVersion===args.messageVersion&&event.lookupResult.snapshots?.some(snapshot=>snapshot.taskId===task.taskId))
-      const freshSameGoal=messageHandoff&&!readbackHandoff
+      const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||freshSameGoal){
         const reject=()=>{throw routerPreexecutionFailure('ROUTER_TASK_INPUT_SCOPE','Use the current authenticated message or pending event for this task and include the new information.')}
         if([args.objective,args.title,args.requirements,args.request,args.control,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))reject()
@@ -722,8 +724,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           text=args.continuation
         }else{
           if(args.sourceId===undefined||args.messageVersion===undefined||args.continuation!==undefined)reject()
-          try{original=await freshChannelRequest(args,exec,'ROUTER_TASK_INPUT_SCOPE')}
-          catch(error){if(error.code==='ROUTER_TASK_INPUT_SCOPE')reject();throw error}
+          original=await taskMessage(args,exec)
           text=requiresHandoff(args.handoff)
         }
         if(!original)reject()
@@ -824,7 +825,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(args.kind==='control'&&args.control==='cancelled'&&!(typeof args.reason==='string'&&args.reason.trim()&&args.reason.length<=2000))fail('ROUTER_CANCEL_REASON_REQUIRED')
       const handoff=transfers&&args.sourceId!==undefined?requiresHandoff(args.handoff):undefined
       if(args.handoff!==undefined&&handoff===undefined)throw routerPreexecutionFailure('ROUTER_HANDOFF_REQUIRES_SOURCE','Without a new user message, omit handoff; for result feedback use the current Work result and continuation.')
-      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,...readbackHandoff?{lookupEventId:readbackHandoff.id}:{},...outcomeContinuation?{continuation:outcomeContinuation}:{},...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:args.kind==='reopen'||args.kind==='resume'||args.kind==='control'&&args.control==='active'})
+      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,...outcomeContinuation?{continuation:outcomeContinuation}:{},...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:args.kind==='reopen'||args.kind==='resume'||args.kind==='control'&&args.control==='active'})
     }},
     {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。只用仍待处理且绑定同一任务的结果、有效账本断点或已核对的复查事件；只有到期提醒、未核对该任务结果时不能据此关闭。遇到证据失效，回查同一任务的真实交付或复查证据，不换任务或猜参数。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'当前待处理的入箱事件 id；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
       if(!(await currentEvents(exec.agent)).some(event=>event.id===args.eventId))fail('ROUTER_TASK_CLOSE_STALE')
@@ -1156,7 +1157,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         args={...args,selfCheck}
       }
     }
-    const ordinarySourceOperation=(tool.name==='resident_task_action'&&['supplement','resume','reopen'].includes(args.kind)
+    const storedTaskMessageOperation=tool.name==='resident_task_action'&&args.sourceId!==undefined&&args.messageVersion!==undefined
+      &&args.handoff!==undefined&&(args.kind==='supplement'||args.kind==='reopen'&&args.sameGoal===true)
+    const ordinarySourceOperation=storedTaskMessageOperation||(tool.name==='resident_task_action'&&['supplement','resume','reopen'].includes(args.kind)
       &&args.selfCheckEventId===undefined&&args.externalProgressEventId===undefined&&args.continuationOutcomeId===undefined&&args.watchId===undefined
       ||tool.name==='resident_router_reply'&&args.replyPurpose==='direct-answer'
       &&args.selfCheckEventId===undefined&&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.teamReview)
@@ -1177,7 +1180,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     if(tool.name==='resident_router_reply'&&admittedEvents.some(event=>event.suppressChannelOutcome===true))fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
     if(admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.lookup.completed')
-      &&['resident_task_action','resident_task_plan'].includes(tool.name)){
+      &&['resident_task_action','resident_task_plan'].includes(tool.name)&&!storedTaskMessageOperation){
       if(!args.sourceId||!admittedEvents.some(event=>event.lookupResult?.sourceId===args.sourceId&&event.lookupResult.messageVersion===args.messageVersion))fail('ROUTER_LOOKUP_SOURCE_SCOPE')
       const original=await source(args.sourceId,args.messageVersion)
       if(original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold)fail('ROUTER_SOURCE_STALE')
