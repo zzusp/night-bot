@@ -822,7 +822,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return routerTaskReceipt(await command('router.task-close',{conversationId,generation,...intent,
         useCurrentTask:true,operationId:residentOperationId(conversationId,'task-closed:'+args.eventId+':'+args.taskId)}))
     }},
-    {name:'resident_task_delivered',description:'Router 确认原目标已经达成并登记交付。使用同一任务保存的结果、核对或用户确认事件，不要求该事件还在待处理或出现在这一轮。需要回报时先核对实际送达；只发进展不等于交付。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:{...string,description:'同一任务已保存的 Router 事件 ID（不是 taskEventId）。'},taskId:string,completionCommandId:{...string,description:'以自检或用户确认登记时，提供该任务结果的 commandId。'}}},execute:async(args,exec)=>{
+    {name:'resident_task_delivered',description:'Router 确认原目标已经达成并登记交付。使用同一任务保存的结果、核对或用户确认事件，不要求该事件还在待处理或出现在这一轮。需要回报时先核对实际送达；只发进展不等于交付。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:{...string,description:'同一任务已保存的入箱行 id，不是 taskEventId，不要借用另一任务的事件。'},taskId:string,completionCommandId:{...string,description:'以自检或用户确认登记时，提供该任务结果的 commandId。'}}},execute:async(args,exec)=>{
       await current(exec)
       return routerTaskReceipt(await command('router.task-delivered',{conversationId,generation,...args,
         operationId:residentOperationId(conversationId,'goal-delivered:'+args.eventId+':'+args.taskId)}))

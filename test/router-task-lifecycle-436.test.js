@@ -293,7 +293,7 @@ test('Router closes an internal investigation with its actual result without clo
    const delivery=schema('resident_task_delivered'),close=schema('resident_task_close')
    assert.doesNotMatch(delivery.description,/小时轻量扫账/)
    assert.deepEqual(delivery.parameters.required,['eventId','taskId'])
-   assert.match(delivery.parameters.properties.eventId.description,/当前入箱行的 id.*不是 taskEventId.*不要借用另一任务/)
+   assert.match(delivery.parameters.properties.eventId.description,/同一任务已保存的入箱行 id.*不是 taskEventId.*不要借用另一任务/)
    assert.ok(!delivery.parameters.required.includes('completionCommandId'))
    assert.match(close.description,/只有到期提醒.*不能据此关闭/)
    assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])

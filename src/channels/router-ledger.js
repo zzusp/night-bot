@@ -2179,6 +2179,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||task.metadata?.internalReview||task.metadata?.progressReassessment
           ||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||row?.conversationId!==a.conversationId
           ||row.sharedHold||row.deliveryHold
+          ||row.selfCheck?.taskReminder?.readOnlyOperatorCheck||row.selfCheck?.taskReminderReview?.readOnlyOperatorCheck
           ||!(fromSource||fromReview||fromCheck||row.kind==='router.external-progress.completed'&&externalEvidence(row).reassessment?.taskId===task.taskId
             &&externalEvidence(row).reassessment.canContinue||event?.kind==='task.completed'&&outcomeBinding(task,event,a.conversationId)))
           fail('ROUTER_TASK_DELIVERY_STALE')
