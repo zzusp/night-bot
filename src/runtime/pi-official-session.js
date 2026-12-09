@@ -70,7 +70,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   toolBatchGuard=bindPiToolCallBatchGuard(session)
   if(resolved.requestImageLimitsFor)imageBudget=bindPiRequestImageBudget({session,getLimits:resolved.requestImageLimitsFor})
   const stream=session.agent.streamFunction
-  const onContextMeasurement=deferRouterTools?sample=>captureRouterRequestUsage(session,sample):undefined
+  const onContextMeasurement=(deferRouterTools||store.header.agentPreset==='night-bot-task')?sample=>captureRouterRequestUsage(session,sample):undefined
   session.agent.streamFunction=(model,request,options)=>{
    const configured=resolved.requestOptions??{}
    // Pi clamps output to its remaining context budget before dispatch. A lower

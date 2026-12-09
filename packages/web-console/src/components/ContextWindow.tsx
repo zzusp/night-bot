@@ -7,12 +7,12 @@ const unavailableDetails = {
   'not-loaded': '当前进程尚未加载此 Router；加载完成后会自动更新。',
   'awaiting-model-usage': '上下文刚压缩，等待下一次有效的模型响应。',
 };
-export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; modelWindow?: number; requestAt?: string; providerInput?: {tokens: number; at: string; sameRequest: boolean}; overflow?: {tokens: number; limit: number}; categories?: {key: string; tokens: number}[]};
+export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; modelWindow?: number; requestAt?: string; providerInput?: {tokens: number; at: string; sameRequest: boolean}; overflow?: {tokens: number; limit: number}; lastOverflow?: {tokens: number; limit: number; estimatedInputTokens: number; at: string}; categories?: {key: string; tokens: number}[]};
 const compact = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
 
 export function ContextWindow({snapshot, loading, task = false}: {snapshot?: ContextWindowSnapshot; loading: boolean; task?: boolean}) {
   const total = snapshot?.tokens, window = snapshot?.contextWindow;
-  const request = !task && snapshot?.basis === 'router-request-estimate';
+  const request = snapshot?.basis === 'router-request-estimate' || snapshot?.basis === 'work-request-estimate';
   const provider = snapshot?.providerInput;
   const clock = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false});
   const committed = task && snapshot?.basis === 'pi-committed-context-estimate';
@@ -44,6 +44,7 @@ export function ContextWindow({snapshot, loading, task = false}: {snapshot?: Con
     {valid && request && <div className="context-window-measurements">
       {snapshot.requestAt && <small className="context-window-estimate">最近请求估算 · {clock(snapshot.requestAt)}</small>}
       {provider && <small className="context-window-estimate" title={`${provider.tokens.toLocaleString('zh-CN')} tokens`}>{provider.sameRequest ? '本次供应商实际输入' : '上一成功请求实际输入'}：{compact(provider.tokens)} · {clock(provider.at)}</small>}
+      {!snapshot.overflow && snapshot.lastOverflow && <small className="context-window-estimate" title={`${snapshot.lastOverflow.estimatedInputTokens.toLocaleString('zh-CN')} / ${snapshot.lastOverflow.tokens.toLocaleString('zh-CN')} / ${snapshot.lastOverflow.limit.toLocaleString('zh-CN')} tokens`}>上次供应商拒绝：当次估算 {compact(snapshot.lastOverflow.estimatedInputTokens)}，实报 {compact(snapshot.lastOverflow.tokens)} / {compact(snapshot.lastOverflow.limit)} · {clock(snapshot.lastOverflow.at)}</small>}
       {snapshot.overflow && <small className="context-window-estimate" title={`${snapshot.overflow.tokens.toLocaleString('zh-CN')} / ${snapshot.overflow.limit.toLocaleString('zh-CN')} tokens`}>供应商拒绝：{compact(snapshot.overflow.tokens)} / {compact(snapshot.overflow.limit)}</small>}
     </div>}
     {valid && committed && <p className="rail-empty">已保存上下文估算{snapshot.windowBasis === 'current-model-config' ? ' · 上限按当前模型配置' : ' · 未知窗口上限'}</p>}
