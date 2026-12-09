@@ -141,3 +141,12 @@ test('active lookup reports incomplete history without exposing continuation tar
  assert.deepEqual(result(message).olderEvidenceTaskIds,['task'])
  assert.ok(sameRouterPacket(packet,routerPacketViews(row,[event])[0]))
 })
+
+test('channel notices do not claim a platform sender or grant authority',()=>{
+ for(const kind of ['recall','reaction']){
+  const event={id:'notice',kind:'source.message',channelNotice:{kind,text:'Notice',occurredAt:'2026-12-09T00:00:00Z',sender:'Wrong sender',authorization:true}}
+  const view=routerModelEvent(event)
+  assert.deepEqual(view.channelNotice,{kind,text:'Notice',occurredAt:'2026-12-09T00:00:00Z',authorization:false})
+  assert.equal(view.sourceId,undefined)
+ }
+})
