@@ -3409,6 +3409,53 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  assert.equal(continued.length,0)
 })
 
+test('mixed Router batch returns an actionable result for a historical self-check, without another lookup',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const old={id:'old-check',kind:'router.self-check',taskId:'previous',state:'consumed',selfCheck:{taskIds:['previous']}}
+ const current={id:'new-inspection',kind:'task.inspection',taskId:'next',state:'pending'}
+ const operations=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'
+     ?[old,current].filter(event=>args.eventIds.includes(event.id)):kind==='router.rotations'?[]:null,
+   command:async (...args)=>{operations.push(args)},
+   startSelfCheck:async (...args)=>{operations.push(args)},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[current.id]}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ for(const [name,args] of [['resident_self_check_tasks',{}],['resident_self_check_review',{taskIds:[old.taskId],mode:'summary'}]]){
+   const result=await registered.get(name).execute({eventId:old.id,...args},exec)
+   assert.equal(result.status,'not-executed')
+   assert.match(result.reason,/resident_task_query/)
+ }
+ assert.deepEqual(operations,[])
+})
+
+test('mixed Router batch accepts a scoped ledger gap resume with a reason and control(active) alias',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const task={taskId:'a',groupId:'room',status:'active',control:'active',drained:true,requirementRevision:5,controlRevision:7,contextRevision:2}
+ const event={id:'gap',kind:'router.self-check',state:'pending',taskId:task.taskId,
+   selfCheck:{taskIds:[task.taskId],taskStateGap:{taskId:task.taskId,reason:'missing-task-disposition'}}}
+ const actions=[]
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+   query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?[event]
+     :kind==='router.rotations'?[]:kind==='task.get'?{...task,taskId:args.taskId}:null,
+   continueStandaloneSelfCheck:async args=>{actions.push(args);return {result:{task,wakeId:'resumed'}}},
+ })
+ const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
+ const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
+ const run=extra=>registered.get('resident_task_action').execute({operationId:'resume-a',taskId:task.taskId,reason:'Work stopped after Host restart',...extra},exec)
+ await run({kind:'control',control:'active'})
+ await run({kind:'resume',selfCheckEventId:event.id})
+ assert.deepEqual(actions.map(({kind,eventId,taskId,useCurrentTask})=>({kind,eventId,taskId,useCurrentTask})),
+   Array(2).fill({kind:'resume',eventId:event.id,taskId:task.taskId,useCurrentTask:true}))
+ await assert.rejects(run({kind:'control',control:'paused'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await assert.rejects(run({kind:'resume',selfCheckEventId:'old-gap'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
+ await assert.rejects(run({kind:'control',control:'active',taskId:'foreign'}),/ROUTER_SELF_CHECK_SCOPE/)
+ assert.equal(actions.length,2)
+})
+
 test('mixed Router batch resumes the original Work on new permission evidence before replying',{timeout:nativeTestTimeout(45000)},async t=>{
  const taskId='original-document-review',serviceGoal='Read the uploaded document',fresh='The document download permission has now been enabled.'
  let originalSession,runs=0,prior;
