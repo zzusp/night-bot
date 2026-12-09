@@ -836,3 +836,16 @@ test('a missing assistance notice wakes original Work and only the new outcome c
  assert.equal((await h.query('router.batch-events',{conversationId:scope,eventIds:[gapId]}))[0].state,'consumed')
  assert.equal((await h.query('task.get',{taskId})).sessionId,sessionId)
 })
+
+test('web task views show internally settled reviews as closed, not delivered or unhandled', () => {
+ const unfinished={taskId:'r',status:'completed',state:'completed',control:'active',completion:{at:'2026-12-09T04:00:00Z'}}
+ const closed={...unfinished,completion:{...unfinished.completion,internalSettledAt:'2026-12-09T04:03:00Z'}}
+ const delivered={...unfinished,completion:{...unfinished.completion,goalDeliveredAt:'2026-12-09T04:04:00Z'}}
+ for(const view of [taskSummaryView,taskView]){
+  assert.equal(view(closed).state,'closed')
+  assert.equal(view(unfinished).state,'completed')
+  assert.equal(view(delivered).state,'delivered')
+ }
+ assert.equal(closed.status,'completed')
+ assert.equal(taskView(closed).closedAt,closed.completion.internalSettledAt)
+})

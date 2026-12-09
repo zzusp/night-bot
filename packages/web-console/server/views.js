@@ -61,7 +61,8 @@ function webTaskState(task) {
   if (task.state==='closed'||task.state==='cancelled'||projectTaskClosure(task).status==='closed')return 'closed'
   const state = task.state ?? (task.status === 'completed' ? 'completed'
     : task.control === 'paused' ? 'paused' : task.sessionFailure?.code === 'TASK_SESSION_DRAIN_FAILED' ? 'interrupted' : 'inactive')
-  return state === 'completed' && task.completion?.goalDeliveredAt ? 'delivered' : state
+  if(state!=='completed')return state
+  return task.completion?.goalDeliveredAt ? 'delivered' : task.completion?.internalSettledAt ? 'closed' : state
 }
 
 export function taskSummaryView(task, secrets = []) {
@@ -75,6 +76,8 @@ export function taskSummaryView(task, secrets = []) {
 const workRoles = new Set(['development','verification','investigation','general'])
 export function taskView(task, secrets = []) {
   task=projectTaskClosure(task)
+  const state=webTaskState(task)
+  const closedAt=task.closedAt??(state==='closed'?task.completion?.internalSettledAt:undefined)
   const work=task.metadata?.work
   const role=workRoles.has(work?.role)?work.role:undefined
   return {
@@ -89,7 +92,7 @@ export function taskView(task, secrets = []) {
     ...(task.pendingFollowUp === true ? {pendingFollowUp:true,
       ...(task.followUpPlan ? {followUpPlan:displayFields(task.followUpPlan,['action','owner','expectedAt','estimated','waitingFor'],secrets)} : {}),
     } : {}),
-    ...displayFields({...task,state:webTaskState(task)}, ['taskId', 'title', 'objective', 'request', 'state', 'status', 'controlState', 'createdAt', 'updatedAt', 'archivedAt', 'requirementRevision', 'controlRevision', 'closeReason', 'closeKind', 'closedAt', 'waitingReason'], secrets),
+    ...displayFields({...task,state,closedAt}, ['taskId', 'title', 'objective', 'request', 'state', 'status', 'controlState', 'createdAt', 'updatedAt', 'archivedAt', 'requirementRevision', 'controlRevision', 'closeReason', 'closeKind', 'closedAt', 'waitingReason'], secrets),
     ...(task.milestone ? {milestone:{...pick(task.milestone,['state','waitForDelivery','deliveredAt','reachedAt']),...displayFields(task.milestone,['trigger','text'],secrets)}} : {}),
     ...(task.result ? {result: resultView(task.result, secrets)} : {}),
     ...(task.session ? {session: pick(task.session, ['role', 'sessionId', 'sessionBound', 'status'])} : {}),
