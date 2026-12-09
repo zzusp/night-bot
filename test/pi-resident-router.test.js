@@ -111,23 +111,31 @@ test('historical conversation task questions reach the original requester and re
   t.diagnostic(JSON.stringify({case:'legacy-requester-routing',defaultRequester:true,currentQuestionAndAudienceFieldsAbsent:true,requesterSourcePreserved:true,requesterWebCasResumeSameSession:true,realVendorExecuted:false}))
 })
 
-test('Router sends an authenticated assistance request without a task outcome',{timeout:nativeTestTimeout(30000)},async t=>{
+for(const held of [false,true])test(`Router sends an authenticated assistance request without a task outcome (historical hold: ${held})`,{timeout:nativeTestTimeout(30000)},async t=>{
+  let sourceId
+  let attempts=0
   const h=await residentRouterHost(t,async body=>{
     const batch=requestEnvelope(body,'Router 请求：')
     if(!batch)return {text:'Done'}
     const event=batch.events.find(row=>row.source)
     if(!event)return {text:'Done'}
+    sourceId=event.source.sourceId
     const last=body.messages.at(-1)
     if(last?.role==='tool'){
       assert.doesNotMatch(JSON.stringify(last.content),/Not executed|Effect unknown|Error:/)
-      return {text:'Done'}
+      if(attempts===2)return {text:'Done'}
     }
+    attempts++
     return {tool:'resident_router_reply',args:{operationId:'ask-directly',sourceId:event.source.sourceId,messageVersion:event.source.version,
       replyPurpose:'assistance-request',recipientActorIds:[event.source.actorId],text:'Please provide the export job number.'}}
-  },{config:{globalRouter:true},strictModelDecisions:true})
+  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,query:async q=>{
+    const value=await store.query(q)
+    return held&&sourceId&&q.kind==='router.rotations'?[...value,{id:'old-unknown',recovery:{unknownSourceIds:[sourceId]}}]:value
+  }})})
   await h.receive(channelMessage('ask-for-help',{text:'Ask me here for the export job number.'}))
   await h.service.whenIdle()
-  assert.equal(h.sent.length,1)
+  assert.equal(attempts,2)
+  assert.equal(h.sent.length,1,'retrying the same action uses the existing outbox receipt')
   const notice=(await h.query('notification.list')).find(n=>n.payload.replyPurpose==='assistance-request')
   assert.ok(notice)
   assert.equal(notice.payload.completionBinding,undefined)

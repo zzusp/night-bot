@@ -2235,6 +2235,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           &&waitReviewAvailable(task,follow,new Date().toISOString())
           &&(snap&&lookup?.state==='completed'&&lookup.conversationId===a.conversationId&&lookup.taskIds.includes(a.taskId)&&(!waitVersion&&!lookup.reviewEvidence||lookup.reviewEvidence?.some(samePlan))
             ||row?.kind==='router.self-check'&&row.selfCheck?.taskIds?.includes(a.taskId)&&row.selfCheckPageWork?.some(samePlan))
+        const currentDecision=a.useCurrentTask===true&&row?.state==='pending'&&(row?.taskId===a.taskId||!!snap
+          ||row?.selfCheck?.taskIds?.includes(a.taskId)||row?.schedule?.targetTaskId===a.taskId)
         const gap=row?.selfCheck?.taskStateGap
         const currentGap=gap?.taskId===a.taskId&&taskStateGap(task,Date.now())
         const gapDisposition=currentGap&&currentGap.reason===gap.reason&&currentGap.reason!=='held-current-result'
@@ -2253,8 +2255,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const requestedVersion=a.useCurrentTask===true?version:a.taskVersion
         if(!selfCheckReviewCandidate(task)||selfScope(task)!==a.conversationId||!task.drained||task.recovering
           ||row?.conversationId!==a.conversationId||row.sharedHold||row.deliveryHold
-          ||pendingTaskOutcome(task,a.conversationId).some(item=>item.sharedHold||item.deliveryHold)
-          ||!(gapDisposition||currentDisposition||matchingReview||reviewedPage||originalResult||isCurrentInternalResult)||!Array.isArray(requestedVersion)||requestedVersion.length!==3
+          ||!currentDecision&&(pendingTaskOutcome(task,a.conversationId).some(item=>item.sharedHold||item.deliveryHold)
+            ||!(gapDisposition||currentDisposition||matchingReview||reviewedPage||originalResult||isCurrentInternalResult))
+          ||!Array.isArray(requestedVersion)||requestedVersion.length!==3
           ||!version.every((part,i)=>requestedVersion[i]===part)||typeof a.reason!=='string'||!a.reason.trim()||a.reason.length>1024)
           fail('ROUTER_TASK_CLOSE_STALE')
         const pending=blockers(task.taskId)

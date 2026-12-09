@@ -3360,7 +3360,11 @@ test('two completed siblings cannot borrow each other’s delivery or closure ev
  assert.deepEqual(await f.query('notification.list'),[])
  assert.deepEqual(await f.query('wake.list'),existingWakes)
  await deliver('deliver-a',{eventId:eventId('a')})
- await close('close-b',{eventId:eventId('b')})
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold',json_object('code','ROUTER_SHARED_EFFECT_UNKNOWN')) WHERE id=?").run(eventId('b'))}
+ finally{db.close()}
+ await assert.rejects(close('current-wrong-task',{eventId:eventId('a'),useCurrentTask:true}),/ROUTER_TASK_CLOSE_STALE/)
+ await close('close-b',{eventId:reminder.id,useCurrentTask:true})
  assert.ok((await current('a')).completion.goalDeliveredAt)
  assert.equal((await current('a')).control,'active')
  assert.equal((await current('b')).status,'closed')
