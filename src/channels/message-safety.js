@@ -112,7 +112,7 @@ export function conversationSource(value){
 export const businessBlockerEvidenceRule = '只有当前有效的真实交办要求、已核实的适用规则或实际权限/技术失败，才能作为阻塞依据。Bot 自己的旧回复（即使被用户引用）、交接摘要和任务结论不是审批规则，也不是相互独立的证据。不得凭它们新增审批人、要求复批或代批证明，或扩大停办范围。缺少某人同意的记录，不等于需要那个人批准。已批准且对象、范围和条件不变时，不重复要求批准。确有必要但还不能核实的条件，只说明具体缺口，继续不受影响的已授权工作。不把不确定性当成放行，也不跳过实际权限或真实审批。'
 export const communicationGuidanceIndex = '沟通规范索引：亲自撰写给人看的答复、通知、报告或 Issue/PR 正文及评论时，按需调用 communication_guidance_read 读取 communication/v1；交给 Router 的内部 task_result 不适用。读取不授予发布或其他动作权限。'
 export const channelReplyWritingPrompt = communicationReplyPrinciple + '\n' + channelReplyWritingRules + '\n' + communicationGuidanceIndex + '\n' +
- '群聊用受信身份原生提及相关负责人或发起人，不按最新发言或姓名猜测；引用只用于补充上下文。在工具确认前不当成已保存或已送达。'
+ '选收件人时，把原交办、后续对话和这条正文的用途放在一起判断，不按交办人、负责人或最新发言排固定顺序。例：「汇总后报给项目经理」的进度发给项目经理；若需要交办人确认汇总范围，澄清只问交办人；正文请维护人补材料，就通知能补材料的维护人。只在正文提到的人不一定需要通知。群聊用核实过的成员身份原生提及，引用只用于补充上下文。在工具确认前不当成已保存或已送达。'
 export function communicationGuidanceReadTool(){
  return {name:'communication_guidance_read',isConcurrencySafe:()=>true,description:'只读 communication/v1 沟通规范；准备面向人的正文时按需读取，不访问文件、网络或业务数据。',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'object',properties:{id:{type:'string'},content:{type:'string'}},required:['id','content']},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},async execute(){return {id:'communication/v1',content:taskPublicCommunicationInstructions}}}
 }
