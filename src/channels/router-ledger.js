@@ -3076,7 +3076,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const task=read('tasks',required(a.taskId),true),scope=taskScope(task),origin=read('sources',required(a.originalSourceId),true)
       const sourceEvent=source&&sourceMessageEvent(source)
       const closedByRouter=task?.status==='closed'&&task.closeKind==='not-pursuing'
-      if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION
+      if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION||scope===a.conversationId&&a.relation!=='reference'
         ||!task||!origin||!activeChannelSource(source,a.conversationId)||sourceEvent?.sharedHold||sourceEvent?.deliveryHold
         ||!activeChannelSource(origin,scope)||origin.version!==a.originalMessageVersion||!task.sourceRefs?.includes(origin.sourceId)
         ||!sourceLinks.all(scope,origin.sourceId,origin.version).some(row=>JSON.parse(row.body).taskId===task.taskId)||origin.actorId!==a.verifiedOriginActorId||task.ownerActorId!==origin.actorId
