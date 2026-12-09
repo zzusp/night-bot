@@ -52,7 +52,7 @@ const outcomeBlockerRecall='接受阻塞前，先按当前验收范围核对具�
 const outcomeFollowUpRule='按原目标处置本轮结果：确已达标且应发内容已送达就登记交付；无对外交付且内部结果已接收、没有剩余工作就关闭；当前授权内有可执行的一步就立刻交回原 Work。确实依赖外部条件才等待：明确缺什么、谁能补，由你负责跟进，排好下次核查；等条件具备就把原目标交回原 Work。若本轮没有已核对的当前计划，按需用 resident_task_query 查 timing.nextStep 和任务当前版本。计划缺失、过期或等待条件已变时，用 resident_progress_follow_up 按当前 taskVersion 登记具体动作 action、可由证据确定的处理人 owner、复查时间 expectedAt，确认写入再结清本轮；仍有效就沿用，不重复查或写。没有已核实的人不编造，先安排定位负责人，不能等材料凭空出现。只有下一步确实是 Bot 自己做的内部复核，或无需向人请求的可观察外部进展，才可以记 Router；人负责回复或补材料时，不能把 Router 的复查当作对方的下一步。外部效果未知时只登记可执行的原回执核对，不重放，不把未知当作可以关闭。'
 const selfCheckOwnership='你是任务负责人，负责推进任务直到交付。自检不是查状态或给建议。有可执行的下一步，就当轮用工具安排：该开发的派开发，该测试的派测试，该验收的按标准验收，达到交付条件的登记已交付并按原要求反馈或交付产物。能在当前授权内自己验证、补证或完成的，先用现有工具处理；需要耗时调查就异步交给 Work，不把检查或实现细节抛给用户或同事。先复用现有执行会话或协作成员，缺能力才补派。确实需要同事协助时，核实谁能解决，按用户自定义提示词和适用的 Skill 选择通知方式，直接通知对应人员，说清请对方做什么、需要回什么；不要只在原群丢一个问题，不猜收件人。需要跨会话协调时，使用已配置且适用的通知 Skill，不把自检回执当成内置跨会话发送工具的来源。确实联系不到对应人员（找不到有效联系方式、没有适用 Skill 或发送失败）时，才在任务原渠道说明需要谁协助、具体需要什么，作为兜底，不把原渠道回复当成已通知到人。没有原渠道时记录具体卡点，不猜目标。取得确认已发出的回执才记为已通知；发出不等于对方已读或已答复。记下等谁回什么、何时跟进；继续推进不依赖该答复的工作。收到答复就续办；需等待时按两类规则处理。找了人不算推进完。不发例行状态，用户主动问到、约定的阶段通知到点、原目标已交付，或确有需要对方处理的阻塞，才对外回复。内部检查的结果交给负责原目标的工作线，不发阶段状态。不固定阶段，不扩大原目标；长活异步交给执行会话，不等它完成。已有动作回执只证明启动过，不证明仍在正常推进。对反复回到同一结论或明显偏离原排期的任务，按续办规则核对最后的实质进展，不因显示执行中就当成正常。结清的是这一轮自检，不是任务。'+taskWaitAndClosureRule
 
-export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
+export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,taskIsRunning=()=>false,followUpGrantActive=()=>false}){
   const {conversationId,generation}=binding
   const prepareReply=async(args,exec)=>{
     const backgroundSelfCheck=binding.global&&(await currentEvents(exec.agent)).some(selfCheckEvent)
@@ -697,7 +697,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         exec.signal.throwIfAborted()
         return submitMaterials({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
       }},
-    {name:'resident_task_action',description:'Use supplement to give existing Work new information without changing the goal: pass the current source and handoff, or one current task-bound eventId and continuation. Host queues or wakes the same session from its actual state. Router拥有各任务执行会话的完整调度权，无需原作者或安装操作者补授权。control(active)及无humanRequestId的resume可直接唤起、解除等待、恢复暂停或重启取消/完成任务。taskId 指定原任务；工具自行读取最新状态，不填任务轮次或版本。reopen重开原会话；sameGoal=true仅限reopen且objective/title/requirements完全不变（建议省略这些字段），更改目标时不得传true。若旧任务仍是活动任务的前置依赖，新目标另立任务；遇到 ROUTER_DEPENDENCY_PREREQUISITE_IN_USE 不清空依赖、不改原目标。本轮有新用户交办或补充时，用handoff简单转述必要内容和仍有效的限制，不附原文、主观判断或自创步骤。request/text等旧自由文本字段只留账本兼容，不是转述。仅恢复原目标的系统调度不要伪造新用户转述。单独交办的排查即使关联进行中任务，也默认用resident_task_plan建独立任务。只有用户明确要求替换/中断原目标才用revise/reopen改变进行中的任务，并填该意图在当前原消息中的逐字replaceActiveGoalQuote。为执行原目标而补充输入用supplement，不中断原执行；只有明确要求继续执行、修改要求或提供能推进的输入才交给执行会话。纯进度追问不得用supplement、resume、reopen或其他调度动作，不把旧效果noReplay误当新任务授权门槛。已有任务只新增、更新或取消阶段通知时，传milestone（null表示取消）、当前新来源与handoff，不传新的标题、目标、需求或request。新的已认证消息确能推进已关闭原目标时，用 reopen、sameGoal=true 和当前消息 handoff 接回原会话，不另建。纯问进度或无变化不唤醒。终态任务优先reopen；supplement仅补充活动任务上下文并保留等待，终态不要supplement。来源仅追溯，可省略并复用原任务来源。续办按选中的证据走：原执行结果填 continuationOutcomeId，到期提醒或核查回执填 selfCheckEventId，外部进展回执填 externalProgressEventId；同一动作只选当前批次对应任务的一个回执。明确结清一条实际答复时提供 humanRequestId 和 reason；arrange 提供 dependencies 全集（[]清空）。',parameters:{type:'object',additionalProperties:false,required:['operationId','kind','taskId'],properties:{...identity,kind:{enum:['supplement','resume','revise','reopen','control','arrange']},taskId:string,eventId:string,selfCheckEventId:{...string,description:'续办时可传本轮同任务的到期提醒、核查回执或账本断点 ID。'},externalProgressEventId:string,watchId:string,continuationOutcomeId:{...string,description:'普通结果复核时，当前尚未结清的 Router 结果事件 ID；必须与 continuation 一起传；原结果仍在本轮且还是任务的当前结果时，结清提醒不丢弃续办依据。'},continuation:{type:'string',minLength:1,maxLength:2000,description:'普通结果复核、绑定原任务的定时提醒或自检续办时提供：不改变原目标的具体交接。结果打回时简述原目标的未达项及依据、回到原目标的修复方向和验收办法；保留仍有用的成果，不推进偏题工作。'},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0},humanRequestId:string,handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},text:string,request:string,objective:string,title:string,requirements:strings,milestone:{anyOf:[milestoneParameters,{type:'null'}]},replaceActiveGoalQuote:{type:'string',minLength:1,maxLength:1000},sameGoal:{type:'boolean'},expectedArrangementRevision:integer,dependencies:{type:'array',maxItems:30,items:{type:'object',additionalProperties:false,required:['prerequisiteTaskId','condition'],properties:{prerequisiteTaskId:string,condition:string}}},control:{enum:['active','paused','cancelled']},reason:string}},execute:async(args,exec)=>{
+    {name:'resident_task_action',description:'Use supplement to give existing Work new information without changing the goal: pass the current source and handoff, or one current task-bound eventId and continuation. Host queues or wakes the same session from its actual state. Router拥有各任务执行会话的完整调度权，无需原作者或安装操作者补授权。control(active)及无humanRequestId的resume可直接唤起、解除等待、恢复暂停或重启取消/完成任务。taskId 指定原任务；工具自行读取最新状态，不填任务轮次或版本。reopen重开原会话；sameGoal=true仅限reopen且objective/title/requirements完全不变（建议省略这些字段），更改目标时不得传true。若旧任务仍是活动任务的前置依赖，新目标另立任务；遇到 ROUTER_DEPENDENCY_PREREQUISITE_IN_USE 不清空依赖、不改原目标。本轮有新用户交办或补充时，用handoff简单转述必要内容和仍有效的限制，不附原文、主观判断或自创步骤。request/text等旧自由文本字段只留账本兼容，不是转述。仅恢复原目标的系统调度不要伪造新用户转述。单独交办的排查即使关联进行中任务，也默认用resident_task_plan建独立任务。只有用户明确要求替换/中断原目标才用revise/reopen改变进行中的任务，并填该意图在当前原消息中的逐字replaceActiveGoalQuote。为执行原目标而补充输入用supplement，不中断原执行；只有明确要求继续执行、修改要求或提供能推进的输入才交给执行会话。纯进度追问不得用supplement、resume、reopen或其他调度动作，不把旧效果noReplay误当新任务授权门槛。已有任务只新增、更新或取消阶段通知时，传milestone（null表示取消）、当前新来源与handoff，不传新的标题、目标、需求或request。新的已认证消息确能推进已关闭原目标时，用 reopen、sameGoal=true 和当前消息 handoff 接回原会话，不另建。纯问进度或无变化不唤醒。终态任务优先reopen；supplement仅补充活动任务上下文并保留等待，终态不要supplement。来源仅追溯，可省略并复用原任务来源。续办按选中的证据走：原执行结果填 continuationOutcomeId，到期提醒或核查回执填 selfCheckEventId，外部进展回执填 externalProgressEventId；回执仅用于引用具体证据；普通续办直接用 taskId，可加 continuation 交代下一步，不要求本轮有来源。运行中的原会话直接接收追加说明。明确结清一条实际答复时提供 humanRequestId 和 reason；arrange 提供 dependencies 全集（[]清空）。',parameters:{type:'object',additionalProperties:false,required:['operationId','kind','taskId'],properties:{...identity,kind:{enum:['supplement','resume','revise','reopen','control','arrange']},taskId:string,eventId:string,selfCheckEventId:{...string,description:'续办时可传同任务的到期提醒、核查回执或账本断点 ID。'},externalProgressEventId:string,watchId:string,continuationOutcomeId:{...string,description:'同任务的持久结果事件 ID；仍是当前结果时，已结清也可用于续办。'},continuation:{type:'string',minLength:1,maxLength:2000,description:'普通结果复核、绑定原任务的定时提醒或自检续办时提供：不改变原目标的具体交接。结果打回时简述原目标的未达项及依据、回到原目标的修复方向和验收办法；保留仍有用的成果，不推进偏题工作。'},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0},humanRequestId:string,handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},text:string,request:string,objective:string,title:string,requirements:strings,milestone:{anyOf:[milestoneParameters,{type:'null'}]},replaceActiveGoalQuote:{type:'string',minLength:1,maxLength:1000},sameGoal:{type:'boolean'},expectedArrangementRevision:integer,dependencies:{type:'array',maxItems:30,items:{type:'object',additionalProperties:false,required:['prerequisiteTaskId','condition'],properties:{prerequisiteTaskId:string,condition:string}}},control:{enum:['active','paused','cancelled']},reason:string}},execute:async(args,exec)=>{
       const task=await latestRouterTask(args.taskId,{selfCheck:true})
       const [expectedRequirementRevision,expectedControlRevision,expectedContextRevision]=currentTaskVersion(task)
       const {expectedContextRevision:_,expectedArrangementRevision:__,...intent}=args
@@ -706,7 +706,15 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         ...(args.kind==='arrange'?{expectedArrangementRevision:task.arrangementRevision??1}:{})}
       const packet=await packetEvents(exec.agent.admission.current()?.messages??[])
       const admitted=packet.filter(event=>event.state==='pending'&&!event.sharedHold),inSelfCheck=admitted.some(selfCheckEvent)
-      args=normalizeTaskActionEvent(args,packet,generation)
+      const explicitResult=args.continuationOutcomeId??args.eventId
+      const admittedResult=packet.find(event=>['task.completed','task.blocked'].includes(event.kind)&&event.taskId===task.taskId
+        &&!event.sharedHold&&!event.deliveryHold&&(event.id===explicitResult||event.taskEventId===explicitResult))
+      const storedResult=admittedResult??(explicitResult&&binding.global?await query('router.task-outcome-event',{conversationId,taskId:task.taskId,eventId:explicitResult}):null)
+      if(storedResult&&!packet.some(event=>event.id===storedResult.id))packet.push(storedResult)
+      if(storedResult&&args.continuationOutcomeId!==undefined&&args.eventId===undefined)
+        args={...args,continuationOutcomeId:storedResult.id}
+      const implicitSpecial=conversationId===STANDALONE_SELF_CHECK_SCOPE
+      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial)args=normalizeTaskActionEvent(args,packet)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
       const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||freshSameGoal){
@@ -718,7 +726,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           if(args.sourceId!==undefined||args.messageVersion!==undefined||args.handoff!==undefined
             ||legacyIds.length
             ||!args.continuation?.trim()||!packet.some(event=>event.id===eventId&&event.kind!=='task.inspection'
-            &&(taskInputEventMatches(event,task.taskId)||settledWorkInput(event,task.taskId,generation))
+            &&(taskInputEventMatches(event,task.taskId)||settledWorkInput(event,task.taskId))
               &&(args.watchId===undefined||event.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===args.watchId&&item.status==='changed'))))reject()
           original=await query('source.get',{sourceId:outcomeOriginId(task)})
           text=args.continuation
@@ -744,16 +752,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           ||item.kind==='router.self-check.completed'&&item.lookupResult?.state==='completed'&&item.lookupResult.snapshots?.some(row=>row.taskId===args.taskId)))
       const outcomes=admitted.filter(event=>!event.deliveryHold&&event.taskId===args.taskId
         &&['task.completed','task.blocked'].includes(event.kind))
-      const fromExternal=admitted.some(event=>event.kind==='router.external-progress.completed')
       const byOutcome=args.continuationOutcomeId!==undefined,byReminder=args.selfCheckEventId!==undefined
       const byExternal=args.externalProgressEventId!==undefined||args.watchId!==undefined
       const reject=(code,guidance)=>{throw routerPreexecutionFailure(code,guidance)}
       if(Number(byOutcome)+Number(byReminder)+Number(byExternal)>1)reject('ROUTER_CONTINUATION_SOURCE_CONFLICT')
-      // Native steer can admit unrelated background events alongside the selected source.
-      const sourceSelected=args.sourceId!==undefined&&admitted.some(event=>event.kind==='source.message'&&!event.deliveryHold&&!event.sharedHold
-        &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
-      const ordinary=byOutcome||!byReminder&&!byExternal&&(sourceSelected||args.continuation!==undefined&&outcomes.length===1)
-      if(byExternal||fromExternal&&!byReminder&&!ordinary){
+      if(byExternal){
         const event=admitted.find(item=>item.id===args.externalProgressEventId&&item.kind==='router.external-progress.completed')
         const progress=event?.externalProgress
         const basis=args.watchId!==undefined?progress?.observations.find(row=>row.watchId===args.watchId&&row.taskId===args.taskId&&row.status==='changed')
@@ -768,12 +771,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           ...args.continuation!==undefined?{continuation:args.continuation}:{},operationId:residentOperationId(conversationId,args.operationId)}),{continuation:true})
       }
       if(!inSelfCheck&&args.selfCheckEventId!==undefined)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
-      const taskReminder=admitted.some(event=>!event.deliveryHold&&(event.taskId===args.taskId&&event.selfCheck?.taskReminder&&!event.selfCheck.taskReminderStale
-        ||event.selfCheck?.taskReminderReview&&event.selfCheck.taskIds?.includes(args.taskId)))
       const activateByControl=args.kind==='control'&&args.control==='active'
       const kind=activateByControl?'resume':args.kind
-      const needsContinuationReceipt=kind==='resume'||kind==='reopen'
-      if(byReminder||!ordinary&&(inSelfCheck||conversationId===STANDALONE_SELF_CHECK_SCOPE)&&(!taskReminder||needsContinuationReceipt)){
+      if(byReminder||implicitSpecial){
         if(!continueStandaloneSelfCheck||!(kind==='resume'&&args.sameGoal===undefined||inSelfCheck&&kind==='reopen'&&args.sameGoal===true)
           ||Object.keys(args).some(key=>!(activateByControl&&key==='control')&&!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation','reason'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
@@ -793,39 +793,34 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           throw error
         }
       }
-      const outcomeWake=['reopen','resume','revise','supplement'].includes(args.kind)||args.kind==='control'&&args.control==='active'
-      let freshOutcomeSource
-      if(outcomes.length&&outcomeWake&&args.continuation===undefined){
-        const code='ROUTER_OUTCOME_CONTINUATION_REQUIRED'
-        if(!args.handoff||!admitted.some(event=>event.kind==='source.message'&&!event.deliveryHold
-          &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))fail(code)
-        freshOutcomeSource=await freshChannelRequest(args,exec,code)
-      }
       let outcomeContinuation
-      if(args.continuation!==undefined||args.continuationOutcomeId!==undefined){
-        const picked=args.continuationOutcomeId===undefined&&outcomes.length===1?outcomes[0]
-          :outcomes.find(event=>event.id===args.continuationOutcomeId)
-        if(!picked&&byOutcome&&admitted.some(event=>!event.deliveryHold&&event.id===args.continuationOutcomeId
-          &&event.taskId!==args.taskId&&['task.completed','task.blocked'].includes(event.kind)))reject('ROUTER_OUTCOME_CONTINUATION_SCOPE',
-          'A task result can continue only the Work task named by that result. Correct taskId for the original Work, or use the related task’s own current authorized input to continue it.')
-        if(!picked||typeof args.continuation!=='string'||!args.continuation.trim()
-          ||args.kind!=='reopen'||args.sameGoal!==true
-          ||Object.keys(args).some(key=>!['operationId','kind','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','continuation','continuationOutcomeId'].includes(key)))
-          reject('ROUTER_OUTCOME_CONTINUATION_SCOPE',
-            'Choose the current result for the same task and pass kind=reopen, sameGoal=true and a continuation note, without source or goal-change arguments.')
-        await current(exec)
-        outcomeContinuation={eventId:picked.id,text:args.continuation,...args.expectedContextRevision!==undefined?{expectedContextRevision:args.expectedContextRevision}:{}}
+      if(byOutcome){
+        const picked=storedResult?.id===args.continuationOutcomeId?storedResult:outcomes.find(event=>event.id===args.continuationOutcomeId)
+        if(!picked||!['resume','reopen'].includes(kind)||args.kind==='reopen'&&args.sameGoal===false
+          ||args.sourceId!==undefined||args.handoff!==undefined||[args.objective,args.title,args.requirements,args.request,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))
+          reject('ROUTER_OUTCOME_CONTINUATION_SCOPE','Use the original task and its exact current result, without changing the goal.')
+        outcomeContinuation={eventId:picked.id,text:args.continuation}
+      }else if(args.eventId!==undefined){
+        reject('ROUTER_TASK_INPUT_SCOPE','Use an event associated with the original task, or continue by taskId alone.')
       }
-      if(freshOutcomeSource&&(freshOutcomeSource.sourceId===outcomeOriginId(task)
-        ||task.metadata?.routerHandoffs?.some(ref=>ref.sourceId===freshOutcomeSource.sourceId&&ref.messageVersion===freshOutcomeSource.version)))
-        fail('ROUTER_OUTCOME_CONTINUATION_REQUIRED')
       if((args.sourceId===undefined)!==(args.messageVersion===undefined))fail('ROUTER_ARGUMENT_INVALID')
-      const original=freshOutcomeSource??(args.sourceId===undefined?await query('source.get',{sourceId:outcomeContinuation?outcomeOriginId(task):task.sourceRefs[0]}):await source(args.sourceId,args.messageVersion,true))
+      const original=args.sourceId===undefined?await query('source.get',{sourceId:outcomeOriginId(task)}):await taskMessage(args,exec)
       const transfers=['supplement','resume','revise','reopen'].includes(args.kind)
       if(args.kind==='control'&&args.control==='cancelled'&&!(typeof args.reason==='string'&&args.reason.trim()&&args.reason.length<=2000))fail('ROUTER_CANCEL_REASON_REQUIRED')
       const handoff=transfers&&args.sourceId!==undefined?requiresHandoff(args.handoff):undefined
-      if(args.handoff!==undefined&&handoff===undefined)throw routerPreexecutionFailure('ROUTER_HANDOFF_REQUIRES_SOURCE','Without a new user message, omit handoff; for result feedback use the current Work result and continuation.')
-      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,...outcomeContinuation?{continuation:outcomeContinuation}:{},...handoff!==undefined?{handoff}:{},conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:args.kind==='reopen'||args.kind==='resume'||args.kind==='control'&&args.control==='active'})
+      const sameGoal=kind==='resume'&&args.humanRequestId===undefined||kind==='reopen'&&args.sameGoal===true
+      const note=!outcomeContinuation&&args.sourceId===undefined?(args.continuation??args.handoff):undefined
+      if(note!==undefined&&!sameGoal||args.handoff!==undefined&&handoff===undefined&&note===undefined)
+        reject('ROUTER_HANDOFF_REQUIRES_SOURCE','For an unchanged goal, use a Router continuation note; for a new request use its saved source.')
+      await current(exec)
+      const live=sameGoal&&task.status==='active'&&task.control==='active'&&!task.recovering&&taskIsRunning(task.taskId)
+      // A live Work already owns the execution; a Router note is input, not a restart.
+      if(live&&note===undefined&&!outcomeContinuation&&handoff===undefined)return {result:{status:'already-running'}}
+      const dispatch=live&&!outcomeContinuation&&(note!==undefined||handoff!==undefined)
+        ?{...args,kind:'supplement',sameGoal:undefined}:args
+      return routerTaskReceipt(await applyTaskAction({...dispatch,useCurrentTask:true,
+        ...(note!==undefined||outcomeContinuation?{continuation:outcomeContinuation??note}:{}),handoff,
+        conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:sameGoal})
     }},
     {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。只用仍待处理且绑定同一任务的结果、有效账本断点或已核对的复查事件；只有到期提醒、未核对该任务结果时不能据此关闭。遇到证据失效，回查同一任务的真实交付或复查证据，不换任务或猜参数。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'当前待处理的入箱事件 id；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
       if(!(await currentEvents(exec.agent)).some(event=>event.id===args.eventId))fail('ROUTER_TASK_CLOSE_STALE')
@@ -1009,7 +1004,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }else if(tool.name==='resident_operator_reply')fail('ROUTER_OPERATOR_EVENT_FORBIDDEN')
     const events=await packetEvents(packets)
     const admittedEvents=events.filter(event=>event.state==='pending'&&!event.sharedHold)
-    if(tool.name==='resident_task_action')args=normalizeTaskActionEvent(args,events,generation)
+    if(tool.name==='resident_task_action'&&[args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined))
+      args=normalizeTaskActionEvent(args,events)
     const canonicalEvent=(ref,taskId)=>resolveAdmittedEvent(admittedEvents,ref,taskId)?.id??ref
     if(['resident_task_close','resident_task_delivered','resident_self_check_review','resident_self_check_tasks','resident_historical_review_record'].includes(tool.name)&&args.eventId!==undefined)
       args={...args,eventId:canonicalEvent(args.eventId,args.taskId)}
@@ -1055,8 +1051,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId))
       throw routerPreexecutionFailure('ROUTER_SCHEDULE_EVENT_REQUIRED','Choose the intended scheduled occurrence for this task.')
     if(timed&&args.taskId===timed.schedule.targetTaskId){
-      if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
-        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
+      if(tool.name==='resident_task_action'&&(args.eventId!==undefined||admittedEvents.every(event=>event.kind==='router.schedule'))
+        &&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)&&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
         const {expectedRequirementRevision,expectedControlRevision,expectedContextRevision,eventId:ignoredEventId,...intent}=args
         if(args.continuation?.trim()){
           const {sameGoal,...input}=intent
@@ -1064,17 +1060,6 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         }else return routerTaskReceipt(await routerSchedules.continue({...intent,useCurrentTask:true,conversationId,generation,eventId:timed.id},exec.signal),{continuation:true})
       }
       if(['resident_task_query','resident_task_action'].includes(tool.name))await query('router.schedule-tasks',{conversationId,eventId:timed.id})
-    }
-    if(tool.name==='resident_task_action'&&args.continuation!==undefined
-      &&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
-      &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','continuation'].includes(key))){
-      const outcome=admittedEvents.find(event=>['task.completed','task.blocked'].includes(event.kind)&&event.taskId===args.taskId
-        &&event.schedule?.targetTaskId===args.taskId)
-      if(outcome){
-        const eventId=await query('router.schedule.outcome-anchor',{conversationId,eventId:outcome.id,taskId:args.taskId})
-        const {expectedRequirementRevision,expectedControlRevision,...intent}=args
-        return routerTaskReceipt(await routerSchedules.continue({...intent,useCurrentTask:true,conversationId,generation,eventId,outcomeEventId:outcome.id},exec.signal),{continuation:true})
-      }
     }
     if(timed?.state==='pending'&&tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
       return routerSchedules.delete({scheduleId:args.scheduleId,requestId:'stop:'+timed.id,authority:{conversationId,generation},event:timed},exec.signal)
@@ -1167,10 +1152,6 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
     if(inspection&&!ordinarySourceOperation){
       if(['resident_task_lookup_async','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
-      if(tool.name==='resident_task_action'&&!inspections.some(event=>event.selfCheck.taskIds.includes(args.taskId))
-        &&!(args.kind==='supplement'&&(events.some(event=>event.id===args.eventId&&(taskInputEventMatches(event,args.taskId)||settledWorkInput(event,args.taskId,generation)))
-          ||args.handoff!==undefined&&admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))))
-        throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})
@@ -1180,7 +1161,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     if(tool.name==='resident_router_reply'&&admittedEvents.some(event=>event.suppressChannelOutcome===true))fail('ROUTER_CHANNEL_OUTCOME_SUPPRESSED')
     if(admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.lookup.completed')
-      &&['resident_task_action','resident_task_plan'].includes(tool.name)&&!storedTaskMessageOperation){
+      &&tool.name==='resident_task_plan'){
       if(!args.sourceId||!admittedEvents.some(event=>event.lookupResult?.sourceId===args.sourceId&&event.lookupResult.messageVersion===args.messageVersion))fail('ROUTER_LOOKUP_SOURCE_SCOPE')
       const original=await source(args.sourceId,args.messageVersion)
       if(original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold)fail('ROUTER_SOURCE_STALE')

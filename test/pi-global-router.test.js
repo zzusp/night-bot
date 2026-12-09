@@ -3378,9 +3378,11 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
    selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:0}]}}
  const unrelated={id:'unrelated',kind:'router.self-check',state:'pending',selfCheck:{taskIds:['b']}}
  const oldHeld={...reminder,id:'held-reminder',sharedHold:{code:'uncertain'}}
- const events=[outcome,reminder,unrelated,oldHeld],applied=[],continued=[]
+ let events=[outcome,reminder,unrelated,oldHeld]
+ const applied=[],continued=[]
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
-   query:async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:
+   query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?events:kind==='router.rotations'?[]:
+     kind==='router.task-outcome-event'&&['outcome',outcome.taskEventId].includes(args.eventId)?outcome:
      kind==='task.get'?{taskId:'a',groupId:'room',sourceRefs:['original'],metadata:{outcomeOriginId:'original'}}:
      kind==='source.get'?{sourceId:'original',groupId:'room',version:1}:null,
    applyTaskAction:async args=>{applied.push(args);return {result:{status:'accepted'}}},
@@ -3411,8 +3413,18 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  await run({continuationOutcomeId:outcome.taskEventId})
  assert.deepEqual(applied[3].taskInput,{eventId:'outcome',text:args.continuation})
  outcome.processedGeneration=2
- await assert.rejects(run({continuationOutcomeId:outcome.taskEventId}),/ROUTER_OUTCOME_CONTINUATION_SCOPE/)
- assert.equal(applied.length,4)
+ events=[unrelated,{id:'ambient-outcome',kind:'task.completed',taskId:'b',state:'pending'},
+   {id:'ambient-external',kind:'router.external-progress.completed',state:'pending'}]
+ await run({continuationOutcomeId:outcome.taskEventId})
+ assert.deepEqual(applied[4].taskInput,{eventId:'outcome',text:args.continuation})
+ const direct={operationId:'resume-without-a-round',kind:'resume',taskId:'a'}
+ await registered.get('resident_task_action').execute(direct,exec)
+ assert.equal(applied[5].kind,'resume')
+ assert.equal(applied[5].source.sourceId,'original')
+ await registered.get('resident_task_action').execute({...direct,operationId:'direct-note',kind:'reopen',sameGoal:true,handoff:'Check the shared UAT resource.'},exec)
+ assert.equal(applied[6].handoff,undefined)
+ assert.equal(applied[6].continuation,'Check the shared UAT resource.')
+ assert.equal(applied.length,7)
 })
 
 test('mixed Router batch returns an actionable result for a historical self-check, without another lookup',async()=>{
@@ -3446,25 +3458,25 @@ test('mixed Router batch accepts a scoped ledger gap resume with a reason and co
  const actions=[]
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
    query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?[event]
-     :kind==='router.rotations'?[]:kind==='task.get'?{...task,taskId:args.taskId}:null,
+     :kind==='router.rotations'?[]:kind==='task.get'?{...task,taskId:args.taskId,groupId:args.taskId===task.taskId?'room':'other-room'}:null,
    continueStandaloneSelfCheck:async args=>{actions.push(args);return {result:{task,wakeId:'resumed'}}},
  })
  const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
  const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
  const run=extra=>registered.get('resident_task_action').execute({operationId:'resume-a',taskId:task.taskId,reason:'Work stopped after Host restart',...extra},exec)
- await run({kind:'control',control:'active'})
+ await run({kind:'control',control:'active',selfCheckEventId:event.id})
  await run({kind:'resume',selfCheckEventId:event.id})
  assert.deepEqual(actions.map(({kind,eventId,taskId,useCurrentTask})=>({kind,eventId,taskId,useCurrentTask})),
    Array(2).fill({kind:'resume',eventId:event.id,taskId:task.taskId,useCurrentTask:true}))
  delete event.selfCheck.taskStateGap
  event.selfCheck.taskReminder={expectedAt:'2026-12-01T00:00:00Z'}
  const continuation='Keep the original objective and check the new evidence.'
- await run({kind:'control',control:'active',continuation})
+ await run({kind:'control',control:'active',continuation,selfCheckEventId:event.id})
  assert.equal(actions[2].kind,'resume')
  assert.equal(actions[2].continuation,continuation)
  await assert.rejects(run({kind:'control',control:'paused',selfCheckEventId:event.id}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
  await assert.rejects(run({kind:'resume',selfCheckEventId:'old-gap'}),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE/)
- await assert.rejects(run({kind:'control',control:'active',taskId:'foreign'}),/ROUTER_SELF_CHECK_SCOPE/)
+ await assert.rejects(run({kind:'control',control:'active',taskId:'foreign'}),/ROUTER_TASK_FORBIDDEN/)
  assert.equal(actions.length,3)
 })
 

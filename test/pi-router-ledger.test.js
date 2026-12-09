@@ -4099,6 +4099,14 @@ test('settling a result in the current session does not consume the only continu
  const event=(await f.query('router.inbox',scope)).find(row=>row.kind==='task.completed'&&row.taskId==='a')
  assert.ok(event)
  await f.command('router.settle',{...scope,operationId:'settle-review-first',eventIds:[event.id]})
+ const dbBeforeRestart=new DatabaseSync(f.dbPath)
+ try{
+  dbBeforeRestart.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.processedGeneration',0) WHERE id=?").run(event.id)
+ }finally{dbBeforeRestart.close()}
+ await f.reopen()
+ const persisted=await f.query('router.task-outcome-event',{conversationId:f.conversationId,taskId:'a',eventId:event.taskEventId})
+ assert.equal(persisted?.id,event.id);assert.equal(persisted.processedGeneration,0)
+ assert.equal(await f.query('router.task-outcome-event',{conversationId:f.conversationId,taskId:'other',eventId:event.id}),null)
  const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'continue-current-after-settle',
    action:{taskId:'a'},taskInput:{eventId:event.id,text:'Verify the remaining entrance on the original session.'}}
  const accepted=(await f.command('router.task-action',a)).result.task
@@ -4140,4 +4148,28 @@ test('a saved authenticated message reopens the original Work after its inbox re
  assert.equal(res.currentInput.sourceId,sourceId)
  await f.command('router.task-action',a)
  assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,res.runSequence)
+})
+
+test('two direct Router decisions on the original Work each continue once without a fresh channel source',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const original=await f.query('task.get',{taskId:'a'})
+ await f.complete('a')
+ const run=(operationId,continuation)=>f.command('router.task-action',{...scope,sourceId:f.sourceId,messageVersion:1,inputSource:false,useCurrentTask:true,
+   operationId,kind:'task.reopen',sameGoal:true,action:{taskId:'a'},continuation})
+ const first='Verify shared UAT with the existing database.'
+ const second='Verify the remaining original acceptance check.'
+ assert.equal((await run('direct-first',first)).result.task.sessionId,original.sessionId)
+ const wakes=()=>f.query('wake.list',{taskId:'a'})
+ assert.equal((await wakes()).find(wake=>wake.state==='pending'&&wake.kind==='task.reopen').payload.routerContinuation.text,first)
+ await f.complete('a')
+ await f.reopen()
+ const before=await wakes()
+ await run('direct-first',first)
+ assert.deepEqual(await wakes(),before)
+ const resumed=(await run('direct-second',second)).result.task
+ assert.equal(resumed.sessionId,original.sessionId)
+ assert.equal(resumed.runSequence,original.runSequence+2)
+ assert.equal(resumed.currentInput,undefined)
+ assert.equal((await wakes()).find(wake=>wake.state==='pending'&&wake.kind==='task.reopen').payload.routerContinuation.text,second)
 })

@@ -214,8 +214,8 @@ export const taskInputEventMatches=(event,taskId)=>event?.state==='pending'&&eve
     event.taskId===taskId||event.schedule?.targetTaskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
     ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId))
 
-export const settledWorkInput=(event,taskId,generation)=>event?.state==='consumed'&&event.taskId===taskId
-  &&event.processedGeneration===generation&&!event.sharedHold&&!event.deliveryHold
+export const settledWorkInput=(event,taskId)=>event?.state==='consumed'&&event.taskId===taskId
+  &&!event.sharedHold&&!event.deliveryHold
   &&['task.completed','task.blocked'].includes(event.kind)
 
 const eventReferenceMatches=(event,ref)=>typeof ref==='string'&&(ref===event.id||ref===event.taskEventId||ref===event.lookupResult?.lookupId)
@@ -225,7 +225,7 @@ export function resolveAdmittedEvent(admitted,ref,taskId){
  return candidates.length===1?candidates[0]:undefined
 }
 const taskActionEventKeys=['eventId','selfCheckEventId','continuationOutcomeId','externalProgressEventId']
-export function normalizeTaskActionEvent(args,admitted,generation){
+export function normalizeTaskActionEvent(args,admitted){
  const refs=taskActionEventKeys.map(key=>args[key]).filter(value=>value!==undefined)
  const implicit=!refs.length&&args.watchId===undefined
   &&typeof args.continuation==='string'&&!!args.continuation.trim()&&args.sourceId===undefined&&args.messageVersion===undefined
@@ -234,7 +234,7 @@ export function normalizeTaskActionEvent(args,admitted,generation){
  const matchesWatch=event=>event.externalProgress?.observations?.some(item=>item.taskId===args.taskId
   &&item.watchId===args.watchId&&item.status==='changed')
  const candidates=admitted.filter(event=>
-  (taskInputEventMatches(event,args.taskId)||args.continuationOutcomeId!==undefined&&settledWorkInput(event,args.taskId,generation)||event.selfCheck?.historicalReview&&event.selfCheck.taskIds?.includes(args.taskId)&&!event.deliveryHold)
+  (taskInputEventMatches(event,args.taskId)||(args.continuationOutcomeId!==undefined||args.eventId!==undefined)&&settledWorkInput(event,args.taskId)||event.selfCheck?.historicalReview&&event.selfCheck.taskIds?.includes(args.taskId)&&!event.deliveryHold)
   &&(!implicit||['task.completed','task.blocked','router.schedule','router.self-check','router.self-check.completed','router.external-progress.completed'].includes(event.kind))
   &&(args.watchId===undefined||matchesWatch(event))
   &&refs.every(ref=>eventReferenceMatches(event,ref)))

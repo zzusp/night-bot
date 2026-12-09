@@ -1000,7 +1000,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       wake(task.taskId, kind, { requirementRevision: task.requirementRevision, controlRevision: task.controlRevision,
         ...kind==='task.control'&&taskIsClosed(task)?{closeKind:task.closeKind,closeReason:task.closeReason,closedAt:task.closedAt}:{},
         ...routerScheduling&&kind==='task.reopen'&&a.routerScheduleEventId?{routerScheduleEventId:a.routerScheduleEventId}:{},
-        ...routerScheduling&&kind==='task.reopen'&&a.routerContinuation?{routerContinuation:a.routerContinuation,contextRevision:task.contextRevision??0}:{} }, `wake:${commandId}`)
+        ...routerScheduling&&(kind==='task.reopen'||kind==='task.control'&&a.control==='active')&&a.routerContinuation?{routerContinuation:a.routerContinuation,contextRevision:task.contextRevision??0}:{} }, `wake:${commandId}`)
       return changed({task,...reuseConversations.length?{reuseConversations}:{}})
     }
     if(kind==='task.effect-reconciliation.prepare'){
