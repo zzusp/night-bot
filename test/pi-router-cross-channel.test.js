@@ -397,7 +397,7 @@ test('contextual sends keep private identity, group mentions and quotes in the s
         assert.match(lastResult(body).reason,/保留 replyToMessageId.*省略 destinationType 和 destinationBy/)
         return call('resident_channel_send',{eventId:event.id,destination:targetScope,text:'群里核查结果。',replyToMessageId:'fixture-target'})
       }
-      return settle(event,event.source?.messageId==='bad-quote'?'context-only':'handled-inline')
+      return settle(event,'handled-inline')
     }
     const id=event.source?.messageId
     if(id==='mixed-quote')return call('resident_channel_send',{eventId:event.id,destination:targetScope,destinationType:'chat-room',destinationBy:'id',text:'群里核查结果。',replyToMessageId:'fixture-target'})
@@ -415,10 +415,51 @@ test('contextual sends keep private identity, group mentions and quotes in the s
   assert.deepEqual(h.sent.map(x=>[x.type,x.conversationId,x.senderId,x.replyToMessageId,x.recipientIds]),[
     ['chat','private-fixture','private-peer',undefined,[]],
     ['chat-room','target-room',undefined,'fixture-target',['fixture-destination-member']],
-    ['chat-room','target-room',undefined,'fixture-target',[]]
+    ['chat-room','target-room',undefined,'fixture-target',[]],
+    ['chat-room','target-room',undefined,undefined,['fixture-destination-member']]
   ])
   assert.ok(!h.results.some(row=>row.name==='resident_source_query'),'a known target quote needs no origin history lookup')
-  assert.match(JSON.stringify(h.results.at(-2)?.result),/CHANNEL_TARGET_QUOTE_INVALID/)
+  const fallback=(await h.query('notification.list')).find(row=>row.id===h.sent[3].deliveryKey)
+  assert.equal(fallback.state,'delivered')
+  assert.equal(fallback.payload.replyToMessageId,undefined)
+  assert.equal(fallback.receipt.quoteMessageId,undefined)
+})
+
+test('contextual sends use plain text when a frozen quote disappears and keep unknown attempts read-only',{timeout:nativeTestTimeout(35000)},async t=>{
+  const capabilities={conversationTypes:['chat-room'],quotedReplies:['chat-room']}
+  const h=await residentRouterHost(t,()=>({text:'Done'}),{config:{globalRouter:true},channelIds:['resident-fixture','other-connector'],
+    transportCapabilities:capabilities})
+  const channels=h.host.ctx.channels,group=await channels.registerConversation(resultMessage())
+  const text='The verified message',id='fixture-quote-outbox'
+  const audience={recipientActorIds:[group.principal],replyToMessageId:'fixture-target'}
+  const quote=channels.routerTargetAudience(group.sessionId,audience)
+  assert.equal(quote.replyToMessageId,audience.replyToMessageId)
+  const notice={id,kind:'cross-channel-reply',state:'starting',payload:{conversationId:group.sessionId,
+    channelDestination:{channelId:'other-connector',conversationId:'target-room',type:'chat-room'},text,...quote}}
+  const frozen=structuredClone(notice)
+  await channels.registerConversation({...resultMessage(),messageVersion:2,platformFlags:{retracted:true}})
+  assert.deepEqual(channels.routerTargetAudience(group.sessionId,audience),{recipientActorIds:[group.principal]})
+  const unknown={...notice,state:'unknown'}
+  assert.equal(taskNotificationRecovery(unknown).action,'readback')
+  await channels.transportCall('readback',unknown)
+  assert.equal(h.sent.length,0)
+  assert.equal(h.readbacks[0].replyToMessageId,'fixture-target','an unknown earlier attempt retains the original quote')
+  const ack=await channels.transportCall('send',notice)
+  assert.equal(ack.quoteOmitted,true)
+  const sent=h.sent[0]
+  assert.deepEqual([sent.channelId,sent.conversationId,sent.deliveryKey,sent.text,sent.recipientIds,sent.replyToMessageId],
+    ['other-connector','target-room',id,text,['fixture-destination-member'],undefined])
+  await channels.transportCall('readback',{...notice,ack})
+  assert.equal(h.readbacks[1].replyToMessageId,undefined,'a received fallback acknowledgement identifies the unquoted attempt')
+  assert.deepEqual(notice,frozen)
+  await assert.rejects(channels.transportCall('send',{...notice,payload:{...notice.payload,
+    channelDestination:{...notice.payload.channelDestination,conversationId:'not-the-bound-room'}}}),{code:'CHANNEL_TRANSPORT_UNAVAILABLE'})
+  await assert.rejects(channels.transportCall('send',{...notice,payload:{...notice.payload,recipientActorIds:['unknown-recipient']}}),
+    {code:'CHANNEL_RECIPIENT_NOT_IN_CONVERSATION'})
+  assert.equal(h.sent.length,1)
+  const fresh=await channels.registerConversation({...resultMessage(),messageId:'another-known-quote'})
+  capabilities.quotedReplies=[]
+  assert.deepEqual(channels.routerTargetAudience(fresh.sessionId,{...audience,replyToMessageId:'another-known-quote'}),{recipientActorIds:[group.principal]})
 })
 
 for(const oversized of [false,true])test(oversized?'oversized cross-channel file is retained and only its corrected text is sent':'cross-channel file uses the frozen task manifest and is delivered after its text only once',{timeout:nativeTestTimeout(35000)},async t=>{
