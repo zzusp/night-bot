@@ -426,11 +426,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     {name:'platform_schedule_submit',description:'创建统一 Router 定时任务。at 是带时区的一次性时间，every_seconds 是固定周期，二选一。跟进当前真实用户的原任务时，传 targetTaskId、sourceId 和 messageVersion；提示词中的 ID 不绑定权限。'+neutralScheduleModes,parameters:{type:'object',additionalProperties:false,required:['operationId','title','prompt'],properties:{operationId:string,...scheduleSource,targetTaskId,...scheduleContent,...scheduleTiming}},execute:withScheduleOperation(routerSchedules.create)},
     {name:'platform_schedule_update',description:'按 scheduleId 修改统一 Router 的定时任务。原发起人要给已有排期补绑定时，change 只传 targetTaskId，并传当前交办的 sourceId 和 messageVersion；周期和下次触发不变。已有绑定的排期也须从原认证会话修改。通知对象写在提示词里。',parameters:{type:'object',additionalProperties:false,required:['operationId','scheduleId','change'],properties:{operationId:string,scheduleId:string,...scheduleSource,change:{type:'object',additionalProperties:false,properties:{...scheduleContent,...scheduleTiming,targetTaskId}}}},execute:withScheduleOperation(routerSchedules.update)},
     {name:'platform_schedule_delete',description:'按 scheduleId 停止统一 Router 后续定时唤醒；不会撤回已交付的消息。停止已绑定排期时使用本轮绑定事件，或传当前原发起人的 sourceId 和 messageVersion。',parameters:{type:'object',additionalProperties:false,required:['operationId','scheduleId'],properties:{operationId:string,scheduleId:string,...scheduleSource}},execute:withScheduleOperation(routerSchedules.delete)},
-    {name:'resident_schedule_task_query',isConcurrencySafe:()=>true,description:'用当前触发事件 ID 查询。已绑定原任务时返回其现状，以及本期已接纳的续办次数和最近一次回执；普通排期返回同一排期的历史任务。历史分页用 nextCursor，单项详情用 resident_task_query。',parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:string,limit:{type:'integer',minimum:1,maximum:50},
+    {name:'resident_schedule_task_query',isConcurrencySafe:()=>true,description:'用同一会话的真实定时触发事件 ID 查询，已处理的事件也可查。账本提醒或任务回报请按 taskId 查任务。已绑定原任务时返回其现状，以及本期已接纳的续办次数和最近一次回执；普通排期返回同一排期的历史任务。历史分页用 nextCursor，单项详情用 resident_task_query。',parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:string,limit:{type:'integer',minimum:1,maximum:50},
       cursor:{type:'object',additionalProperties:false,required:['eventId','occurrence','sourceId','taskId'],properties:{eventId:string,occurrence:{type:'number'},sourceId:string,taskId:string}}}},execute:async(args,exec)=>{
-      const events=await packetEvents((await exec.agent.admission.current())?.messages??[])
-      if(!events.some(event=>event.id===args.eventId&&event.kind==='router.schedule'))fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
-      await current(exec);return query('router.schedule-tasks',{...args,conversationId})
+      await current(exec)
+      try{return await query('router.schedule-tasks',{...args,conversationId})}
+      catch(error){if(['ROUTER_SCHEDULE_EVENT_REQUIRED','ROUTER_SCHEDULE_GRANT_STALE','ROUTER_SCHEDULE_CURSOR_INVALID'].includes(error.code))
+        throw routerPreexecutionFailure(error.code,'查询未执行：请用同一会话可查的实际定时触发事件，或按任务 ID 查询原任务。')
+       throw error}
     }},
     {name:'resident_schedule_follow_existing',description:'处理当前未绑定的旧提醒。先用 keywords 查原会话候选；返回 accepted 时结清当前通知，不等历史读取。收到同一期回执后再查候选，按 nextOffset 翻页；核对目标后传 taskId，工具使用任务最新状态，把本次提醒交回原任务。不新建任务，不补绑排期。',
       parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:string,
@@ -561,7 +563,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(targetScope!==conversationId){
           const events=binding.global?(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message'&&event.directRouter):[]
           if(!events.length
-            ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))refusedRead('ROUTER_TASK_FORBIDDEN')
+            ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))
+            throw routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取该任务。请从原交办会话查询；处理定时任务或核查结果时，先按回执里的任务 ID 查，不借用其他会话的任务。')
         }
         if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')refusedRead('ROUTER_TASK_FORBIDDEN');return result}
         const dependencyRead=await query('router.dependencies',{conversationId:targetScope,taskId:args.taskId,...args.detail==='full'?{includeCompletionEvidence:true}:{}})
@@ -819,8 +822,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     {name:'resident_task_close',description:'对照原目标和当前事实，确认任务不再推进才关闭。先核对任务已有信息；按原目标和证据处理；明确只等消息且已到复核时间仍无相应回复时执行关闭。确认不再推进时保留已有结果，写具体原因；仅缺明确期限可以预估。用户主动取消仍走 resident_task_action 的 control(cancelled)。本工具不发送、不算完成或交付。内部子任务已交回结果且没有剩余工作时，也用本工具实际关闭，不改变原任务。用已保存且绑定同一任务的结果、有效账本断点或已核对的复查事件，回执已处理也可使用；只有到期提醒、未核对该任务结果时不能据此关闭。遇到证据失效，回查同一任务的真实交付或复查证据，不换任务或猜参数。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','reason'],properties:{eventId:{...string,description:'已保存的入箱事件 id，无需还在待处理；选择同一任务的结果、内部核查回执，或已核对该任务的复查事件，不能用旁支任务的事件或 taskEventId。'},taskId:{...string,description:'与该结果或复查记录绑定的 taskId。'},taskVersion:{type:'array',items:{type:'integer',minimum:0},minItems:3,maxItems:3,description:'兼容历史调用；工具使用任务当前值。'},reason:{...string,maxLength:1024}}},execute:async(args,exec)=>{
       const {taskVersion:_,...intent}=args
       await current(exec)
-      return routerTaskReceipt(await command('router.task-close',{conversationId,generation,...intent,
-        useCurrentTask:true,operationId:residentOperationId(conversationId,'task-closed:'+args.eventId+':'+args.taskId)}))
+      try{return routerTaskReceipt(await command('router.task-close',{conversationId,generation,...intent,
+        useCurrentTask:true,operationId:residentOperationId(conversationId,'task-closed:'+args.eventId+':'+args.taskId)}))}
+      catch(error){
+        if(error.code==='ROUTER_TASK_CLOSE_STALE')throw routerPreexecutionFailure(error.code,'未关单。请核对同一任务的当前结果；查账发现旧结果挂起，不代表可以关闭。')
+        if(error.code==='ROUTER_TASK_RESUME_NOT_QUIESCENT')throw routerPreexecutionFailure(error.code,'未关单。请核对任务正在运行或尚未完成的操作。')
+        throw error
+      }
     }},
     {name:'resident_task_delivered',description:'Router 确认原目标已经达成并登记交付。使用同一任务保存的结果、核对或用户确认事件，不要求该事件还在待处理或出现在这一轮。需要回报时先核对实际送达；只发进展不等于交付。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:{...string,description:'同一任务已保存的入箱行 id，不是 taskEventId，不要借用另一任务的事件。'},taskId:string,completionCommandId:{...string,description:'以自检或用户确认登记时，提供该任务结果的 commandId。'}}},execute:async(args,exec)=>{
       await current(exec)
