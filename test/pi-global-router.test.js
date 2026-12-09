@@ -3596,7 +3596,8 @@ test('mixed Router batch resumes the original Work on new permission evidence be
     assert.equal(Boolean(receipt(body)?.isError),false)
     return settleTurn()
    }
-   assert.match(requestText(body).join('\n'),/先取得本次续办回执/)
+   assert.match(requestText(body).join('\n'),/先核对原任务针对这一点的最新执行证据/);
+   assert.match(requestText(body).join('\n'),/不把结清入站当成已回复/)
    return call('resident_task_action',{operationId:'reopen-on-new-permission',kind:'reopen',taskId,sameGoal:true,
     sourceId:next.sourceId,messageVersion:next.messageVersion,expectedRequirementRevision:prior.requirementRevision,
     expectedControlRevision:prior.controlRevision,handoff:fresh+' Verify it and finish the original document review.'})
