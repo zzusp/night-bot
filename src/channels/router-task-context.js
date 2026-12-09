@@ -197,7 +197,7 @@ export async function routerTaskContext(query,conversationId,taskId,{completionE
     }catch(error){if(error.code!=='ROUTER_EVENT_SCOPE')throw error}
    }
   }
-  const requirementUpdates=isAchievedWorkOutcome(proof)?[]:await reviewRequirementUpdates(query,conversationId,task,proof)
+  const requirementUpdates=await reviewRequirementUpdates(query,conversationId,task,proof)
   const returns=reviewReturnStreak(task,proof)
   value.completion={...channelDelivery?{channelDelivery}:{},...returns?{reviewReturnStreak:returns}:{},...requirementUpdates.length?{requirementUpdates}:{},...reviewHandoff?{reviewHandoff:outcomeSourceExcerpt(reviewHandoff)}:{},...beforeRework?{beforeRework}:{},status:'current',eventId:proof.id,commandId:proof.commandId,summary:clip(task.completion.summary),summaryTruncated:typeof task.completion.summary==='string'&&task.completion.summary.length>2048,
    result:completionResultView(task.completion.result),sources:sourceViews,sourcesTruncated:sources.truncated,at:task.completion.at,
