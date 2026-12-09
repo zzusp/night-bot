@@ -3471,12 +3471,36 @@ for(const direct of [false,true])test(direct?'a consumed reassessment closes the
  assert.ok((await f.query('task.get',{taskId})).completion.internalSettledAt)
  if(direct){
   assert.equal((await f.query('router.batch-events',{...scope,eventIds:[receipt.id]}))[0].state,'consumed')
+  const db=new DatabaseSync(f.dbPath)
+  try{db.prepare("UPDATE dynamic_tasks SET body=json_set(body,'$.updatedAt',?) WHERE id=?").run(new Date(now-120000).toISOString(),taskId)}
+  finally{db.close()}
+  const nextCheckAt=new Date(now+86400000).toISOString()
+  await f.command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[1,1,0],nextAt:nextCheckAt,
+   nextStep:{action:'Verify the original acceptance',owner:'Router',waitKind:'scheduled',expectedAt:nextCheckAt,estimated:false}})
+  const inbox=()=>f.query('router.inbox',scope)
+  const setReceiptScope=conversationId=>{
+   const db=new DatabaseSync(f.dbPath)
+   try{db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.conversationId',?) WHERE id=?").run(conversationId,receipt.id)}
+   finally{db.close()}
+  }
+  setReceiptScope('other-room')
+  await f.command('router.self-check.tick',{now:now+3660000})
+  assert.ok(!(await inbox()).some(row=>row.taskId===taskId&&row.selfCheck?.taskStateGap),'the settlement marker alone is not proof')
+  setReceiptScope(f.conversationId)
+  await f.command('router.self-check.tick',{now:now+3720000})
+  const gap=(await f.query('router.inbox',scope)).find(row=>row.taskId===taskId&&row.selfCheck?.taskStateGap)
+  assert.equal(gap?.selfCheck.taskStateGap.reason,'internal-result-not-closed')
+  assert.equal(gap.selfCheck.taskStateGap.internalResultEventId,receipt.id)
+  assert.equal((await f.query('task.get',{taskId})).status,'completed','the audit only reminds')
+  await f.command('router.self-check.tick',{now:now+3780000})
+  assert.equal((await f.query('router.inbox',scope)).filter(row=>row.taskId===taskId&&row.selfCheck?.taskStateGap).length,1)
   const close={...scope,eventId:receipt.id,taskId,operationId:'close-from-saved-receipt',useCurrentTask:true,reason:'Internal evidence has been received; no remaining work.'}
   await assert.rejects(f.command('router.task-close',{...close,taskId:'a',operationId:'no-close-parent-from-child-receipt'}),/ROUTER_TASK_CLOSE_STALE/)
-  await f.command('router.task-close',close)
+  await assert.rejects(f.command('router.task-close',{...close,eventId:gap.id,taskId:'a',operationId:'no-close-parent-from-child-gap'}),/ROUTER_TASK_CLOSE_STALE/)
+  await f.command('router.task-close',{...close,eventId:gap.id})
   const closed=await f.query('task.get',{taskId})
   assert.equal(closed.status,'closed')
-  await f.command('router.task-close',close)
+  await f.command('router.task-close',{...close,eventId:gap.id})
   assert.deepEqual(await f.query('task.get',{taskId}),closed)
   assert.equal((await f.query('task.get',{taskId:'a'})).status,'completed')
   assert.equal((await f.query('notification.list')).length,0)
