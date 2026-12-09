@@ -2001,8 +2001,15 @@ for(const stale of [false,true])test(`a receipted continuation does not replay w
   const {result:{wakeId}}=await reopen(taskId,operationId)
   assert.ok(wakeId)
   if(stale)await reopen('a','continue-a')
-  const candidates=()=>f.query('router.held-review.next',{...scope,outcomeOnly:true})
-  assert.deepEqual(await candidates(),stale?[]:[{id:eventId,taskId:'a',packetId}])
+  const candidates=()=>f.query('router.held-review.next',{outcomeOnly:true})
+  assert.deepEqual(await candidates(),stale?[]:[{id:eventId,conversationId,generation,taskId:'a',packetId}])
+  const db=new DatabaseSync(f.dbPath)
+  try{
+    const setHoldGeneration=db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold.generation',?) WHERE id=?")
+    setHoldGeneration.run(generation-1,eventId)
+    assert.deepEqual(await candidates(),[])
+    setHoldGeneration.run(generation,eventId)
+  }finally{db.close()}
   const readEvent=async()=>(await f.query('router.batch-events',{conversationId,eventIds:[eventId]}))[0]
   const before=await readEvent(),other=await f.query('task.get',{taskId}),wakes=await f.query('wake.list',{taskId})
   const recovery={...scope,eventId,packetId,appliedContinuation:{taskId,operationId,wakeId}}

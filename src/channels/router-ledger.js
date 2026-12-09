@@ -3949,7 +3949,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.action')return read('router_actions',`router-action:${hash([required(q.conversationId),required(q.operationId)])}`,true)
     if(q.kind==='router.list')return rows('conversations')
     if(q.kind==='router.operator.request'){const event=rows('router_inbox').find(row=>row.conversationId===q.conversationId&&row.kind==='operator.message'&&row.operator?.requestId===q.requestId&&row.operator.actorId===q.actorId);return event?{requestId:q.requestId,eventId:event.id,status:'accepted',webOnly:true}:null}
-    if(q.kind==='router.pending-conversations')return [...new Set([...rows('router_inbox').filter(row=>row.state==='pending'&&(row.selfCheck?.readyAt??0)<=Date.now()&&(!row.sharedHold&&!row.deliveryHold||receiptedOutcomeHold(row)&&currentReceiptedOutcome(row)||heldSource(row)&&!row.heldReviews?.some(review=>review.handoffId===reviewHoldId(row)))).map(row=>row.conversationId),...rows('conversations').filter(row=>row.phase!=='active').map(row=>row.id)])]
+    if(q.kind==='router.pending-conversations')return [...new Set([...rows('router_inbox').filter(row=>row.state==='pending'&&(row.selfCheck?.readyAt??0)<=Date.now()&&(!row.sharedHold&&!row.deliveryHold||heldSource(row)&&!row.heldReviews?.some(review=>review.handoffId===reviewHoldId(row)))).map(row=>row.conversationId),...rows('conversations').filter(row=>row.phase!=='active').map(row=>row.id)])]
     if(q.kind==='router.schedule-visible')return q.scheduleIds.flatMap(scheduleId=>{
       const grant=scheduleGrant(scheduleId)
       return !grant||grant.conversationId===q.conversationId?[{scheduleId,targetTaskId:grant?.taskId??null}]:[]
@@ -4164,11 +4164,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.outcome-inspection')return inspectOutcomes(q.overdueBefore)
     if(q.kind==='router.peer-waits.observe')return peerWaitAudits()
     if(q.kind==='router.outcome-gaps.observe')return observeOutcomeGaps(q.after,q.currentOnly===true)
+    if(q.kind==='router.held-review.next'&&q.outcomeOnly===true){
+      const conversations=q.conversationId?[conversationOf(q)]:rows('conversations')
+      const generations=new Map(conversations.filter(row=>row.phase==='active'&&row.sharedSessionId===GLOBAL_ROUTER_SESSION)
+        .map(({id,generation})=>[id,generation]))
+      return rows('router_inbox').flatMap(row=>{
+        const generation=generations.get(row.conversationId)
+        return generation!==undefined&&receiptedOutcomeHold(row)&&row.sharedHold.generation===generation&&currentReceiptedOutcome(row)
+          ?[{id:row.id,taskId:row.taskId,conversationId:row.conversationId,generation,packetId:row.sharedHold.packetId}]:[]
+      })
+    }
     if(q.kind==='router.held-review.next'){
       const conversation=conversationOf(q)
       const candidates=q.eventId===undefined?pendingInbox(conversation.id,false):[read('router_inbox',q.eventId,true)]
-      if(q.outcomeOnly===true)return candidates.filter(row=>row?.conversationId===conversation.id&&receiptedOutcomeHold(row)
-        &&row.sharedHold.generation===conversation.generation&&currentReceiptedOutcome(row)).map(({id,taskId,sharedHold})=>({id,taskId,packetId:sharedHold.packetId}))
       for(const row of candidates){
         if(row?.conversationId!==conversation.id||q.excludeEventIds?.includes(row.id))continue
         const source=heldSource(row)

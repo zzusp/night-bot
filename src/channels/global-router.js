@@ -23,6 +23,7 @@ const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
 const LOOKUP_REPLY_BATCH_SIZE=4
 const MAX_STEER_BATCH_SIZE=20
 const SELF_CHECK_STEER_GRACE_MS=2500
+const transientOutcomeReadErrors=new Set(['PI_SESSION_CHANGED','PI_SESSION_UNCOMMITTED_TAIL','PI_SESSION_COMMIT_REQUIRED','EBUSY','EAGAIN','EINTR','EMFILE','ENFILE','ETIMEDOUT'])
 const aged=(at,now)=>Number.isFinite(Date.parse(at))&&now-Date.parse(at)>=ROUTER_INTERNAL_AGE_MS
 export function selectRouterConversation(heads,now=Date.now(),prioritizeUsers=false){
   // An aged internal event gets a turn before more user work, without
@@ -122,6 +123,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
   let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,foregroundEpoch=0,inboxEpoch=0,closed=false
+  let heldOutcomeScan,heldOutcomeRetry,heldOutcomesChecked=false,heldOutcomeDelay=1000
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
     check()
@@ -531,6 +533,36 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return receipt.result.deferred===true&&receipt.replayed!==true
   }
 
+  function recoverHeldOutcomes(){
+    if(closed||heldOutcomesChecked||heldOutcomeScan||heldOutcomeRetry)return
+    heldOutcomeScan=(async()=>{
+      const held=await query('router.held-review.next',{outcomeOnly:true})
+      if(closed||!held?.length){heldOutcomesChecked=true;return}
+      let native
+      try{native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})}
+      catch(error){
+        if(!closed&&transientOutcomeReadErrors.has(error.code)){
+          heldOutcomeRetry=setTimeout(()=>{heldOutcomeRetry=undefined;recoverHeldOutcomes()},heldOutcomeDelay)
+          heldOutcomeRetry.unref()
+          heldOutcomeDelay=Math.min(heldOutcomeDelay*2,60000)
+          return
+        }
+        heldOutcomesChecked=true
+        throw error
+      }
+      heldOutcomesChecked=true
+      for(const {conversationId,generation,id,taskId,packetId} of held){
+        if(closed)break
+        try{
+          ctx.get('channels').assertGroupTarget(conversationId)
+          if(await deferReceiptedOutcome({conversationId,generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:id,packetId},taskId,native))
+            void schedule(conversationId).catch(cause=>errors.set(conversationId,cause))
+        }catch(error){ctx.logger?.warn?.(error.code??'ROUTER_HELD_OUTCOME_RECOVERY_FAILED')}
+      }
+    })().catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_HELD_OUTCOME_RECOVERY_FAILED'))
+      .finally(()=>{heldOutcomeScan=undefined})
+  }
+
   async function drain(conversationId,acceptFreshBatch){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const startingForeground=foregroundEpoch
@@ -571,15 +603,6 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground'})
       inbox=page.events
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
-    if(!pending&&!inbox.length){
-      const held=await query('router.held-review.next',{conversationId,outcomeOnly:true})
-      if(held?.length){
-        const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
-        if(native)for(const {id,taskId,packetId} of held){
-          if(await deferReceiptedOutcome({conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:id,packetId},taskId,native))return true
-        }
-      }
-    }
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
       const latest=owner.session.sessionManager.getBranch().findLast(entry=>entry.customType==='night.business-input')
@@ -924,16 +947,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         ids.sort((a,b)=>Number(b===last)-Number(a===last))
       }
       const work=ids.map(id=>schedule(id).catch(error=>{failures.push({conversationId:id,code:error.code??error.message})}))
+      recoverHeldOutcomes()
       if(wait)await Promise.all(work)
       return {failures}
     },
     close(){return closing??=(async()=>{
       closed=true
+      clearTimeout(heldOutcomeRetry)
       for(const job of requests.values())job.resolve()
       requests.clear()
       await opening?.catch(()=>{})
       const interruption=handle?.interrupt();void interruption?.catch(()=>{})
-      await Promise.allSettled([runner,operator].filter(Boolean))
+      await Promise.allSettled([runner,operator,heldOutcomeScan].filter(Boolean))
       try{await interruption}finally{await handle?.dispose()}
     })()},
   }

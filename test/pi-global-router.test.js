@@ -18,7 +18,7 @@ import {residentRouterHost} from './fixtures/router-deferred-decisions.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {GLOBAL_ROUTER_SESSION,scopedRouterMessages,freshRouterPacket,selectRouterConversation} from '../src/channels/global-router.js'
+import {GLOBAL_ROUTER_SESSION,openGlobalRouterLifecycle,scopedRouterMessages,freshRouterPacket,selectRouterConversation} from '../src/channels/global-router.js'
 
 const settle=input=>({tool:'resident_router_settle',args:{operationId:'settle:'+input.events.map(event=>event.id).join(','),eventIds:input.events.map(event=>event.id),
   ...input.events.some(event=>event.selfCheck?.followUpPlanId||event.externalProgress?.followUpDispositionRequired)
@@ -986,13 +986,35 @@ test('after restart, Router gets the exact held result without repeating an alre
  assert.ok(hold?.packetId)
  const continued=await h.query('task.get',{taskId:parent})
  canRecover=true
- await h.restart({waitForRouter:true,restoreIdleRouters:true});await h.service.whenIdle()
- const recovered=await saved()
+ await h.restart({waitForRouter:true,restoreIdleRouters:true})
+ const recovered=await eventually(async()=>{const row=await saved();return row.state==='consumed'&&row},'Router handles the original result')
  assert.equal(recovered.state,'consumed')
  assert.deepEqual(recovered.reviewedPacketIds,[hold.packetId])
  assert.equal(actionCount,1)
  assert.equal((await h.query('task.get',{taskId:parent})).runSequence,continued.runSequence)
  assert.deepEqual(h.sent,[])
+})
+
+test('historical outcome recovery does not wait for native IO or keep checking an unproved hold', {timeout:5000}, async t=>{
+ const started=Promise.withResolvers(),blockedRead=Promise.withResolvers()
+ let reads=0,commands=0
+ const services={agents:{},channels:{assertGroupTarget(){}},sessionPersistence:{readNative(){
+  if(++reads===1){started.resolve();return blockedRead.promise}
+  return {header:{},entries:[],audit:[]}
+ }}}
+ const held={id:'old-result',conversationId:'room',generation:1,taskId:'work',packetId:'previously-admitted'}
+ const router=openGlobalRouterLifecycle({ctx:{get:key=>services[key]},store:{
+  query:args=>args.outcomeOnly===true?[held]:[],command:()=>{commands++;return {result:{deferred:false}}},
+ }})
+ t.after(()=>router.close())
+ assert.deepEqual(await router.recover(),{failures:[]})
+ await started.promise
+ blockedRead.reject(Object.assign(new Error('Temporarily busy'),{code:'EBUSY'}))
+ await eventually(()=>reads===2,'startup retries its temporarily busy read')
+ await nextTurn()
+ await router.recover();await router.recover()
+ assert.equal(reads,2)
+ assert.equal(commands,0)
 })
 
 test('a queued peer handoff survives a cold start and runs once after both dependencies are accepted', {timeout:nativeTestTimeout(60000)},async t=>{
