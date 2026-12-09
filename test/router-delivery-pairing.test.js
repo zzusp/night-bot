@@ -89,7 +89,7 @@ test('long same-goal closeout is bounded, preserves chronological source referen
  const inspected=[]
  let offset=0
  do{
-   const page=await outcomeReplySourcePage(query,'same',task,outcome,original,{offset,limit:12})
+   const page=await outcomeReplySourcePage(query,'same',task,outcome,original,{offset,limit:50})
    inspected.push(...page.items.map(row=>row.sourceId))
    offset=page.nextOffset
  }while(offset!==null)

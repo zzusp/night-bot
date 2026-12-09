@@ -822,14 +822,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return routerTaskReceipt(await command('router.task-close',{conversationId,generation,...intent,
         useCurrentTask:true,operationId:residentOperationId(conversationId,'task-closed:'+args.eventId+':'+args.taskId)}))
     }},
-    {name:'resident_task_delivered',description:'仅由 Router 使用：对照目标、验收要求和证据，确认任务已达到交付条件时标记已交付。使用当前待处理且与该任务匹配的完成事件、有效复查事件或用户确认消息；事件过期或不匹配时回查同一任务的当前事件和结果，不猜参数、不重跑、不补发。执行结束、仅有部分验收或发出进度不代表已交付。原目标和用户后续明确补充均达成、要求的交付已送达，就标记已交付；额外优化、顺手建议或未被要求的验证不是剩余目标，不因此拖延交付或留自检。需交付给渠道时核对所需正文/附件的实际送达回执；回执未确认时跟进原记录，不重复发送；静默任务确认达标后不另发。本动作不发送渠道消息。登记成功后可按 handled-inline 结清当前确认消息，是否另外回复由 Router 决定。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:{...string,description:'用当前入箱行的 id，不是 taskEventId；完成事件取同一 taskId 的行，自检或复查事件必须包含该任务，用户确认取当前确认消息行。不要借用另一任务的事件。'},taskId:{...string,description:'要登记交付的任务，必须与所引用的结果、复查记录或用户确认匹配。'},completionCommandId:{...string,description:'使用普通自检或用户确认时，引用实际核对的结果命令 ID；完成事件和结果复查回调已绑定结果时不填。不填任务轮次。'}}},execute:async(args,exec)=>{
-      const event=(await currentEvents(exec.agent)).find(item=>item.id===args.eventId)
-      if(!event||!['task.completed','router.self-check','router.self-check.completed','router.external-progress.completed','source.message'].includes(event.kind))fail('ROUTER_TASK_DELIVERY_STALE')
-      if(event.kind==='source.message'){
-        if(event.deliveryHold)fail('ROUTER_TASK_DELIVERY_STALE')
-        const original=await source(event.sourceId,event.messageVersion)
-        if(original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold)fail('ROUTER_TASK_DELIVERY_STALE')
-      }
+    {name:'resident_task_delivered',description:'Router 确认原目标已经达成并登记交付。使用同一任务保存的结果、核对或用户确认事件，不要求该事件还在待处理或出现在这一轮。需要回报时先核对实际送达；只发进展不等于交付。',parameters:{type:'object',additionalProperties:false,required:['eventId','taskId'],properties:{eventId:{...string,description:'同一任务已保存的 Router 事件 ID（不是 taskEventId）。'},taskId:string,completionCommandId:{...string,description:'以自检或用户确认登记时，提供该任务结果的 commandId。'}}},execute:async(args,exec)=>{
       await current(exec)
       return routerTaskReceipt(await command('router.task-delivered',{conversationId,generation,...args,
         operationId:residentOperationId(conversationId,'goal-delivered:'+args.eventId+':'+args.taskId)}))
