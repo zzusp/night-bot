@@ -410,8 +410,8 @@ test('A single inbox filter stays in the request conversation instead of failing
  assert.equal(h.sent.length,0)
 })
 
-test('Router links a verified same-group reference without restarting Work', {timeout:nativeTestTimeout(50000)},async t=>{
- let original, linked, workRuns=0
+for(const relation of ['reference','supplement'])test(`Router links a verified same-group ${relation} to the original Work`, {timeout:nativeTestTimeout(50000)},async t=>{
+ let original, workRuns=0
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
   if(tools.includes('task_result')){
@@ -429,21 +429,24 @@ test('Router links a verified same-group reference without restarting Work', {ti
     tasks:[{taskId:'same-group-review',title:'Review fixture',objective:'Check fixture',requirements:[],handoff:'Check the fixture.'}],dependencies:[]})
   }
   if(source?.messageId!=='same-reference')return settle(batch)
-  if(last==='resident_inbox_link_task'){
-   linked=JSON.parse(body.messages.at(-1).content)
-   return settle(batch)
-  }
+  if(last==='resident_inbox_link_task')return settle(batch)
   return call('resident_inbox_link_task',{operationId:'same-group-reference',sourceId:source.sourceId,messageVersion:source.version,
-   originalSourceId:original.sourceId,originalMessageVersion:original.version,taskId:'same-group-review',relation:'reference'})
+   originalSourceId:original.sourceId,originalMessageVersion:original.version,taskId:'same-group-review',relation,...relation==='supplement'?{handoff:'Review the additional fixture detail.'}:{}})
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('same-original',{text:'Check the fixture.'}))
  await h.service.whenIdle()
  const before=await h.query('task.get',{taskId:'same-group-review'})
  await h.receive(channelMessage('same-reference',{text:'Attach this to the original as a reference.'}))
  await h.service.whenIdle()
- assert.equal(linked?.status,'linked')
+ const attempts=h.results.filter(row=>row.name==='resident_inbox_link_task')
+ assert.equal(attempts.length,1,JSON.stringify(attempts))
+ assert.equal(attempts[0].result.isError,false,JSON.stringify(attempts))
+ const linked=JSON.parse(attempts[0].result.content[0].text)
+ assert.equal(linked?.status,relation==='reference'?'linked':'reopened',JSON.stringify(attempts))
  assert.equal(linked?.taskId,'same-group-review')
- assert.deepEqual(await h.query('task.get',{taskId:'same-group-review'}),before)
- assert.equal(workRuns,1)
+ const after=await h.query('task.get',{taskId:'same-group-review'})
+ if(relation==='reference')assert.deepEqual(after,before)
+ else assert.equal(after.sessionId,before.sessionId)
+ assert.equal(workRuns,relation==='reference'?1:2)
  assert.equal(h.sent.length,0)
 })
