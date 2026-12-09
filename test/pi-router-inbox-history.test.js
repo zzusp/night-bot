@@ -132,7 +132,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
      return call('resident_inbox_link_task',{operationId:'reference-saved-message',sourceId:second.sourceId,messageVersion:second.version,
       originalSourceId:first.sourceId,originalMessageVersion:first.version,taskId:'second-release-review',relation:'reference'})
     }
-    assert.equal(receipt.status,'already-linked')
+    assert.equal(receipt.status,'linked')
     return call('resident_router_reply',{operationId:'status-second-answer',sourceId:source.sourceId,messageVersion:source.version,text:'还没通过。发布清单第二项 PROJ-42 仍待验收。'})
    }
    assert.equal(receipt.status,'linked')
