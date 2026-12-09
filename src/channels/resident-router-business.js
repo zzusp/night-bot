@@ -1153,7 +1153,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&admittedEvents.some(event=>event.kind==='source.message'&&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
         &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
     if(inspection&&!ordinarySourceOperation){
-      if(['resident_task_lookup_async','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
+      if(!admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
+        &&['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})
