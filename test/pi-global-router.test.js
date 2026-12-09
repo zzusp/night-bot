@@ -949,6 +949,52 @@ test('a Work result marked reportsFinal need not become a channel reply before t
  assert.deepEqual(h.sent,[])
 })
 
+test('after restart, Router gets the exact held result without repeating an already committed continuation',{timeout:nativeTestTimeout(50000)},async t=>{
+ const parent='ready-acceptance',child='internal-check'
+ const requests=new Map(),planned=new Set()
+ let canRecover=false,childEventId,actionCount=0
+ const h=await residentRouterHost(t,body=>{
+  const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+  if(!input)return taskInput(body)?decision('Work results recorded.'):{text:'Idle'}
+  if(last==='resident_router_settle')return {text:'Settled'}
+  const source=input.events.find(event=>[parent,child].includes(event.source?.messageId))?.source
+  if(source&&!planned.has(source.messageId)){
+   const taskId=source.messageId;planned.add(taskId);requests.set(taskId,source)
+   return call('resident_task_plan',{operationId:'plan-'+taskId,sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
+    tasks:[{taskId,title:taskId,objective:'Check the fixture',requirements:[],handoff:'Return a local check.',workRole:'verification',reportsFinal:false}]})
+  }
+  const result=input.events.find(event=>event.kind==='task.completed'&&event.taskId===child)
+  if(result&&!canRecover){
+   childEventId=result.id
+   if(last==='resident_task_action'){
+    assert.equal(receipt(body)?.result?.task?.taskId,parent)
+    return {text:'The other work has been continued.'}
+   }
+   const origin=requests.get(parent);actionCount++
+   return call('resident_task_action',{taskId:parent,kind:'reopen',sameGoal:true,operationId:'resume-other-work',
+    sourceId:origin.sourceId,messageVersion:origin.version,handoff:'Continue the original acceptance work.'})
+  }
+  return settle(input)
+ },{config:{globalRouter:true},wrapStore:store=>Object.create(store,{command:{value:action=>
+  action.kind==='router.shared.defer-steered'&&!canRecover?{result:{deferred:false}}:store.command(action)}})})
+ const origin=channelMessage(parent)
+ await h.receive(origin);await h.service.whenIdle()
+ await h.receive(channelMessage(child));await h.service.whenIdle()
+ const conversationId=h.host.ctx.channels.identity(origin).sessionId
+ const saved=async()=>(await h.query('router.batch-events',{conversationId,eventIds:[childEventId]}))[0]
+ const hold=(await saved()).sharedHold
+ assert.ok(hold?.packetId)
+ const continued=await h.query('task.get',{taskId:parent})
+ canRecover=true
+ await h.restart({waitForRouter:true,restoreIdleRouters:true});await h.service.whenIdle()
+ const recovered=await saved()
+ assert.equal(recovered.state,'consumed')
+ assert.deepEqual(recovered.reviewedPacketIds,[hold.packetId])
+ assert.equal(actionCount,1)
+ assert.equal((await h.query('task.get',{taskId:parent})).runSequence,continued.runSequence)
+ assert.deepEqual(h.sent,[])
+})
+
 test('a queued peer handoff survives a cold start and runs once after both dependencies are accepted', {timeout:nativeTestTimeout(60000)},async t=>{
  const target='capacity-summary', peers=['main-hall','alternate-hall'], marker='Alternate capacity is 38.'
  const msg=channelMessage('capacity-check',{text:'Verify both halls and report once after accepting both results.'})

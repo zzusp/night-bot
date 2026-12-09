@@ -1,5 +1,6 @@
 import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
+import {isGlobalRouter} from './router-identity.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
 function committedRouterTurn(native,{conversationId,generation,eventId,packetId}){
@@ -61,13 +62,13 @@ export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireIn
 // not evidence that the background review, task or send itself is complete.
 const selfCheckActionReceipts=new Set(['resident_self_check_review','resident_task_action','resident_progress_follow_up','resident_external_progress_put','resident_external_progress_remove','resident_external_progress_check',
   'resident_historical_review_record','resident_task_plan','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_reply','resident_router_settle'])
-export function settledSelfCheckPacket(native,scope){
+function receiptedRouterTurn(native,scope){
   const turn=committedRouterTurn(native,scope)
   if(!turn)return
   const calls=new Map()
   const seen=new Set()
   const lastMessage=turn.entries.findLast(entry=>entry.type==='message'&&entry.message.role!=='system')
-  let effect=false
+  const effects=[]
   for(const entry of turn.entries){
     if(entry.type==='custom'&&entry.customType==='night.audit'&&['task','job'].includes(entry.data?.domain))return
     if(entry.type!=='message')continue
@@ -78,16 +79,35 @@ export function settledSelfCheckPacket(native,scope){
       for(const call of message.content.filter(block=>block.type==='toolCall')){
         if(seen.has(call.id)||!readOnly.has(call.name)&&!selfCheckActionReceipts.has(call.name))return
         seen.add(call.id)
-        calls.set(call.id,call.name)
+        calls.set(call.id,call)
       }
     }else if(message.role==='toolResult'){
-      const name=calls.get(message.toolCallId)
+      const call=calls.get(message.toolCallId),name=call?.name
       if(!name||name!==message.toolName||message.isError&&!readOnly.has(name))return
       calls.delete(message.toolCallId)
-      if(selfCheckActionReceipts.has(name))effect=true
+      if(selfCheckActionReceipts.has(name))effects.push({call,message})
     }else if(message.role==='user')return
   }
   // Complete native tool receipts prove the turn may yield. They don't say
   // which receipt is handled: only Router may settle those events.
-  if(effect&&calls.size===0)return turn.id
+  if(calls.size===0)return {turn,effects}
+}
+
+export function settledSelfCheckPacket(native,scope){
+  const proof=receiptedRouterTurn(native,scope)
+  if(proof?.effects.length)return proof.turn.id
+}
+
+export function receiptedOtherTaskContinuation(native,scope,taskId){
+  if(!scope.packetId||!taskId||!isGlobalRouter(native.header))return
+  const proof=receiptedRouterTurn(native,scope)
+  if(proof?.turn.eventIds.length!==1||proof.effects.length!==1)return
+  const [{call,message}]=proof.effects
+  const args=call.arguments,result=message.details?.nativeResult?.value?.result
+  if(call.name!=='resident_task_action'||typeof args?.taskId!=='string'||args.taskId===taskId
+    ||typeof args.operationId!=='string'||!args.operationId
+    ||!(args.kind==='reopen'&&args.sameGoal===true||args.kind==='resume'&&args.humanRequestId===undefined)
+    ||message.isError!==false||result?.task?.taskId!==args.taskId||typeof result.wakeId!=='string')return
+  const operationId=/^wake:router-action:(router-operation:[a-f0-9]{64})$/.exec(result.wakeId)?.[1]
+  if(operationId)return {taskId:args.taskId,operationId,wakeId:result.wakeId}
 }

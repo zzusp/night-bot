@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {createHash} from 'node:crypto'
-import {noEffectRouterPacket,settledSelfCheckPacket} from '../src/channels/router-held-proof.js'
+import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from '../src/channels/router-held-proof.js'
+import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,residentOperationId} from '../src/channels/router-identity.js'
 
 const scope={conversationId:'test',generation:1,eventId:'event',packetId:'packet'}
 const entry=(message)=>({type:'message',message})
@@ -36,6 +37,22 @@ test('a confirmed action may yield without assigning it to one receipt in the co
  for(const eventId of ['event','other'])assert.equal(settledSelfCheckPacket(journal,{...scope,eventId}),'packet')
  journal.entries.splice(3,1)
  assert.equal(settledSelfCheckPacket(journal,scope),undefined)
+})
+
+test('a single completed outcome can be requeued after a receipted continuation of other work',()=>{
+ const action={...tool('other','resident_task_action'),arguments:{taskId:'parent',kind:'reopen',sameGoal:true,operationId:'continue-parent'}}
+ const operationId=residentOperationId(scope.conversationId,'canonical-task-input')
+ const wakeId='wake:router-action:'+operationId,accepted=result(action.id,action.name)
+ accepted.message.details={nativeResult:{value:{result:{task:{taskId:'parent'},wakeId}}}}
+ const journal=(...body)=>({...native(...body),header:{id:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE,generation:1,runtimeOwner:'conversation-router'}})
+ assert.deepEqual(receiptedOtherTaskContinuation(journal(ask(action),accepted),scope,'child'),
+   {taskId:'parent',operationId,wakeId})
+ assert.equal(receiptedOtherTaskContinuation(journal(ask(action),accepted),scope,'parent'),undefined)
+ for(const body of [[ask(action)],[ask(action),result(action.id,action.name)],[ask(action),accepted,ask(tool('unpaired','resident_router_reply'))]])
+   assert.equal(receiptedOtherTaskContinuation(journal(...body),scope,'child'),undefined)
+ const multiple=journal(ask(action),accepted)
+ multiple.entries[0].details.source.eventIds.push('sibling')
+ assert.equal(receiptedOtherTaskContinuation(multiple,scope,'child'),undefined)
 })
 
 test('read-only task candidates and receipted historical decisions do not falsely hold a yielded review',()=>{

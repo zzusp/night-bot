@@ -1,4 +1,4 @@
-import {noEffectRouterPacket,settledSelfCheckPacket} from './router-held-proof.js'
+import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
@@ -514,11 +514,21 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       event.state!=='pending'||event.deliveryHold||event.sharedHold||event.reviewedPacketIds?.length)return false
     const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId}
-    if(!native||noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
+    if(!native)return false
+    if(event.kind==='task.completed'&&await deferReceiptedOutcome(scope,event.taskId,native))return true
+    if(noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
     // Requeue this result, not the Work or a send. An unknown side effect
     // and an already recovered packet stay on the existing review path.
     const receipt=await command('router.shared.defer-steered',scope)
     return receipt.result.deferred===true
+  }
+
+  async function deferReceiptedOutcome(scope,taskId,native){
+    const appliedContinuation=receiptedOtherTaskContinuation(native,scope,taskId)
+    if(!appliedContinuation)return false
+    const receipt=await command('router.shared.defer-steered',{...scope,appliedContinuation},
+      'router-defer-receipted-outcome:'+hash([scope,appliedContinuation]))
+    return receipt.result.deferred===true&&receipt.replayed!==true
   }
 
   async function drain(conversationId,acceptFreshBatch){
@@ -561,6 +571,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground'})
       inbox=page.events
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
+    if(!pending&&!inbox.length){
+      const held=await query('router.held-review.next',{conversationId,outcomeOnly:true})
+      if(held?.length){
+        const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
+        if(native)for(const {id,taskId,packetId} of held){
+          if(await deferReceiptedOutcome({conversationId,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:id,packetId},taskId,native))return true
+        }
+      }
+    }
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
       const latest=owner.session.sessionManager.getBranch().findLast(entry=>entry.customType==='night.business-input')
