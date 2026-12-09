@@ -23,6 +23,26 @@ for(const width of [1440,390])test(`context composition card, theme and layout $
  expect((await new AxeBuilder({page}).include('#activity-panel').analyze()).violations).toEqual([]);
  if(width===1440)await card.screenshot({path:test.info().outputPath('context-window-dark.png')});
 });
+test('context values show exact counts and the next poll replaces the snapshot',async({page})=>{
+ let tokens=123456,tick=0;
+ const categories=[{key:'messages',tokens:28000},{key:'skills',tokens:1500},{key:'memory',tokens:500},{key:'systemTools',tokens:12000},{key:'system',tokens:8000},{key:'tools',tokens:73456}];
+ await page.clock.install();
+ await page.route('**/api/router/context-window',r=>{
+  tick++;
+  return r.fulfill({json:{...synthetic,tokens,contextWindow:262144,modelWindow:262144,categories}});
+ });
+ await login(page);
+ const card=page.getByRole('region',{name:'上下文窗口',exact:true});
+ await expect(card).toContainText('123.5k / 262.1k (47.1%)');
+ await expect(card.locator('.context-window-summary')).toHaveAttribute('title','当前会话 123,456 tokens；窗口上限 262,144 tokens');
+ await expect(card).toContainText('分项为估算');
+ await expect(card).not.toContainText('未分类');
+ const reads=tick;
+ tokens=130001;
+ await page.clock.fastForward(15_001);
+ await expect(card).toContainText('130k / 262.1k (49.6%)');
+ expect(tick).toBeGreaterThan(reads);
+});
 for(const [name,contextWindow,detail] of [
  ['unknown',{status:'unavailable'},null],
  ['cold',{status:'unavailable',reason:'not-loaded'},'当前进程尚未加载此 Router'],
