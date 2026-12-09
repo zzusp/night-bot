@@ -4232,3 +4232,27 @@ test('a direct Router note steers a live lease without restarting it or replayin
  assert.deepEqual(await f.query('wake.list',{taskId:'a'}),before)
  await assert.rejects(f.command('router.task-action',{...durableRetry,continuation:'Different action under the same operation ID'}),/ROUTER_OPERATION_CONFLICT/)
 })
+
+test('a captured live binding cannot hide stopped Work from a new bare Router resume',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const {binding,task,wakeIds}= (await f.command('task.claim',{taskId:'a'})).result
+ const args={...scope,kind:'task.resume',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,inputSource:false,
+   action:{taskId:'a'},hostLiveBinding:binding}
+ const running=await f.command('router.task-action',{...args,operationId:'no-op-on-exact-live-lease'})
+ assert.equal(running.result.status,'already-running')
+ assert.equal(running.result.task.leaseEpoch,task.leaseEpoch)
+ await f.command('task.wait',{binding,action:'wait',summary:'Work stopped before the Router decision committed.',evidence:[],limitations:[]})
+ await f.command('wake.ack',{binding,wakeIds})
+ await f.command('task.drained',{binding})
+ const wakes=()=>f.query('wake.list',{taskId:'a'})
+ const before=await wakes()
+ assert.equal((await f.command('router.task-action',{...args,operationId:'no-op-on-exact-live-lease'})).result.status,'already-running')
+ assert.deepEqual(await wakes(),before,'retrying the no-op must not start a new action')
+ const resumed=await f.command('router.task-action',{...args,operationId:'new-decision-with-stale-hint'})
+ assert.notEqual(resumed.result.status,'already-running')
+ assert.equal(resumed.result.task.sessionId,task.sessionId)
+ assert.equal((await wakes()).filter(wake=>wake.state==='pending'&&wake.kind==='task.control').length,1)
+ const next=(await f.command('task.claim',{taskId:'a'})).result
+ assert.equal(next.task.leaseEpoch,task.leaseEpoch+1)
+})

@@ -3215,8 +3215,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         fail('ROUTER_TASK_INPUT_STOPPED')
       const receipt=sameWork&&!direct?continuationReceipt(a,task,{source,outcome:continuationOutcome}):null
       if(receipt?.prior)return receipt.prior
-      const inline=sameWork&&a.useCurrentTask===true&&!continuationEvent&&a.hostLiveBinding
-        &&task.status==='active'&&task.control==='active'&&!task.recovering
+      const live=a.hostLiveBinding
+      const inline=sameWork&&a.useCurrentTask===true&&!continuationEvent&&live?.kind==='task-session'
+        &&task.status==='active'&&task.control==='active'&&task.drained===false&&!task.recovering&&!task.archivedAt
+        &&live.taskId===task.taskId&&live.sessionId===task.sessionId&&live.leaseEpoch===task.leaseEpoch
+        &&live.requirementRevision===task.requirementRevision&&live.controlRevision===task.controlRevision
       if(inline){
         if(a.handoff===undefined&&typeof a.continuation!=='string')return changed({task,status:'already-running'})
         a={...a,kind:'task.supplement',sameGoal:undefined,action:{...a.action,messageId:a.operationId}}
