@@ -337,7 +337,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     if (ingress.paused || stopping) return entry.backfillPromise
     // 先接纳有序历史，独立暂缓队列不得抢在首次/恢复补拉前投递。
     if (hasDurableHistory && entry.listenerState !== 'ready') return entry.backfillPromise
-    if (!hasDurableHistory || entry.liveOpen) retryDeferredIngress(entry)
+    if (!hasDurableHistory || entry.liveOpen || adapter.directVerifiedIngress) retryDeferredIngress(entry)
     if (typeof adapter.readGroupRange !== 'function') {
       entry.backfillState = 'unavailable'
       publishHealth()
@@ -800,7 +800,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
           entry.lastEventAt = now()
           delete entry.lastEventError
           publishHealth()
-          if (!hasDurableHistory || entry.liveOpen) return await processMessage(message)
+          if (!hasDurableHistory || entry.liveOpen || adapter.directVerifiedIngress && message.senderIdentityVerified !== false && meaningful(message.senderOpenDingTalkId)) return await processMessage(message)
           if (entry.bufferedLive.length === MAX_RECOVERY_LIVE_MESSAGES) {
             // 缓存满时重新建立覆盖并重扫，不开放实时或继续无界保留正文。
             const from = entry.bufferedLive.reduce((earliest, row) => earlierIso(earliest, row.occurredAt), message.occurredAt)
