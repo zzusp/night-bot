@@ -1041,8 +1041,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&admittedEvents.length&&admittedEvents.every(event=>event.kind==='router.schedule'&&event.schedule.targetTaskId))
       throw routerPreexecutionFailure('ROUTER_SCHEDULE_EVENT_REQUIRED','Choose the intended scheduled occurrence for this task.')
     if(timed&&args.taskId===timed.schedule.targetTaskId){
-      if(tool.name==='resident_task_action'&&(args.eventId!==undefined||admittedEvents.every(event=>event.kind==='router.schedule'))
-        &&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)&&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
+      if(tool.name==='resident_task_action'&&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
+        &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','eventId','continuation'].includes(key))){
         const {expectedRequirementRevision,expectedControlRevision,expectedContextRevision,eventId:ignoredEventId,...intent}=args
         if(args.continuation?.trim()){
           const {sameGoal,...input}=intent
@@ -1050,6 +1050,18 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         }else return routerTaskReceipt(await routerSchedules.continue({...intent,useCurrentTask:true,conversationId,generation,eventId:timed.id},exec.signal),{continuation:true})
       }
       if(['resident_task_query','resident_task_action'].includes(tool.name))await query('router.schedule-tasks',{conversationId,eventId:timed.id})
+    }
+    if(tool.name==='resident_task_action'&&args.continuation!==undefined
+      &&admittedEvents.length===1&&admittedEvents[0].schedule?.targetTaskId===args.taskId
+      &&(args.kind==='resume'||args.kind==='reopen'&&args.sameGoal===true)
+      &&Object.keys(args).every(key=>['operationId','taskId','kind','sameGoal','expectedRequirementRevision','expectedControlRevision','continuation'].includes(key))){
+      const outcome=admittedEvents.find(event=>['task.completed','task.blocked'].includes(event.kind)&&event.taskId===args.taskId
+        &&event.schedule?.targetTaskId===args.taskId)
+      if(outcome){
+        const eventId=await query('router.schedule.outcome-anchor',{conversationId,eventId:outcome.id,taskId:args.taskId})
+        const {expectedRequirementRevision,expectedControlRevision,...intent}=args
+        return routerTaskReceipt(await routerSchedules.continue({...intent,useCurrentTask:true,conversationId,generation,eventId,outcomeEventId:outcome.id},exec.signal),{continuation:true})
+      }
     }
     if(timed?.state==='pending'&&tool.name==='platform_schedule_delete'&&args.scheduleId===timed.schedule.scheduleId&&!sourceArgs(args))
       return routerSchedules.delete({scheduleId:args.scheduleId,requestId:'stop:'+timed.id,authority:{conversationId,generation},event:timed},exec.signal)
