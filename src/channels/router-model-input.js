@@ -57,11 +57,12 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
   if(event.kind==='router.materials.completed')Object.assign(view,pick(event,['materialsResult','materialsRequest']))
   if(event.kind==='router.intake-evidence')view.intakeEvidence=pick(event.intakeEvidence,['nativeId','occurredAt','reason','authorization'])
   if(event.kind==='operator.message')view.operator=pick(event.operator,['requestId','actorId','text','destination'])
-  if(event.kind==='source.reaction'){
+  if(event.channelNotice)view.channelNotice={...event.channelNotice,sender:'钉钉',authorization:false}
+  if(event.channelNotice?.kind==='reaction'){
     view.reaction=event.reaction
     view.reactionGuidance='表情回应是针对原消息的互动信号，不是新消息、任务指令或授权，不因表情单独派活或自动回复。'
   }
-  if(event.kind==='source.retracted'){
+  if(event.kind==='source.retracted'||event.channelNotice?.kind==='recall'){
     view.retraction=event.retraction
     view.retractionGuidance='原消息已撤回，不再作为当前指令或授权。按仍有效的信息判断是否需要调整后续工作；不把撤回当成新请求、自动取消任务或回滚既成操作。'
   }

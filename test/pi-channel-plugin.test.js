@@ -1859,16 +1859,16 @@ test('钉钉修订详情不可读时不改版本、不清暂缓记录或接收�
  }finally{h.release();await h.f.close()}
 })
 
-test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正文冷恢复复活',{timeout:nativeTestTimeout(90000)},async t=>{
- const events=new Map()
- const h=await defaultDwsEcho(t,'success',{contextWindow:500000,beforeRouter:input=>{
-  for(const event of input.events.filter(event=>event.kind==='source.retracted'))events.set(event.id,{conversationId:input.conversationId,event})
+for(const direct of [false,true])test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正文冷恢复复活'+(direct?' private':' group'),{timeout:nativeTestTimeout(90000)},async t=>{
+ const events=new Map(), recallerId=direct?'alice':'moderator'
+ const h=await defaultDwsEcho(t,'success',{direct,contextWindow:500000,beforeRouter:input=>{
+  for(const event of input.events.filter(event=>event.kind==='source.message'&&event.channelNotice?.kind==='recall'))events.set(event.id,{conversationId:input.conversationId,event})
  }})
  try{
   h.release();const original={...h.raw,messageId:'recalled',text:'Original authorized request'}
   await h.receive(original);await h.app.tasks.whenIdle()
   const requests=h.f.requests.length
-  h.recall(original,{recaller_open_dingtalk_id:'moderator'})
+  h.recall(original,{recaller_open_dingtalk_id:recallerId})
   await eventually(async()=>h.channels.groupContext(h.identity.sessionId).messageFacts.recalled?.retracted&&(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').length===2,'撤回墓碑提交',t.signal)
   await h.app.tasks.whenIdle()
   const sources=(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').sort((a,b)=>a.version-b.version)
@@ -1880,11 +1880,11 @@ test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正�
   assert.equal(events.size,1)
   const {conversationId,event}=[...events.values()][0]
   assert.equal(conversationId,h.identity.sessionId);assert.equal(event.source,undefined);assert.equal(event.sourceId,undefined)
-  const moderator=h.channels.identity({...h.input(original),senderId:'moderator'}).principal
+  const moderator=h.channels.identity({...h.input(original),senderId:recallerId}).principal
   assert.deepEqual(event.retraction,{messageId:original.messageId,originalSourceId:sources[0].sourceId,originalVersion:1,originalActorId:sources[0].actorId,retractedBy:moderator,retractedAt:h.channels.groupContext(h.identity.sessionId).messageFacts.recalled.retraction.retractedAt})
   const requestCount=h.f.requests.length
   assert.equal((await h.receive(original)).reason,'message-retracted')
-  h.recall(original,{recaller_open_dingtalk_id:'moderator'})
+  h.recall(original,{recaller_open_dingtalk_id:recallerId})
   await h.receive(original)
   await h.restart([original]);await eventually(()=>h.plugin.health.healthy===true,'撤回后旧历史补拉完成',t.signal);await h.app.tasks.whenIdle()
   assert.deepEqual((await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').sort((a,b)=>a.version-b.version),sources)
@@ -1899,7 +1899,7 @@ test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正�
 for(const direct of [false,true])test('DWS reaction reaches the existing Router reservation without becoming a command: '+(direct?'private':'group'),{timeout:nativeTestTimeout(90000)},async t=>{
  const reacted=new Map()
  const h=await defaultDwsEcho(t,'success',{direct,contextWindow:500000,beforeRouter:input=>{
-  for(const e of input.events.filter(e=>e.kind==='source.reaction'))reacted.set(e.id,e)
+  for(const e of input.events.filter(e=>e.kind==='source.message'&&e.channelNotice?.kind==='reaction'))reacted.set(e.id,e)
  }})
  try{
   h.release();const original={...h.raw,messageId:'reaction-original',text:'Original sealed context'}
@@ -1911,7 +1911,7 @@ for(const direct of [false,true])test('DWS reaction reaches the existing Router 
   await eventually(()=>reacted.size===1,'Router receives reaction once',t.signal)
   await h.app.tasks.whenIdle()
   const [e]=reacted.values()
-  assert.equal(e.source,undefined);assert.equal(e.sourceId,undefined)
+  assert.equal(e.source,undefined);assert.equal(e.sourceId,undefined);assert.equal(e.channelNotice.authorization,false)
   assert.equal(e.reaction.messageId,original.messageId)
   assert.equal(e.reaction.actorId,h.channels.identity({...h.input(original),senderId:'same-account'}).principal)
   assert.equal(e.reaction.originalActorId,h.identity.principal);assert.equal(e.reaction.name,'like')

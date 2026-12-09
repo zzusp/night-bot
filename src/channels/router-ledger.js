@@ -2736,7 +2736,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const reaction={messageId:required(r.messageId),originalActorId:required(r.originalActorId),actorId:required(r.actorId),
         operation:required(r.operation),occurredAt:required(r.occurredAt),...r.operatorName?{operatorName:r.operatorName}:{},...r.name?{name:r.name}:{},...r.text?{text:r.text}:{}}
       if(nativeEventId.length>256||Object.values(reaction).some(value=>typeof value!=='string'||value.length>256)||!Number.isFinite(Date.parse(reaction.occurredAt)))fail('ROUTER_REACTION_INVALID')
-      const event=enqueue(conversationId,'reaction:'+nativeEventId,{kind:'source.reaction',reaction})
+      const event=enqueue(conversationId,'reaction:'+nativeEventId,{kind:'source.message',channelNotice:{kind:'reaction',text:'收到一条表情回应。',occurredAt:reaction.occurredAt},reaction})
       return changed({status:event.state,eventId:event.id})
     }
     if(kind==='router.intake-evidence.enqueue'){
@@ -2810,7 +2810,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const routerEvents=[]
         if(!prior&&original){
           const {retractedBy,retractedAt}=a.retraction??{}
-          routerEvents.push(enqueue(source.groupId,`retraction:${source.messageId}`,{kind:'source.retracted',suppressChannelOutcome:true,retraction:{
+          routerEvents.push(enqueue(source.groupId,`retraction:${source.messageId}`,{kind:'source.message',channelNotice:{kind:'recall',text:'原消息已撤回。'},retraction:{
             messageId:source.messageId,originalSourceId:original.sourceId,originalVersion:original.version,originalActorId:original.actorId,
             ...typeof retractedBy==='string'&&retractedBy?{retractedBy}:{},
             ...typeof retractedAt==='string'&&Number.isFinite(Date.parse(retractedAt))?{retractedAt}:{}
@@ -4151,7 +4151,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const reviewTask=reviewTaskId?read('tasks',reviewTaskId,true):undefined
           const task=event.taskId?read('tasks',event.taskId,true):selfScope(reviewTask)===event.conversationId?reviewTask:undefined
           const source=event.kind==='source.message'&&event.sourceId?read('sources',event.sourceId,true):undefined
-          const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text
+          const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text??event.channelNotice?.text
           const title=typeof value==='string'&&!containsSecret(value)?value:''
           const kind=event.outcomeGapReview||event.selfCheck?.taskStateGap||event.selfCheck?.peerWaitGap||event.selfCheck?.taskReminder?.waitBindingGap
             ||event.selfCheck?.taskReminder?.assistanceGap?'ledger-gap'
