@@ -16,6 +16,7 @@ import {routerTaskSummary,routerTaskReceipt} from './router-task-view.js'
 import {MAX_ROUTER_HANDOFF_LENGTH,normalizeRouterHandoff} from './router-handoff.js'
 import {routerOperatingGuide} from './router-operating-guide.js'
 import {routerMemoryRead} from '../memory/router-read.js'
+import {recipientAddressingMemory} from '../memory/recipient-addressing.js'
 import {explicitPersonalMemoryArgs,routerMemoryMutations} from '../memory/router-write.js'
 import {routerLearnedSkillFiles} from '../memory/router-learned-skill-files.js'
 import {routerSkillFiles} from '../memory/router-skill-files.js'
@@ -148,8 +149,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
   }
   const sourceArgs=args=>['sourceId','messageVersion','sourceQuote'].some(field=>args[field]!==undefined)
-  const originalMutation=run=>async(args,exec)=>{
-    const validate=()=>learningSource(args,exec)
+  const originalMutation=(run,validateSource=learningSource)=>async(args,exec)=>{
+    const validate=()=>validateSource(args,exec)
     return run(exec.agent,await validate(),args,validate)
   }
   const maintenance=(run,legacy)=>async(args,exec)=>{
@@ -376,6 +377,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const maxPreviewBytes=Math.min(OUTCOME_SOURCE_PREVIEW_BYTES,Math.floor(24000/(9*Math.max(1,outcomes.length))))
     const taskOutcomeQuestions=await mapIndependentReads(outcomes,concurrency,({task,event,original})=>
       outcomeReplyScope(query,conversationId,task,event,original,{maxPreviewBytes}))
+    const addressingMemory=await recipientAddressingMemory(agentCtx.get('memory')?.store,
+      outcomes.map(({original})=>original))
     const reusableOutcomes=(binding.global?await mapIndependentReads(events.filter(pendingOutcome),concurrency,async event=>{
       const audiences=await query('router.reuse-audiences',{conversationId,taskId:event.taskId})
       if(!audiences.length)return null
@@ -392,7 +395,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     if(events.length===1&&events[0].outcomeGapReview)
       return currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{}})
     const outcomesAdmitted=events.filter(event=>event.state==='pending'&&!event.deliveryHold).map(event=>event.taskEvent)
-    return (boundScheduleReview?boundScheduleReview+'\n':'')+currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{},...peerRequests.length?{peerRequests}:{},...teamOutcomes.length?{teamOutcomes}:{},...reusableOutcomes.length?{reusableOutcomes}:{}})
+    return (boundScheduleReview?boundScheduleReview+'\n':'')+currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{},...addressingMemory.length?{addressingMemory}:{},...peerRequests.length?{peerRequests}:{},...teamOutcomes.length?{teamOutcomes}:{},...reusableOutcomes.length?{reusableOutcomes}:{}})
       +(outcomesAdmitted.some(isAchievedWorkOutcome)?'\nWork 本轮达标（workConclusion=achieved，action=complete）：采用 Work 的已核验结论，不重新验收、不派审核。先对照当前对话、原任务整体目标与 completionContexts.requirementUpdates 中的有效补充，判断本轮结果是阶段成果还是整项交付、此刻是否需要回复。需要回复时，按实际提问和有效约定整理结论，用原 sourceId 和对应 outcomeEventId 回复；需附件只确认登记版本、文件和受众。沿用原送达回执防重，确认送达后标记已交付。内部或明确静默的结果只做内部处置，不外发。若目标已被新消息改变，按当前消息处理，不把旧结果当作新结果。\n'+completionDeliveryRule:'')
       +(outcomesAdmitted.some(result=>result?.result?.workConclusion==='not-achieved')?'\n未达标的 Work 结果（workConclusion=not-achieved）：不要发交付回复；这不等于不答用户的追问。用户明确追问进度或状态，且本轮已有能回答原问题的核实结果时，先按原提问回报，再处置剩余事项。用其 nextStep 的具体动作、责任人、截止时间异步安排原任务；能自行完成就打回原 Work，仅交办能推进原目标的动作和验收证据。确需协作才协调；未知责任人先按已有信息查明，无明确期限给预估，不代外部承诺。未被追问时，按原约定条件或确需对方处理的真实阻塞通知，不在前台等返工。':'')
       +(!boundScheduleReview&&outcomesAdmitted.some(result=>result?.kind==='task.blocked'||result?.result?.workConclusion==='not-achieved')?'\n'+outcomeBlockerRecall+'\n'+outcomeFollowUpRule:'')
@@ -626,8 +629,12 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const requester=args.requestSourceId===undefined?undefined:await taskMessage({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
         const scoped=exact?{...args,conversation:args.conversation??exact.groupId,messageVersion:args.messageVersion??exact.version}:requester&&!args.conversation&&(!args.author||!args.keyword)?{...args,conversation:requester.groupId}:args
         const result=await readRouterInbox({channels:agentCtx.get('channels'),query,conversationId,requester,args:scoped,excludeSourceIds:requester?[requester.sourceId]:[]})
+        const senders=(result.source?[result.source]:result.sources??[]).filter(row=>row.actorId&&row.senderName&&row.bodyAvailable!==false)
+        const [sender]=senders
+        const addressingMemory=sender&&senders.every(row=>row.actorId===sender.actorId&&row.senderName===sender.senderName)
+          ?await recipientAddressingMemory(agentCtx.get('memory')?.store,[sender]):[]
         await current(exec)
-        return result
+        return addressingMemory.length?{...result,addressingMemory}:result
       }}]:[],
     ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把已保存的有效消息及其版本关联到从 Bot 收件记录核实的原任务，无需是本轮入箱。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充交回原任务，无需区分同会话或跨会话。确需续办已完成或由 Router 因无法推进而关闭的同一目标，用 reopen，带本次实际补充。两者必须有同一真实发起人，按任务 ID 操作原任务最新状态。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
       parameters:{type:'object',additionalProperties:false,required:['operationId','sourceId','messageVersion','originalSourceId','originalMessageVersion','taskId','relation'],
@@ -847,14 +854,14 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         operationId:residentOperationId(conversationId,'goal-delivered:'+args.eventId+':'+args.taskId)}))
     }},
     {name:'resident_dependency_evaluate',description:'核对前置结果与实际验收条件后评估依赖。只有satisfied且当前权限/版本有效才释放后续；continue/wait保持阻塞。参数从当前前置任务的 resident_task_query(detail=full) 回执读取，不要猜。遇到过期或引用无效时回查当前回执，不换写法盲试。',parameters:{type:'object',additionalProperties:false,required:['operationId','dependencyId','completionEventId','decision','evidence'],properties:{operationId:string,dependencyId:string,completionEventId:{...string,description:'原样使用 dependencyCompletion.completionEventId，不用入箱事件 ID、命令 ID 或产物 ID。'},prerequisiteRequirementRevision:integer,requirementRevision:integer,controlRevision:integer,arrangementRevision:integer,decision:{enum:['satisfied','continue','wait']},evidence:{...strings,description:'satisfied 时从 dependencyCompletion.evidenceRefs 选取能支持实际条件的条目，逐条原样复制，包括整句文字。不能改写或混入单列的产物路径、产物 ID、完成事件 ID；它们只有已在 evidenceRefs 中时才是有效引用。'}}},execute:({prerequisiteRequirementRevision,requirementRevision,controlRevision,arrangementRevision,...args})=>command('router.evaluate',{conversationId,generation,...args,useCurrentTask:true,operationId:residentOperationId(conversationId,args.operationId)})},
-    {name:'resident_memory_remember',description:'主动更新已有记忆：按 topic/key 和 expectedRevision，填稳定 operationId；content 含 summary、why、howToApply，可选 clues，或仅填 title/indexSummary 改索引。不传人工来源，保留原适用对象。新建人工记忆用 memory 与当前 sourceId/messageVersion/sourceQuote（本批完整原文；evidence 逐字引用，appliesTo 区分个人与情景）。持续偏好也走同一入口，保留原话证据与适用范围。只有 persisted=true 才能确认。',parameters:{type:'object',additionalProperties:false,required:['topic','key'],properties:{...identity,topic:string,key:string,title:{...string,maxLength:120},indexSummary:{...string,maxLength:240},content:{type:'object',additionalProperties:false,required:['summary','why','howToApply'],properties:{summary:string,why:string,howToApply:string,clues:string}},memory:routerMemoryParameters,sourceQuote:string,expiresAt:string,expectedRevision:{type:'integer',minimum:0}}},execute:maintenance((actor,proof,args,validate)=>{
+    {name:'resident_memory_remember',description:'主动更新已有记忆：按 topic/key 和 expectedRevision，填稳定 operationId；content 含 summary、why、howToApply，可选 clues，或仅填 title/indexSummary 改索引。不传人工来源，保留原适用对象。保存有人工来源的记忆用 memory 与 sourceId/messageVersion/sourceQuote（该消息的有效版本和完整原文；evidence 逐字引用，appliesTo 区分个人与情景）。同一会话的有效原消息不必在本轮；不要用已被更正的历史内容覆盖当前约定。持续偏好也走同一入口，保留原话证据与适用范围。只有 persisted=true 才能确认。',parameters:{type:'object',additionalProperties:false,required:['topic','key'],properties:{...identity,topic:string,key:string,title:{...string,maxLength:120},indexSummary:{...string,maxLength:240},content:{type:'object',additionalProperties:false,required:['summary','why','howToApply'],properties:{summary:string,why:string,howToApply:string,clues:string}},memory:routerMemoryParameters,sourceQuote:string,expiresAt:string,expectedRevision:{type:'integer',minimum:0}}},execute:maintenance((actor,proof,args,validate)=>{
       if(args.memory!==undefined||args.expiresAt!==undefined)fail('MEMORY_OPERATION_INVALID')
       return agentCtx.get('memory').maintainRouterMemory(actor,proof,{...args,decision:'update'},validate)
     },originalMutation(async(actor,original,args,validate)=>{
       const resolve=async()=>{const values=[];for(const ref of args.memory?.evidence??[]){const value=await source(ref.sourceId,ref.messageVersion);if(value.authorizationRevoked||value.triageHold||value.archiveRestoreHold)fail('ROUTER_SOURCE_STALE');values.push(value)}return values}
       const evidenceSources=await resolve()
       return agentCtx.get('memory').mutateChannelSource(actor,original,{...args,action:'remember'},async()=>{await validate();if(!isDeepStrictEqual(await resolve(),evidenceSources))fail('ROUTER_SOURCE_STALE')},evidenceSources)
-    }))},
+    },taskMessage))},
     {name:'resident_memory_forget',description:'直接删除已过时或错误的共享记忆，撤销候选和派生项。按 topic/key、expectedRevision 和稳定 operationId 提交，无需等待人工消息。',parameters:{type:'object',additionalProperties:false,required:['topic','key'],properties:{...identity,topic:string,key:string,sourceQuote:string,expectedRevision:{type:'integer',minimum:0}}},execute:maintenance((actor,proof,args,validate)=>agentCtx.get('memory').maintainRouterMemory(actor,proof,{...args,decision:'delete'},validate),originalMutation((actor,original,args,validate)=>agentCtx.get('memory').mutateChannelSource(actor,original,{...args,action:'forget'},validate)))},
     {name:'resident_resource_temperature',description:'只在当前用户明确要求时，直接把指定记忆或 Skill 改为 hot/cold；不改正文、不等自检。先查清现有目标和当前版本，不猜，不批量套用。sourceQuote 填本批明确交办的完整原文。自动复盘不得用此工具。',
       parameters:{type:'object',additionalProperties:false,required:['sourceId','messageVersion','sourceQuote','target','temperature'],properties:{...identity,sourceQuote:string,temperature:{enum:['hot','cold']},target:{oneOf:[

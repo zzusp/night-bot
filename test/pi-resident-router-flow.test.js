@@ -125,7 +125,7 @@ test('explicit channel preference is accepted memory before acknowledgement and 
   t.diagnostic(JSON.stringify({case:'channel-preference-memory',accepted:true,candidate:false,memoryRevision:saved.revision,entryRevision:entry.revision,quoteSha256:entry.source.quoteSha256,diskHashVerified:true,originalActorAndMessageBound:true,groupRouterWriteGrantUnchanged:true,writeBeforeAcknowledgement:true,coldRestart:true,crossConversationRecall:true,contextVerified:true,scenarioSearch:true,subjectApplicability:recalls.map(row=>row.status),historicalResultRebound:historyRebound,currentDocumentRequestPreserved:true,replayWrites:0,realVendorMessages:0}))
 })
 
-test('channel memory follows Router decisions while preserving current source and literal evidence boundaries',{timeout:nativeTestTimeout(150000)},async t=>{
+test('channel memory follows Router decisions with durable source identity and literal evidence boundaries',{timeout:nativeTestTimeout(150000)},async t=>{
   const cases=[
     {id:'valid-source',text:'以后请优先用简短回答。',ok:true},
     {id:'addressed-repository-request',text:'小小鹏，你要记住最好每个代码仓库维护一个固定的目录，每次分析排查某个代码仓库时，拉取最新的代码就行，这样不用每次都重新拉取整个代码仓库',ok:true},
@@ -133,7 +133,7 @@ test('channel memory follows Router decisions while preserving current source an
     {id:'background-before-request',text:'小助手，代码仓库、生产只读数据库、线上 K3S 其他 Pod 日志、Redis 和 OSS 的访问都已经可达了，请你记住访问方式或沉淀skill，在后续你的日常工作中，这些内容你会经常用到。对了漏了一个 playwright 无头浏览网页，这个也会很常用',ok:true},
     {id:'router-selected-fact',text:'仓库检索使用已有固定目录，并保留本地改动。',ok:true},
     {id:'durable-fact-with-temporary-word',text:'今天的复盘确认了长期约定：全部渠道共享Bot学习库。',ok:true},
-    {id:'historical-source',text:'查一下当前状态。',borrow:true,code:'MEMORY_CURRENT_SOURCE_REQUIRED'},
+    {id:'historical-source',text:'继续刚才的记忆保存。',borrow:true,borrowSave:true,ok:true},
     {id:'foreign-source',text:'请看另一会话的进度。',borrow:true,room:'foreign-room',code:'ROUTER_SOURCE_FORBIDDEN'},
     {id:'stale-version',text:'以后请直接说明结论。',version:2,code:'ROUTER_SOURCE_FORBIDDEN'},
     {id:'quoted-source',text:'这是他人说过的话。',quote:'以后请不要附报告。',code:'MEMORY_SOURCE_QUOTE_REQUIRED'},
@@ -156,8 +156,8 @@ test('channel memory follows Router decisions while preserving current source an
       const input=router(body),source=input.events.find(event=>event.source)?.source
       if(!source)return settle(body,input)
       const item=cases.find(row=>row.id===source.messageId),step=steps.get(item.id)??0;steps.set(item.id,step+1)
-      if(step===0){if(item.ok)borrowed=source;const text=item.short??item.quote??item.text
-        const memory=memoryDraft(source,item.context);if(item.shortEvidence)memory.evidence[0].quote=source.text.slice(1)
+      if(step===0){if(item.ok&&!item.borrow)borrowed=source;const text=item.borrowSave?borrowed.text:item.short??item.quote??item.text
+        const memory=memoryDraft(item.borrowSave?borrowed:source,item.context);if(item.shortEvidence)memory.evidence[0].quote=source.text.slice(1)
         if(item.evidenceBorrow)memory.evidence.push({id:'E2',source:'message',sourceId:borrowed.sourceId,messageVersion:borrowed.version,quote:borrowed.text})
         if(item.evidenceVersion)memory.evidence[0].messageVersion=item.evidenceVersion
         if(item.evidenceMissing)memory.evidence[0].sourceId='missing-source'
@@ -180,12 +180,12 @@ test('channel memory follows Router decisions while preserving current source an
   const originals=await h.query('source.list')
   assert.deepEqual(saved.entries.map(row=>row.key).sort(),cases.filter(item=>item.ok).map(item=>item.id).sort())
   for(const item of cases.filter(item=>item.ok)){
-    const entry=saved.entries.find(row=>row.key===item.id),original=originals.find(source=>source.messageId===item.id)
-    assert.equal(entry.context.summary,item.text);assert.equal(entry.source.messageId,original.sourceId)
-    assert.equal(entry.source.actor,hash(original.actorId));assert.equal(entry.source.quoteSha256,hash(item.text))
+    const entry=saved.entries.find(row=>row.key===item.id),original=originals.find(source=>source.messageId===(item.borrowSave?'durable-fact-with-temporary-word':item.id))
+    assert.equal(entry.context.summary,original.text);assert.equal(entry.source.messageId,original.sourceId)
+    assert.equal(entry.source.actor,hash(original.actorId));assert.equal(entry.source.quoteSha256,hash(original.text))
   }
   assert.equal(h.sent.length,0);assert.equal((await h.query('task.list')).length,0)
-  t.diagnostic(JSON.stringify({case:'channel-memory-authority',checks:cases.length,routerDecidesWithoutPhraseGate:true,currentSourceAndFullQuoteRequired:true,secretRefused:true}))
+  t.diagnostic(JSON.stringify({case:'channel-memory-authority',checks:cases.length,routerDecidesWithoutPhraseGate:true,historicalSameConversationAllowed:true,fullQuoteRequired:true,secretRefused:true}))
 })
 
 test('read-only Router reports actual memory and Skill refusals without persisting either',{timeout:nativeTestTimeout(40000)},async t=>{
