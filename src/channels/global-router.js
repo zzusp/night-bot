@@ -1,4 +1,4 @@
-import {noEffectRouterPacket,settledSelfCheckPacket} from './router-held-proof.js'
+import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
@@ -23,6 +23,7 @@ const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
 const LOOKUP_REPLY_BATCH_SIZE=4
 const MAX_STEER_BATCH_SIZE=20
 const SELF_CHECK_STEER_GRACE_MS=2500
+const transientOutcomeReadErrors=new Set(['PI_SESSION_CHANGED','PI_SESSION_UNCOMMITTED_TAIL','PI_SESSION_COMMIT_REQUIRED','EBUSY','EAGAIN','EINTR','EMFILE','ENFILE','ETIMEDOUT'])
 const aged=(at,now)=>Number.isFinite(Date.parse(at))&&now-Date.parse(at)>=ROUTER_INTERNAL_AGE_MS
 export function selectRouterConversation(heads,now=Date.now(),prioritizeUsers=false){
   // An aged internal event gets a turn before more user work, without
@@ -122,6 +123,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
   let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,foregroundEpoch=0,inboxEpoch=0,closed=false
+  let heldOutcomeScan,heldOutcomeRetry,heldOutcomesChecked=false,heldOutcomeDelay=1000
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
     check()
@@ -514,11 +516,51 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       event.state!=='pending'||event.deliveryHold||event.sharedHold||event.reviewedPacketIds?.length)return false
     const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId}
-    if(!native||noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
+    if(!native)return false
+    if(event.kind==='task.completed'&&await deferReceiptedOutcome(scope,event.taskId,native))return true
+    if(noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
     // Requeue this result, not the Work or a send. An unknown side effect
     // and an already recovered packet stay on the existing review path.
     const receipt=await command('router.shared.defer-steered',scope)
     return receipt.result.deferred===true
+  }
+
+  async function deferReceiptedOutcome(scope,taskId,native){
+    const appliedContinuation=receiptedOtherTaskContinuation(native,scope,taskId)
+    if(!appliedContinuation)return false
+    const receipt=await command('router.shared.defer-steered',{...scope,appliedContinuation},
+      'router-defer-receipted-outcome:'+hash([scope,appliedContinuation]))
+    return receipt.result.deferred===true&&receipt.replayed!==true
+  }
+
+  function recoverHeldOutcomes(){
+    if(closed||heldOutcomesChecked||heldOutcomeScan||heldOutcomeRetry)return
+    heldOutcomeScan=(async()=>{
+      const held=await query('router.held-review.next',{outcomeOnly:true})
+      if(closed||!held?.length){heldOutcomesChecked=true;return}
+      let native
+      try{native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})}
+      catch(error){
+        if(!closed&&transientOutcomeReadErrors.has(error.code)){
+          heldOutcomeRetry=setTimeout(()=>{heldOutcomeRetry=undefined;recoverHeldOutcomes()},heldOutcomeDelay)
+          heldOutcomeRetry.unref()
+          heldOutcomeDelay=Math.min(heldOutcomeDelay*2,60000)
+          return
+        }
+        heldOutcomesChecked=true
+        throw error
+      }
+      heldOutcomesChecked=true
+      for(const {conversationId,generation,id,taskId,packetId} of held){
+        if(closed)break
+        try{
+          ctx.get('channels').assertGroupTarget(conversationId)
+          if(await deferReceiptedOutcome({conversationId,generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:id,packetId},taskId,native))
+            void schedule(conversationId).catch(cause=>errors.set(conversationId,cause))
+        }catch(error){ctx.logger?.warn?.(error.code??'ROUTER_HELD_OUTCOME_RECOVERY_FAILED')}
+      }
+    })().catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_HELD_OUTCOME_RECOVERY_FAILED'))
+      .finally(()=>{heldOutcomeScan=undefined})
   }
 
   async function drain(conversationId,acceptFreshBatch){
@@ -905,16 +947,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         ids.sort((a,b)=>Number(b===last)-Number(a===last))
       }
       const work=ids.map(id=>schedule(id).catch(error=>{failures.push({conversationId:id,code:error.code??error.message})}))
+      recoverHeldOutcomes()
       if(wait)await Promise.all(work)
       return {failures}
     },
     close(){return closing??=(async()=>{
       closed=true
+      clearTimeout(heldOutcomeRetry)
       for(const job of requests.values())job.resolve()
       requests.clear()
       await opening?.catch(()=>{})
       const interruption=handle?.interrupt();void interruption?.catch(()=>{})
-      await Promise.allSettled([runner,operator].filter(Boolean))
+      await Promise.allSettled([runner,operator,heldOutcomeScan].filter(Boolean))
       try{await interruption}finally{await handle?.dispose()}
     })()},
   }

@@ -509,6 +509,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return rows('router_rotations').every(rotation=>rotation.conversationId!==row.conversationId
       ||rotation.id===row.deliveryHold?.handoffId||released.has(rotation.id)||!rotation.recovery?.unknownSourceIds.includes(row.sourceId))
   }
+  function currentReceiptedOutcome(row){
+    if(row?.state!=='pending'||row.kind!=='task.completed'||!row.trackOutcome||row.deliveryHold||row.reviewedPacketIds?.length)return false
+    const outcome=row.taskEventId&&readEvent(row.taskEventId)
+    return isCurrentOutcomeRow(row,outcome)&&outcomeBinding(read('tasks',row.taskId,true),outcome,row.conversationId)
+  }
+  const receiptedOutcomeHold=row=>row.sharedHold?.code==='ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'
+    &&row.sharedHold.sessionId===GLOBAL_ROUTER_SESSION&&!!row.sharedHold.packetId
   function independentSource(pending, excluded){
     return pending.find(row=>{
       if(excluded.has(row.id)||row.kind!=='source.message')return false
@@ -2877,8 +2884,17 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.shared.defer-steered'){
       const conversation=conversationOf(a),event=read('router_inbox',required(a.eventId),true)
       if(conversation.sharedSessionId!==a.sessionId||event?.conversationId!==conversation.id||event.state!=='pending'
-        ||event.deliveryHold||event.sharedHold)fail('ROUTER_EVENT_SCOPE')
-      event.reviewedPacketIds=[...new Set([...(event.reviewedPacketIds??[]),required(a.packetId)])]
+        ||event.deliveryHold)fail('ROUTER_EVENT_SCOPE')
+      const packetId=required(a.packetId)
+      if(a.appliedContinuation){
+        const {taskId,operationId,wakeId}=a.appliedContinuation
+        const prior=read('router_actions',operationRowId(conversation.id,operationId),true)
+        if(a.sessionId!==GLOBAL_ROUTER_SESSION||!currentReceiptedOutcome(event)||!taskId||taskId===event.taskId
+          ||prior?.result?.task?.taskId!==taskId||!wakeId||prior.result.wakeId!==wakeId||event.sharedHold&&(!receiptedOutcomeHold(event)
+            ||event.sharedHold.packetId!==packetId||event.sharedHold.generation!==conversation.generation))return changed({deferred:false})
+        if(event.sharedHold){delete event.sharedHold;event.sharedReleaseId=commandId}
+      }else if(event.sharedHold)fail('ROUTER_EVENT_SCOPE')
+      event.reviewedPacketIds=[...new Set([...(event.reviewedPacketIds??[]),packetId])]
       write('router_inbox',event)
       return changed({deferred:true})
     }
@@ -4148,6 +4164,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.outcome-inspection')return inspectOutcomes(q.overdueBefore)
     if(q.kind==='router.peer-waits.observe')return peerWaitAudits()
     if(q.kind==='router.outcome-gaps.observe')return observeOutcomeGaps(q.after,q.currentOnly===true)
+    if(q.kind==='router.held-review.next'&&q.outcomeOnly===true){
+      const conversations=q.conversationId?[conversationOf(q)]:rows('conversations')
+      const generations=new Map(conversations.filter(row=>row.phase==='active'&&row.sharedSessionId===GLOBAL_ROUTER_SESSION)
+        .map(({id,generation})=>[id,generation]))
+      return rows('router_inbox').flatMap(row=>{
+        const generation=generations.get(row.conversationId)
+        return generation!==undefined&&receiptedOutcomeHold(row)&&row.sharedHold.generation===generation&&currentReceiptedOutcome(row)
+          ?[{id:row.id,taskId:row.taskId,conversationId:row.conversationId,generation,packetId:row.sharedHold.packetId}]:[]
+      })
+    }
     if(q.kind==='router.held-review.next'){
       const conversation=conversationOf(q)
       const candidates=q.eventId===undefined?pendingInbox(conversation.id,false):[read('router_inbox',q.eventId,true)]

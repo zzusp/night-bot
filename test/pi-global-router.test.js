@@ -18,7 +18,7 @@ import {residentRouterHost} from './fixtures/router-deferred-decisions.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {GLOBAL_ROUTER_SESSION,scopedRouterMessages,freshRouterPacket,selectRouterConversation} from '../src/channels/global-router.js'
+import {GLOBAL_ROUTER_SESSION,openGlobalRouterLifecycle,scopedRouterMessages,freshRouterPacket,selectRouterConversation} from '../src/channels/global-router.js'
 
 const settle=input=>({tool:'resident_router_settle',args:{operationId:'settle:'+input.events.map(event=>event.id).join(','),eventIds:input.events.map(event=>event.id),
   ...input.events.some(event=>event.selfCheck?.followUpPlanId||event.externalProgress?.followUpDispositionRequired)
@@ -947,6 +947,74 @@ test('a Work result marked reportsFinal need not become a channel reply before t
  assert.equal(checked,true)
  assert.equal((await h.query('task.get',{taskId:'release-preparation-verification'})).status,'completed')
  assert.deepEqual(h.sent,[])
+})
+
+test('after restart, Router gets the exact held result without repeating an already committed continuation',{timeout:nativeTestTimeout(50000)},async t=>{
+ const parent='ready-acceptance',child='internal-check'
+ const requests=new Map(),planned=new Set()
+ let canRecover=false,childEventId,actionCount=0
+ const h=await residentRouterHost(t,body=>{
+  const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)
+  if(!input)return taskInput(body)?decision('Work results recorded.'):{text:'Idle'}
+  if(last==='resident_router_settle')return {text:'Settled'}
+  const source=input.events.find(event=>[parent,child].includes(event.source?.messageId))?.source
+  if(source&&!planned.has(source.messageId)){
+   const taskId=source.messageId;planned.add(taskId);requests.set(taskId,source)
+   return call('resident_task_plan',{operationId:'plan-'+taskId,sourceId:source.sourceId,messageVersion:source.version,dependencies:[],
+    tasks:[{taskId,title:taskId,objective:'Check the fixture',requirements:[],handoff:'Return a local check.',workRole:'verification',reportsFinal:false}]})
+  }
+  const result=input.events.find(event=>event.kind==='task.completed'&&event.taskId===child)
+  if(result&&!canRecover){
+   childEventId=result.id
+   if(last==='resident_task_action'){
+    assert.equal(receipt(body)?.result?.task?.taskId,parent)
+    return {text:'The other work has been continued.'}
+   }
+   const origin=requests.get(parent);actionCount++
+   return call('resident_task_action',{taskId:parent,kind:'reopen',sameGoal:true,operationId:'resume-other-work',
+    sourceId:origin.sourceId,messageVersion:origin.version,handoff:'Continue the original acceptance work.'})
+  }
+  return settle(input)
+ },{config:{globalRouter:true},wrapStore:store=>Object.create(store,{command:{value:action=>
+  action.kind==='router.shared.defer-steered'&&!canRecover?{result:{deferred:false}}:store.command(action)}})})
+ const origin=channelMessage(parent)
+ await h.receive(origin);await h.service.whenIdle()
+ await h.receive(channelMessage(child));await h.service.whenIdle()
+ const conversationId=h.host.ctx.channels.identity(origin).sessionId
+ const saved=async()=>(await h.query('router.batch-events',{conversationId,eventIds:[childEventId]}))[0]
+ const hold=(await saved()).sharedHold
+ assert.ok(hold?.packetId)
+ const continued=await h.query('task.get',{taskId:parent})
+ canRecover=true
+ await h.restart({waitForRouter:true,restoreIdleRouters:true})
+ const recovered=await eventually(async()=>{const row=await saved();return row.state==='consumed'&&row},'Router handles the original result')
+ assert.equal(recovered.state,'consumed')
+ assert.deepEqual(recovered.reviewedPacketIds,[hold.packetId])
+ assert.equal(actionCount,1)
+ assert.equal((await h.query('task.get',{taskId:parent})).runSequence,continued.runSequence)
+ assert.deepEqual(h.sent,[])
+})
+
+test('historical outcome recovery does not wait for native IO or keep checking an unproved hold', {timeout:5000}, async t=>{
+ const started=Promise.withResolvers(),blockedRead=Promise.withResolvers()
+ let reads=0,commands=0
+ const services={agents:{},channels:{assertGroupTarget(){}},sessionPersistence:{readNative(){
+  if(++reads===1){started.resolve();return blockedRead.promise}
+  return {header:{},entries:[],audit:[]}
+ }}}
+ const held={id:'old-result',conversationId:'room',generation:1,taskId:'work',packetId:'previously-admitted'}
+ const router=openGlobalRouterLifecycle({ctx:{get:key=>services[key]},store:{
+  query:args=>args.outcomeOnly===true?[held]:[],command:()=>{commands++;return {result:{deferred:false}}},
+ }})
+ t.after(()=>router.close())
+ assert.deepEqual(await router.recover(),{failures:[]})
+ await started.promise
+ blockedRead.reject(Object.assign(new Error('Temporarily busy'),{code:'EBUSY'}))
+ await eventually(()=>reads===2,'startup retries its temporarily busy read')
+ await nextTurn()
+ await router.recover();await router.recover()
+ assert.equal(reads,2)
+ assert.equal(commands,0)
 })
 
 test('a queued peer handoff survives a cold start and runs once after both dependencies are accepted', {timeout:nativeTestTimeout(60000)},async t=>{

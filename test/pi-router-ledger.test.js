@@ -1987,6 +1987,47 @@ test('completion probe is conversation-scoped and summarized handoff cannot abor
   assert.equal((await f.query('router.rotations',{conversationId:f.conversationId}))[0].state,'summarized')
 })
 
+for(const stale of [false,true])test(`a receipted continuation does not replay when ${stale?'retaining a stale hold':'requeuing another current result'}`,async t=>{
+  const f=await fixture(t,{channel:'im'}),{conversationId,generation,sourceId}=f
+  const scope={conversationId,generation,sessionId:'router-global-v1'}
+  await f.command('router.shared.adopt',{...scope,expectedId:'router-generation-one',expectedGeneration:generation,eventIds:[]})
+  await f.plan({dependencies:[]})
+  const {event}=await f.complete('a');await f.complete('b')
+  const {id:eventId}=(await f.query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+  const packetId='completed-a-packet',operationId='continue-b',taskId='b'
+  await f.command('router.shared.hold',{...scope,eventIds:[eventId],packetId})
+  const reopen=(taskId,operationId)=>f.command('router.task-action',{...scope,sourceId,messageVersion:1,useCurrentTask:true,inputSource:true,
+    operationId,kind:'task.supplement',action:{taskId},taskInput:{text:'Continue the original work.'}},'router-action:'+operationId)
+  const {result:{wakeId}}=await reopen(taskId,operationId)
+  assert.ok(wakeId)
+  if(stale)await reopen('a','continue-a')
+  const candidates=()=>f.query('router.held-review.next',{outcomeOnly:true})
+  assert.deepEqual(await candidates(),stale?[]:[{id:eventId,conversationId,generation,taskId:'a',packetId}])
+  const db=new DatabaseSync(f.dbPath)
+  try{
+    const setHoldGeneration=db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold.generation',?) WHERE id=?")
+    setHoldGeneration.run(generation-1,eventId)
+    assert.deepEqual(await candidates(),[])
+    setHoldGeneration.run(generation,eventId)
+  }finally{db.close()}
+  const readEvent=async()=>(await f.query('router.batch-events',{conversationId,eventIds:[eventId]}))[0]
+  const before=await readEvent(),other=await f.query('task.get',{taskId}),wakes=await f.query('wake.list',{taskId})
+  const recovery={...scope,eventId,packetId,appliedContinuation:{taskId,operationId,wakeId}}
+  for(const input of [{...recovery,packetId:'different-packet'},
+    {...recovery,appliedContinuation:{taskId,operationId:'not-recorded',wakeId}},
+    {...recovery,appliedContinuation:{taskId,operationId,wakeId:'not-recorded'}}])
+    assert.equal((await f.command('router.shared.defer-steered',input)).result.deferred,false)
+  assert.deepEqual(await readEvent(),before)
+  assert.equal((await f.command('router.shared.defer-steered',recovery)).result.deferred,!stale)
+  const row=await readEvent()
+  assert.equal(row.state,'pending')
+  if(stale)assert.deepEqual(row,before)
+  else{assert.equal(row.sharedHold,undefined);assert.deepEqual(row.reviewedPacketIds,[packetId]);assert.deepEqual(await candidates(),[])}
+  assert.deepEqual(await f.query('task.get',{taskId}),other)
+  assert.deepEqual(await f.query('wake.list',{taskId}),wakes)
+  assert.equal((await f.query('notification.list')).length,0)
+})
+
 for(const delivered of [false,true])test(`acknowledged source needs task action or source-grounded disposition (${delivered?'delivered':'prepared'})`,async t=>{
   const f=await fixture(t),{conversationId,generation,sourceId}=f
   await f.command('triage.commit',{dispositions:[{sourceId,messageVersion:1,needsHandling:true,reason:'Explicit investigation',reply:'I will investigate.'}]})
