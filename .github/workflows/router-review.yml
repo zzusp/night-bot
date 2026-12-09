@@ -101,7 +101,7 @@ jobs:
           --test-name-pattern 'explicit immediate text|contextual sends keep private'
           test/pi-router-cross-channel.test.js
       - run: >-
-          node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt'
+          node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt|Router links a verified same-group reference'
           test/pi-router-inbox-history.test.js
       - run: >-
           node --test --test-name-pattern 'unrelated host read|cannot infer a background producer exit|ordinary Work considers reusable memory|Work reuses a fitting recovery clue|native Work checks the selected prerequisite artifact'
