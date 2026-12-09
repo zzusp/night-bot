@@ -108,6 +108,37 @@ test('原生图片先验证附件字节，缺失图片不能返回完整', async
   await assert.rejects(valid.call('group_resource_get', { messageId: 'a', type: 'attachment', resourceId: 'image-a' }), /outside_request/)
 })
 
+
+test('DWS refreshes the single image reference from the exact message on retry', async t=>{
+  const cwd=await mkdtemp(path.join(tmpdir(),'exact-media-ref-'))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCA0AAAAASUVORK5CYII=','base64')
+  let scope='g',resources=[{type:'mediaId',resourceId:'refreshed'}],downloaded=[]
+  const a=createDwsAdapter({enabled:true,runner:{cwd,async run(args){
+    if(args.includes('+messages-mget')){
+      assert.equal(args[args.indexOf('--msg-ids')+1],'m')
+      return {exitCode:0,stdout:JSON.stringify({complete:true,failedCount:0,foundCount:1,failures:[],notFoundMessageIds:[],messages:[{conversationId:scope,messageId:'m',resourceRefs:resources}]})}
+    }
+    assert.equal(args[args.indexOf('--open-conversation-id')+1],'g')
+    assert.equal(args[args.indexOf('--message-id')+1],'m')
+    const ref=args[args.indexOf('--resource-id')+1];downloaded.push(ref)
+    if(ref==='expired')return {exitCode:1,stderr:JSON.stringify({error:{server_error_code:'430104'}})}
+    const localPath=path.join(args[args.indexOf('--output')+1],'evidence.png')
+    await writeFile(path.join(cwd,localPath),png)
+    return {exitCode:0,stdout:JSON.stringify({localPath,sizeBytes:png.byteLength})}
+  }}})
+  const ref={type:'mediaId',resourceId:'expired'}
+  await assert.rejects(a.readMessageResource('g','m',ref),/dws_resource_read_failed/)
+  const {image}=await a.readMessageResource('g','m',ref,{refreshSingleMedia:true})
+  assert.equal(image.mediaType,'image/png')
+  assert.deepEqual(Buffer.from(image.data),png)
+  resources=[...resources,{type:'mediaId',resourceId:'other-image'}]
+  await assert.rejects(a.readMessageResource('g','m',ref,{refreshSingleMedia:true}),/dws_resource_read_failed/)
+  scope='wrong-room'
+  await assert.rejects(a.readMessageResource('g','m',ref,{refreshSingleMedia:true}),/dws_message_identity_mismatch/)
+  assert.deepEqual(downloaded,['expired','refreshed','expired'])
+})
+
 test('DWS资源下载实际检查大小与路径，正文读取后清理临时文件', async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'coord-resource-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
