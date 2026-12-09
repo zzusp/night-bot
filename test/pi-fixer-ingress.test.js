@@ -91,6 +91,15 @@ test('Fixer config rejects unsafe URLs and tokens outside the secrets directory'
   assert.throws(()=>validateConfig({server:'https://example.com',tokenFile:'/tmp/token'}),/FIXER_CONFIG_INVALID/)
 })
 
+test('Docker build context and runtime include the Fixer plugin',async()=>{
+  const root=new URL('../',import.meta.url)
+  const ignore=await readFile(new URL('.dockerignore',root),'utf8')
+  const dockerfile=await readFile(new URL('Dockerfile',root),'utf8')
+  for(const file of ['index.js','night-channel.json'])assert.ok(ignore.split(/\r?\n/).includes('!packages/fixer/'+file))
+  assert.ok(ignore.split(/\r?\n/).includes('!packages/fixer/'))
+  assert.ok(dockerfile.split(/\r?\n/).includes('COPY packages/fixer/index.js packages/fixer/night-channel.json ./packages/fixer/'))
+})
+
 test('plugin is discovered and enabled through the standard loader',async()=>{
   const root=fileURLToPath(new URL('..',import.meta.url))
   const rows=await channelPluginRows({channelPluginDirs:['packages'],channelPlugins:[{type:'fixer',channelId:'fixer-test',enabled:true,config:{server:'https://fixer.example',tokenFile:'fixer/token'}}]}, {installRoot:root})

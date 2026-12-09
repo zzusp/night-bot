@@ -90,6 +90,7 @@ COPY bin ./bin
 COPY src ./src
 COPY skills ./skills
 COPY packages/dingtalk-core ./packages/dingtalk-core
+COPY packages/fixer/index.js packages/fixer/night-channel.json ./packages/fixer/
 COPY packages/web-console/night-channel.json packages/web-console/package.json ./packages/web-console/
 COPY packages/web-console/server ./packages/web-console/server
 COPY packages/web-console/src/edit-diff.ts ./packages/web-console/src/edit-diff.ts

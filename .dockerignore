@@ -23,6 +23,9 @@
 !packages/
 !packages/dingtalk-core/
 !packages/dingtalk-core/**
+!packages/fixer/
+!packages/fixer/index.js
+!packages/fixer/night-channel.json
 !packages/web-console/
 !packages/web-console/package.json
 !packages/web-console/pnpm-lock.yaml
