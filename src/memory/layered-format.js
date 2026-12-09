@@ -7,6 +7,12 @@ export const LAYOUT_VERSION=5
 // Portable even on case-insensitive filesystems and Windows reserved basenames.
 const encode=value=>{let part=Array.from(value,char=>/[a-z0-9_-]/.test(char)?char:char.codePointAt(0)<128?'%'+char.charCodeAt(0).toString(16).toUpperCase():encodeURIComponent(char)).join('');if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(part))part='%'+part.charCodeAt(0).toString(16).toUpperCase()+part.slice(1);if(part.length>120)part=part.slice(0,120).replace(/%(?:[0-9A-F])?$/,'')+'--'+hash(value).slice(0,24);return part}
 export const categoryPath=topic=>'categories/'+encode(topic)+'/index.md'
+export function categoryIndexPath(topic){
+  const normalized=topic.normalize('NFC')
+  const plain=topic===normalized&&/^[a-z0-9_\p{Script=Han}-]{1,60}$/u.test(topic)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(topic)
+  const readable=Array.from(normalized.replace(/[^a-zA-Z0-9_\p{Script=Han}-]/gu,'-')).slice(0,45).join('')
+  return 'categories/'+(plain?topic:(readable||'category')+'~'+hash(topic).slice(0,24))+'/index.md'
+}
 export const entryPath=(topic,key)=>'categories/'+encode(topic)+'/entries/'+encode(key)+'.md'
 export const sourcePath=id=>'sources/'+id+'.md'
 const scopeValue=scope=>({kind:scope.kind,id:scope.id})
@@ -153,40 +159,52 @@ export function writeLayeredEntry(writes,scope,topic,entry,existing){
   return {id,key,topic,title:prior?.title??key,summary:prior?.summary??entrySummary(entry),...prior?.customSummary===true?{customSummary:true}:{},path,sha256:hash(encoded.text),revision,createdAt,updatedAt,...bodyUpdatedAt?{bodyUpdatedAt}:{},...expiresAt?{expiresAt}:{},...entry.context?.subject?{subject:entry.context.subject}:{},...instructionScope?{instructionScope:checkedInstructionScope(instructionScope)}:{},...source?.actor?{sourceActor:source.actor}:{},...provenance?{provenance}:{},...origins?{origins}:{},...migration?{migration}:{}}
 }
 
-export function renderCategoryRoot(topics){
-  return '# Memory index\n\n'+topics.map(row=>`- [${escape(row.topic)}](${linkPath(categoryPath(row.topic))}) — ${row.count}`).join('\n')+'\n'
+const popularTopics=new Map([['experience','查找实际任务中验证过的处理方法、排障步骤和适用边界。'],['preferences','查找回复、交付、验收及环境使用方面的长期偏好。']])
+const categorySummary=(topic,rows)=>{
+  if(popularTopics.has(topic))return popularTopics.get(topic)
+  const cues=rows.filter(row=>!row.instructionScope&&(!row.subject||row.subject.kind==='general')).slice(0,2).map(row=>(compactMemoryIndexSummary(row.summary,1)||row.title).replace(/[。！？.!?]+$/u,''))
+  if(!cues.length)return '查找'+topic+'相关的记忆，按条目核对适用对象和场景。'
+  return compactMemoryIndexSummary((rows.length===1?'':'可查：')+cues.join('；')+'。',1)
+}
+export function renderCategoryRoot(topics,{prefix='',legacy=false}={}){
+  return '# Memory index\n\n'+topics.map(row=>'- ['+escape(row.topic)+']('+(legacy?linkPath(categoryPath(row.topic)):prefix+categoryIndexPath(row.topic))+') — '+(legacy?row.count:escape(row.summary))+'\n').join('')+(topics.length?'':'\n')
 }
 const categoryRows=rows=>{
   const groups=new Map()
   for(const row of rows){let items=groups.get(row.topic);if(!items){items=[];groups.set(row.topic,items)}items.push(row)}
   return groups
 }
-const categoryMarkdown=rows=>renderIndex(rows.map(row=>({...row,path:row.path.split('/').slice(2).join('/')})))
+const categoryMarkdown=rows=>renderIndex(rows.map(row=>({...row,path:categoryIndexPath(row.topic)===categoryPath(row.topic)?row.path.split('/').slice(2).join('/'):('../'+row.path.split('/').slice(1).join('/'))})))
 export function decodeRootIndex(text,scope,meta){
   const legacy=meta?.layoutVersion===4
   if(legacy&&meta.categoryIndexes===undefined)return decodeFlatIndex(text,scope,meta)
   const categories=legacy?meta.categoryIndexes:meta?.categoryDescriptors
   if(!legacy&&meta?.layoutVersion!==LAYOUT_VERSION||!Array.isArray(meta.entryDescriptors)||!Array.isArray(categories))throw failure('MEMORY_INDEX_INVALID')
   const groups=categoryRows(meta.entryDescriptors),seen=new Set()
-  const topics=categories.map(({topic,sha256,count,path})=>{
+  const readable=!legacy&&meta.categoryIndexFormat===2
+  const topics=categories.map(({topic,sha256,count,path,summary})=>{
     const rows=groups.get(topic)
     if(!label(topic)||seen.has(topic)||!rows?.length||!validHash(sha256)||legacy&&(count!==rows.length||path!==categoryPath(topic)))throw failure('MEMORY_INDEX_INVALID')
     seen.add(topic)
-    return {topic,path:categoryPath(topic),sha256,count:rows.length,expiries:rows.flatMap(row=>row.expiresAt?[row.expiresAt]:[])}
+    if(readable&&(typeof summary!=='string'||!summary.trim()))throw failure('MEMORY_INDEX_INVALID')
+    return {topic,path:readable?categoryIndexPath(topic):categoryPath(topic),...readable?{summary}:{},sha256,count:rows.length,expiries:rows.flatMap(row=>row.expiresAt?[row.expiresAt]:[])}
   })
-  const root=legacy?renderCategoryRoot(topics).replace(/^(.* — \d+)$/gm,'$1 entries'):renderCategoryRoot(topics)
+  const plain=renderCategoryRoot(topics,{legacy:!readable})
+  const root=legacy?plain.replace(/^(.* — \d+)$/gm,'$1 entries'):plain
   if(groups.size!==topics.length||text!==root)throw failure('MEMORY_INDEX_CHANGED')
   return {scope:scopeValue(scope),revision:meta.revision,topics,candidateCount:meta.candidateCount,candidateExpiries:meta.candidateExpiries,markdown:text}
 }
 export function decodeCategoryMarkdown(text,scope,meta,descriptor){
   if(hash(text??'')!==descriptor.sha256)throw failure('MEMORY_INDEX_CHANGED')
   const rows=meta.entryDescriptors.filter(row=>row.topic===descriptor.topic)
-  const lines=text.split('\n').map(line=>line.replace(/^(\- \[(?:\\.|[^\]\\])*\]\()entries\//, (_all,open)=>open+linkPath(categoryPath(descriptor.topic).slice(0,-8))+'entries/'))
+  const base=linkPath(categoryPath(descriptor.topic).slice(0,-8))
+  const target=descriptor.path===categoryPath(descriptor.topic)?'entries/':'../'+base.slice('categories/'.length)+'entries/'
+  const lines=text.split('\n').map(line=>line.replace(/^(\- \[(?:\\.|[^\]\\])*\]\()([^\s)]+)/, (_all,open,href)=>open+(href.startsWith(target)?base+'entries/'+href.slice(target.length):href)))
   return decodeFlatIndex(lines.join('\n'),scope,{...meta,entryDescriptors:rows}).entries
 }
 function metadataDocument(meta,entryDescriptors,categoryDescriptors,candidates){
   const {categoryIndexes,...fields}=meta
-  return JSON.stringify({...fields,layoutVersion:LAYOUT_VERSION,categoryDescriptors,entryDescriptors,candidateCount:candidates.length,candidateExpiries:candidates.filter(row=>row.expiresAt).map(row=>row.expiresAt)},null,2)+'\n'
+  return JSON.stringify({...fields,layoutVersion:LAYOUT_VERSION,categoryIndexFormat:2,categoryDescriptors,entryDescriptors,candidateCount:candidates.length,candidateExpiries:candidates.filter(row=>row.expiresAt).map(row=>row.expiresAt)},null,2)+'\n'
 }
 const entryDescriptor=({title,summary,...row})=>row
 
@@ -197,8 +215,8 @@ export function writeLayeredCategory(writes,scope,meta,topic,rows,candidates){
   const entryDescriptors=(meta.entryDescriptors??[]).filter(row=>row.topic!==topic)
   if(rows.length){
     const text=categoryMarkdown(rows)
-    writes.set(categoryPath(topic),text)
-    categoryDescriptors.push({topic,sha256:hash(text)})
+    writes.set(categoryIndexPath(topic),text)
+    categoryDescriptors.push({topic,summary:categorySummary(topic,rows),sha256:hash(text)})
     entryDescriptors.push(...rows.map(entryDescriptor))
   }
   categoryDescriptors.sort((a,b)=>a.topic.localeCompare(b.topic))
@@ -212,9 +230,10 @@ export function writeLayeredIndex(writes,scope,meta,rows,candidates){
   const categoryDescriptors=[],topics=[]
   for(const [topic,items] of categoryRows(rows)){
     const text=categoryMarkdown(items)
-    writes.set(categoryPath(topic),text)
-    categoryDescriptors.push({topic,sha256:hash(text)})
-    topics.push({topic,count:items.length})
+    const summary=categorySummary(topic,items)
+    writes.set(categoryIndexPath(topic),text)
+    categoryDescriptors.push({topic,summary,sha256:hash(text)})
+    topics.push({topic,summary,count:items.length})
   }
   writes.set('index.md',renderCategoryRoot(topics))
   // No duplicate titles, summaries or body text in machine transaction state.
