@@ -12,7 +12,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  const text='发布清单：PROJ-41、PROJ-42（内部备注 PRIVATE_RELEASE_MARKER）。'
  const at='2026-12-01T08:00:00+08:00', filters={conversation:'发布群',author:'李甲',after:'2026-12-01T00:00:00+08:00',before:'2026-12-02T00:00:00+08:00'}
  const statusPages=[]
- let first, second, sameGroupLinked=false, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked, historicalLink=false
+ let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked, historicalLink=false
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
   if(tools.includes('task_result')){
@@ -30,17 +30,6 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
    first=source
    return call('resident_task_plan',{operationId:'create',sourceId:source.sourceId,messageVersion:source.version,tasks:[
     {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
-  }
-  if(id==='same-group-reference'){
-   if(last==='resident_inbox_link_task'){
-    const receipt=JSON.parse(body.messages.at(-1).content)
-    assert.equal(receipt.status,'linked')
-    assert.equal(receipt.taskId,'release-review')
-    sameGroupLinked=true
-    return settle(batch)
-   }
-   return call('resident_inbox_link_task',{operationId:'same-group-reference',sourceId:source.sourceId,messageVersion:source.version,
-    originalSourceId:first.sourceId,originalMessageVersion:first.version,taskId:'release-review',relation:'reference'})
   }
   if(!['question','status-second','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks=id==='question'?{}:{requestSourceId:source.sourceId,requestMessageVersion:source.version}
@@ -206,9 +195,6 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  assert.equal(h.sent.at(-1).conversationId,'direct-b')
  assert.equal(workRuns,2)
  assert.deepEqual(await h.query('task.get',{taskId:'second-release-review'}),priorTask)
- await send('same-group-reference',{...a,text:'Reference this message to the existing release review.'})
- assert.equal(sameGroupLinked,true)
- assert.equal(workRuns,2)
  await send('checklist',{...a,messageVersion:2,text:'消息已撤回',platformFlags:{retracted:true}})
  await send('unavailable',{...b,text:'按旧版再找原文'})
  await send('withdrawn',{...b,text:'查当前版本'})
@@ -421,5 +407,43 @@ test('A single inbox filter stays in the request conversation instead of failing
   await h.service.whenIdle()
  }
  assert.equal(matched,true)
+ assert.equal(h.sent.length,0)
+})
+
+test('Router links a verified same-group reference without restarting Work', {timeout:nativeTestTimeout(50000)},async t=>{
+ let original, linked, workRuns=0
+ const h=await residentRouterHost(t,async body=>{
+  const tools=requestTools(body),last=lastTool(body)
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Recorded'}
+   workRuns++
+   return call('task_result',{decision:{action:'complete',summary:'Checked fixture',evidence:[],limitations:[]}})
+  }
+  const batch=requestEnvelope(body,'Router 请求：')
+  if(!batch||last==='resident_router_settle')return {text:'Recorded'}
+  const source=batch.events.find(event=>event.source)?.source
+  if(source?.messageId==='same-original'){
+   if(last==='resident_task_plan')return settle(batch)
+   original=source
+   return call('resident_task_plan',{operationId:'same-plan',sourceId:source.sourceId,messageVersion:source.version,
+    tasks:[{taskId:'same-group-review',title:'Review fixture',objective:'Check fixture',requirements:[],handoff:'Check the fixture.'}],dependencies:[]})
+  }
+  if(source?.messageId!=='same-reference')return settle(batch)
+  if(last==='resident_inbox_link_task'){
+   linked=JSON.parse(body.messages.at(-1).content)
+   return settle(batch)
+  }
+  return call('resident_inbox_link_task',{operationId:'same-group-reference',sourceId:source.sourceId,messageVersion:source.version,
+   originalSourceId:original.sourceId,originalMessageVersion:original.version,taskId:'same-group-review',relation:'reference'})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('same-original',{text:'Check the fixture.'}))
+ await h.service.whenIdle()
+ const before=await h.query('task.get',{taskId:'same-group-review'})
+ await h.receive(channelMessage('same-reference',{text:'Attach this to the original as a reference.'}))
+ await h.service.whenIdle()
+ assert.equal(linked?.status,'linked')
+ assert.equal(linked?.taskId,'same-group-review')
+ assert.deepEqual(await h.query('task.get',{taskId:'same-group-review'}),before)
+ assert.equal(workRuns,1)
  assert.equal(h.sent.length,0)
 })
