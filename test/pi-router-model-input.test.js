@@ -141,3 +141,26 @@ test('active lookup reports incomplete history without exposing continuation tar
  assert.deepEqual(result(message).olderEvidenceTaskIds,['task'])
  assert.ok(sameRouterPacket(packet,routerPacketViews(row,[event])[0]))
 })
+
+test('channel notices do not claim a platform sender or grant authority',()=>{
+ for(const kind of ['recall','reaction']){
+  const event={id:'notice',kind:'source.message',channelNotice:{kind,text:'Notice',occurredAt:'2026-12-09T00:00:00Z',sender:'Wrong sender',authorization:true}}
+  const view=routerModelEvent(event)
+  assert.deepEqual(view.channelNotice,{kind,text:'Notice',occurredAt:'2026-12-09T00:00:00Z',authorization:false})
+  assert.equal(view.sourceId,undefined)
+ }
+})
+
+test('persisted channel notice packets survive removal of the old display sender',()=>{
+ for(const kind of ['recall','reaction']){
+  const notice={id:'notice',kind:'source.message',channelNotice:{kind,text:'Notice',occurredAt:'2026-12-09T00:00:00Z'}}
+  const current=routerPacketViews(row,[notice])[0],old=structuredClone(current),prefix='Router 请求：'
+  const body=JSON.parse(old.content[0].text.slice(prefix.length))
+  body.events[0].channelNotice.sender='钉钉'
+  old.content[0].text=prefix+JSON.stringify(body)
+  assert.equal(sameRouterPacket(current,old),true)
+  body.events[0].channelNotice.text='changed'
+  old.content[0].text=prefix+JSON.stringify(body)
+  assert.equal(sameRouterPacket(current,old),false)
+ }
+})
