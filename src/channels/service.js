@@ -106,6 +106,11 @@ export default class Channels extends Service {
     const candidate=scopes[0]
     return this.routerDeliveryTarget(candidate.scopeId,{allowDisconnected})?{scopeId:candidate.scopeId}:{status:'destination-unavailable'}
   }
+  routerQuoteFact(context,messageId){
+    const fact=Object.hasOwn(context.messageFacts??{},messageId)?context.messageFacts[messageId]:null
+    if(this.transports.get(context.channelId)?.capabilities?.quotedReplies?.includes(context.type)
+      &&fact&&!fact.retracted&&Object.hasOwn(context.participants??{},fact.actorId))return fact
+  }
   routerTargetAudience(id,{recipientActorIds=[],recipientNames=[],replyToMessageId,atAll}={}){
     const context=this.groupContext(id)
     if(!context||!Array.isArray(recipientActorIds)||!Array.isArray(recipientNames)
@@ -121,10 +126,8 @@ export default class Channels extends Service {
     })
     recipientActorIds=[...new Set([...recipientActorIds,...namedActors])]
     if(recipientActorIds.length>30)throw failure('CHANNEL_TARGET_AUDIENCE_INVALID')
-    if(replyToMessageId===undefined)return {recipientActorIds,...atAll?{atAll:true}:{}}
-    const fact=Object.hasOwn(context.messageFacts??{},replyToMessageId)?context.messageFacts[replyToMessageId]:null
-    if(!this.transports.get(context.channelId)?.capabilities?.quotedReplies?.includes(context.type)
-      ||!fact||fact.retracted||!Object.hasOwn(context.participants??{},fact.actorId))throw failure('CHANNEL_TARGET_QUOTE_INVALID')
+    const fact=replyToMessageId===undefined?undefined:this.routerQuoteFact(context,replyToMessageId)
+    if(!fact)return {recipientActorIds,...atAll?{atAll:true}:{}}
     return {recipientActorIds,replyToMessageId,replyToActorId:fact.actorId,crossChannelQuoteVersion:fact.version}
   }
   responsibility(){return undefined}
@@ -298,7 +301,7 @@ export default class Channels extends Service {
   registerOperatorNotifications(id,notifications){if(this.operatorNotifications)throw failure('CHANNEL_OPERATOR_TRANSPORT_EXISTS');this.operatorNotifications=notifications;return ()=>{if(this.operatorNotifications===notifications)this.operatorNotifications=undefined}}
   registerPlugin(channelId,plugin){if(this.plugins.has(channelId))throw failure('CHANNEL_PLUGIN_EXISTS');this.plugins.set(channelId,plugin);return ()=>this.plugins.delete(channelId)}
   registerTransport(channelId,transport){if(!transport||typeof transport.send!=='function'||typeof transport.readback!=='function'||this.transports.has(channelId))throw failure('CHANNEL_TRANSPORT_INVALID');this.transports.set(channelId,transport);return ()=>this.transports.delete(channelId)}
-  deliveryEnvelope(notification){
+  deliveryEnvelope(notification,{sending=false}={}){
     const payload=notification.payload??notification,context=this.groupContext(payload.conversationId)
     if(notification.kind==='cross-channel-reply'&&payload.directRecipient){
       const d=payload.channelDestination
@@ -310,20 +313,23 @@ export default class Channels extends Service {
       if(!d||context.channelId!==d.channelId||context.conversationId!==d.conversationId||context.type!==d.type
         ||context.type==='chat'&&this.privateScopeActor(context,payload.conversationId)!==payload.actorId)return undefined
     }
-    if(notification.kind==='cross-channel-reply'&&payload.replyToMessageId&&!['starting','unknown'].includes(notification.state)){
-      const fact=Object.hasOwn(context.messageFacts??{},payload.replyToMessageId)?context.messageFacts[payload.replyToMessageId]:null
-      if(!fact||fact.retracted||fact.actorId!==payload.replyToActorId||fact.version!==payload.crossChannelQuoteVersion)return undefined
-    }
     const audience=notificationAudience(payload),recipientActorIds=audience.recipientActorIds??[]
+    let omitQuote=false
+    if(notification.kind==='cross-channel-reply'&&audience.replyToMessageId){
+      if(sending||!['starting','unknown'].includes(notification.state)){
+        const fact=this.routerQuoteFact(context,audience.replyToMessageId)
+        omitQuote=!fact||fact.actorId!==audience.replyToActorId||fact.version!==payload.crossChannelQuoteVersion
+      }else omitQuote=(notification.ack??notification.receipt)?.quoteOmitted===true
+    }
     const unknownRecipient=recipientActorIds.find(id=>context.participants[id]===undefined)
     if(unknownRecipient!==undefined)throw failure('CHANNEL_RECIPIENT_NOT_IN_CONVERSATION')
-    const replyToParticipantId=audience.replyToActorId===undefined?undefined:context.participants[audience.replyToActorId]
-    if(audience.replyToActorId!==undefined&&replyToParticipantId===undefined)throw failure('CHANNEL_REPLY_ACTOR_NOT_IN_CONVERSATION')
+    const replyToParticipantId=omitQuote||audience.replyToActorId===undefined?undefined:context.participants[audience.replyToActorId]
+    if(!omitQuote&&audience.replyToActorId!==undefined&&replyToParticipantId===undefined)throw failure('CHANNEL_REPLY_ACTOR_NOT_IN_CONVERSATION')
     // Host 冻结来源只用于单聊对端归属，不补引用或提及。
     const actorId=payload.actorId===undefined&&context.type==='chat'?payload.sourceRef?.actorId:payload.actorId
     const senderId=actorId===undefined?undefined:context.participants[actorId]
     if(actorId!==undefined&&senderId===undefined)throw failure('CHANNEL_ACTOR_NOT_IN_CONVERSATION')
-    return {type:context.type,channelId:context.channelId,conversationId:context.conversationId,deliveryKey:notification.id,text:payload.text,replyToMessageId:audience.replyToMessageId??payload.sourceMessageId,senderId,recipientIds:context.type==='chat'?[]:recipientActorIds.map(id=>context.participants[id]),...replyToParticipantId!==undefined?{replyToParticipantId}:{},...(audience.atAll?{atAll:true}:{})}
+    return {type:context.type,channelId:context.channelId,conversationId:context.conversationId,deliveryKey:notification.id,text:payload.text,replyToMessageId:omitQuote?undefined:audience.replyToMessageId??payload.sourceMessageId,senderId,recipientIds:context.type==='chat'?[]:recipientActorIds.map(id=>context.participants[id]),...replyToParticipantId!==undefined?{replyToParticipantId}:{},...(audience.atAll?{atAll:true}:{})}
   }
   async readResource(method,groupId,messageId,resource,{signal,saveFile}={}){
     signal?.throwIfAborted()
@@ -365,7 +371,21 @@ export default class Channels extends Service {
     if(notification.state==='failed'&&!notification.attachmentSizeNotice&&p?.artifactFiles?.some(file=>file.artifact.size>max))return false
     return !transport.canSend||transport.canSend(notification)
   }
-  async transportCall(method,notification,...args){const envelope=this.deliveryEnvelope(notification),transport=envelope&&this.transports.get(envelope.channelId);if(!transport)throw failure('CHANNEL_TRANSPORT_UNAVAILABLE');if(typeof transport[method]!=='function')throw failure('CHANNEL_CAPABILITY_UNAVAILABLE');if(method==='sendFile'&&args[0]?.size>this.attachmentSendLimit(notification.payload.conversationId))throw failure('CHANNEL_FILE_DELIVERY_TOO_LARGE');this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return this.trackChannelCall(envelope.channelId,()=>{this.assertLifecycle(envelope.channelId,{read:!['send','sendFile','correctMessage'].includes(method)});return transport[method](envelope,notification,...args)})}
+  async transportCall(method,notification,...args){
+    const envelope=this.deliveryEnvelope(notification,{sending:method==='send'}),transport=envelope&&this.transports.get(envelope.channelId)
+    if(!transport)throw failure('CHANNEL_TRANSPORT_UNAVAILABLE')
+    if(typeof transport[method]!=='function')throw failure('CHANNEL_CAPABILITY_UNAVAILABLE')
+    if(method==='sendFile'&&args[0]?.size>this.attachmentSendLimit(notification.payload.conversationId))throw failure('CHANNEL_FILE_DELIVERY_TOO_LARGE')
+    const read=!['send','sendFile','correctMessage'].includes(method)
+    this.assertLifecycle(envelope.channelId,{read})
+    return this.trackChannelCall(envelope.channelId,async()=>{
+      this.assertLifecycle(envelope.channelId,{read})
+      const result=await transport[method](envelope,notification,...args)
+      if(method==='send'&&notification.kind==='cross-channel-reply'&&notification.payload.replyToMessageId
+        &&!envelope.replyToMessageId&&result&&typeof result==='object')return {...result,quoteOmitted:true}
+      return result
+    })
+  }
   identity(input){
     const e=envelopeSchema.parse(input)
     // A trusted adapter can anchor both authors of a direct chat to the existing peer scope.

@@ -302,3 +302,34 @@ test('completion mentions the authenticated task owner instead of quoting the la
  assert.deepEqual(h.sent.map(({text,recipientIds,replyToMessageId})=>({text,recipientIds,replyToMessageId})),[{text:resultText,recipientIds:[original.senderId],replyToMessageId:undefined}])
  assert.equal(h.readbacks.length,1)
 })
+
+test('Router sends directly before reading all task pages and accepts a skipped offset',{timeout:nativeTestTimeout(30000)},async t=>{
+ const answer='Please send the export job number.',origin=channelMessage('paging-reply',{text:'Ask me here for the export job number.'})
+ let step=0
+ const h=await residentRouterHost(t,body=>{
+  const event=requestEnvelope(body,'Router 请求：')?.events.find(event=>event.source?.messageId===origin.messageId)
+  if(!event)return {text:'Done'}
+  if(step++===0)return {tool:'platform_task_query',args:{limit:1}}
+  if(step===2)return {tool:'platform_task_query',args:{offset:2,limit:1}}
+  if(step===3)return {tool:'resident_router_reply',args:{operationId:'paging-reply',sourceId:event.source.sourceId,
+   messageVersion:event.source.version,text:answer}}
+  return {text:'Done'}
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const groupId=h.host.ctx.channels.identity(origin).sessionId
+ const otherGroupId=h.host.ctx.channels.identity({...origin,conversationId:'other-room'}).sessionId
+ for(const taskId of ['page-a','page-b','page-c','page-d','other-room-task']){
+  const scope=taskId==='other-room-task'?otherGroupId:groupId
+  await h.store.command({id:'seed-'+taskId,kind:'task.create',args:{taskId,groupId:scope,conversationId:scope,
+   ownerActorId:'owner',request:'Local task for paging'}})
+ }
+ await h.receive(origin);await h.service.whenIdle()
+ const pages=h.results.filter(row=>row.name==='platform_task_query').map(row=>row.result)
+ assert.equal(pages.length,2)
+ for(const page of pages){
+  assert.equal(page.isError,false,JSON.stringify(page))
+  assert.equal(page.value.total,4)
+  assert.equal(page.value.hasMore,true)
+ }
+ assert.deepEqual(pages.map(page=>page.value.items[0].taskId),['page-a','page-c'])
+ assert.deepEqual(h.sent.map(row=>[row.conversationId,row.text]),[[origin.conversationId,answer]])
+})

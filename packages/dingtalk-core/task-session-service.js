@@ -1749,27 +1749,17 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     ctx,query,command,models:()=>roleModels('router'),schedule:scope=>kickGroup(scope,{foreground:true}),reportFailure:recordRouterFailure
   }):undefined
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
-  residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>{
-    const platformPages=new Map()
-    return registerResidentRouterTools(agentCtx,binding,{
+  residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
     query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),
     ...binding.global?{startSelfCheck:args=>readonlyLookups.submit({...args,operationId:'self-check-review:'+hash([args.selfCheckEventId,[...args.taskIds].sort()])}),continueStandaloneSelfCheck}:{},
-    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:(args,exec)=>{if([...platformPages.values()].some(page=>page.consumed<page.total))fail('platform_task_pages_unread');return prepareDirectReply(args,exec)},
-    platformQuery:async(groupId,args)=>{
-      const key=JSON.stringify([args.state??'all',args.day??null,args.limit??50])
-      let snapshot=platformPages.get(key)
-      if(!snapshot||(args.offset??0)===0){snapshot={tasks:await readPlatformTasks(groupId),asOf:Date.now(),timezone:lookupTimezone(groupId),consumed:0,total:0};platformPages.set(key,snapshot)}
-      if((args.offset??0)>snapshot.consumed)fail('platform_task_page_gap')
-      const page=platformTaskPage(snapshot.tasks,args,{groupId,timezone:snapshot.timezone,now:snapshot.asOf})
-      snapshot.consumed=Math.max(snapshot.consumed,page.nextOffset);snapshot.total=page.total
-      return page
-    },
+    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:prepareDirectReply,
+    platformQuery:async(groupId,args)=>platformTaskPage(await readPlatformTasks(groupId),args,{groupId,timezone:lookupTimezone(groupId)}),
     platformConfig:groupId=>({responsibility:responsibilityFor(groupId),timezone:lookupTimezone(groupId),model:roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,maxConcurrentTasks:taskLimit()??null}),
     platformScheduleList:groupId=>platformSchedules.list(groupId),
     platformScheduleUpdate:args=>platformSchedules.update({sourceMode:'direct',sourceId:args.source.sourceId,actorId:args.source.actorId,groupId:args.conversationId,requestId:args.requestId,messageId:args.source.messageId,messageVersion:args.source.version,timezone:residentStore.getGroup(args.conversationId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone},{scheduleId:args.scheduleId,change:args.change}),
     platformScheduleDelete:args=>platformSchedules.delete({sourceMode:'direct',sourceId:args.source.sourceId,actorId:args.source.actorId,groupId:args.conversationId,requestId:args.requestId,messageId:args.source.messageId,messageVersion:args.source.version,timezone:residentStore.getGroup(args.conversationId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone},{scheduleId:args.scheduleId}),
     platformSchedule:args=>platformSchedules.submit({sourceMode:'direct',sourceId:args.source.sourceId,actorId:args.source.actorId,groupId:args.conversationId,requestId:args.requestId,messageId:args.source.messageId,messageVersion:args.source.version,...args.followUpParent?{followUpParent:args.followUpParent}:{},timezone:residentStore.getGroup(args.conversationId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone},args),
-  })}})
+  })})
   const detachRouterSchedule=config.globalRouter===true?routerScheduleService()?.bindRouterDispatch(async occurrences=>{
     if(closed)fail('TASK_SESSION_CLOSED')
     for(const {id:scheduleId,occurrenceAt,routerPrompt:instruction} of occurrences){

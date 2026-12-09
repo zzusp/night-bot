@@ -582,7 +582,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)fail('ROUTER_TASK_PAGE_INVALID')
       return {tasks:tasks.slice(offset,offset+limit).map(routerTaskSummary),total:tasks.length,hasMore:offset+limit<tasks.length,nextOffset:Math.min(offset+limit,tasks.length)}
     }},
-    {name:'resident_reply_query',isConcurrencySafe:()=>true,description:'只读查询本会话已冻结回复及最新送达状态。sourceId/taskId/notificationId/keyword 恰选一个；没有编号可用 keyword 按正文片段找本会话已送达的文字回复，读取 nextCursor 核对候选；列表为预览，notificationId 读完整正文。要定位 Bot 已发出的私聊，用 directoryDirect 绑定当前真实来源：收件人查自己的回执；已验证的发送账号本人可按准确消息 ID 或明确关键词查自己发过的回执。带 recipient 精确限定已绑定的私聊对象，同时查主动私聊和普通私聊回复，匹配正文或同一私聊里明确关联的原消息，并标明已撤回。按 nextOffset 查完全部分页。明确要求都撤回时，对指定收件人的范围逐条操作，跳过 recalled，核对每条结果，再简短回报成功、已撤和失败的数量；不补发。不返回正文；只撤一条但结果不唯一时不要猜。跨群查找要求撤回的 Bot 文字时用 connectedRecall：传当前真实来源和正文片段，只返回经验证同一原请求者的群回复编号，不返回别群正文。prepared 不代表送达，unknown 回查原通知，不创建新通知替代重试。',parameters:{type:'object',additionalProperties:false,properties:{sourceId:string,taskId:string,notificationId:string,keyword:{type:'string',minLength:1,maxLength:160},cursor:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:100},
+    {name:'resident_reply_query',isConcurrencySafe:()=>true,description:'只读查询本会话已冻结回复及最新送达状态。sourceId/taskId/notificationId/keyword 可组合筛选，不填则返回本会话最近回复；没有编号可用 keyword 按正文片段找本会话已送达的文字回复，读取 nextCursor 核对候选；列表为预览，notificationId 读完整正文。要定位 Bot 已发出的私聊，用 directoryDirect 绑定当前真实来源：收件人查自己的回执；已验证的发送账号本人可按准确消息 ID 或明确关键词查自己发过的回执。带 recipient 精确限定已绑定的私聊对象，同时查主动私聊和普通私聊回复，匹配正文或同一私聊里明确关联的原消息，并标明已撤回。按 nextOffset 查完全部分页。明确要求都撤回时，对指定收件人的范围逐条操作，跳过 recalled，核对每条结果，再简短回报成功、已撤和失败的数量；不补发。不返回正文；只撤一条但结果不唯一时不要猜。跨群查找要求撤回的 Bot 文字时用 connectedRecall：传当前真实来源和正文片段，只返回经验证同一原请求者的群回复编号，不返回别群正文。prepared 不代表送达，unknown 回查原通知，不创建新通知替代重试。',parameters:{type:'object',additionalProperties:false,properties:{sourceId:string,taskId:string,notificationId:string,keyword:{type:'string',minLength:1,maxLength:160},cursor:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:100},
       connectedRecall:{type:'object',additionalProperties:false,required:['sourceId','messageVersion','keyword'],properties:{sourceId:string,messageVersion:integer,keyword:{type:'string',minLength:1,maxLength:160},cursor:{type:'integer',minimum:1}}},
       directoryDirect:{type:'object',additionalProperties:false,required:['sourceId','messageVersion'],properties:{sourceId:string,messageVersion:integer,notificationId:string,messageId:string,recipient:{type:'string',minLength:1,maxLength:160},offset:{type:'integer',minimum:0,maximum:10000},keyword:{type:'string',minLength:1,maxLength:160},limit:{type:'integer',minimum:1,maximum:10}}}}},execute:async(args,exec)=>{
       if(args.connectedRecall){
@@ -1133,7 +1133,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     const inspections=admittedEvents.filter(selfCheckEvent)
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
-    if(tool.name==='resident_task_plan'&&(inspection||args.selfCheck)){
+    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&!admittedEvents.some(event=>
+      event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))){
       if(!inspection||args.selfCheck?.eventId!==inspection.id||!inspection.selfCheck.taskIds.includes(args.selfCheck.taskId))
         throw routerPreexecutionFailure('ROUTER_SELF_CHECK_PLAN_SCOPE')
       const [requested]=args.tasks
@@ -1153,7 +1154,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&admittedEvents.some(event=>event.kind==='source.message'&&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
         &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
     if(inspection&&!ordinarySourceOperation){
-      if(['resident_task_lookup_async','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
+      if(!admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
+        &&['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})

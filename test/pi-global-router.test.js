@@ -3602,9 +3602,72 @@ test('mixed Router batch allows an admitted ordinary task and reply beside an un
  assert.deepEqual(plans[0].selfCheck,{eventId:check.id,taskId:'other'})
  await assert.rejects(registered.get('resident_task_plan').execute({...plan,selfCheck:{...plan.selfCheck,taskId:'a'}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
  assert.equal(plans.length,1)
+ await registered.get('resident_task_plan').execute({operationId:'ordinary-plan',...source,tasks:plan.tasks,dependencies:[]},exec)
+ assert.equal(plans[1].sourceId,source.sourceId)
+ assert.equal(plans[1].selfCheck,undefined)
+ events=[check]
+ await assert.rejects(registered.get('resident_task_plan').execute({operationId:'patrol-only',...source,tasks:plan.tasks,dependencies:[]},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
+ assert.equal(plans.length,2)
  events=[check,{...incoming,state:'consumed'}]
  await registered.get('resident_task_action').execute(reopen,exec)
  await assert.rejects(registered.get('resident_router_reply').execute(reply,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
  assert.equal(applied.length,2)
  assert.equal(replies.length,1)
+})
+
+test('mixed Router batch keeps ordinary tool authorization beside a patrol',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const check={id:'patrol',kind:'router.self-check',state:'pending',selfCheck:{taskIds:['other']}}
+ const source={sourceId:'human-message',groupId:'room',channel:'im',actorId:'member',version:1}
+ const incoming={id:'incoming',kind:'source.message',state:'pending',sourceId:source.sourceId,messageVersion:source.version}
+ const completed={id:'completed',kind:'task.completed',state:'pending',taskId:'work',taskEventId:'completion',
+  taskEvent:{kind:'task.completed',commandId:'completion-command',requirementRevision:1,controlRevision:1}}
+ const task={taskId:'work',groupId:'room',status:'completed',control:'active',requirementRevision:1,controlRevision:1,sourceRefs:[source.sourceId],
+  completion:{commandId:'completion-command',requirementRevision:1,controlRevision:1}}
+ let events=[check,incoming,completed]
+ const applied=[]
+ const schedule=name=>async args=>{assert.equal(args.authority.actorId,source.actorId);applied.push(name);return {status:name}}
+ const persist=async(validate,name)=>{await validate();applied.push(name);return {ok:true,persisted:true}}
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}},memory:{
+   host:{},bindRecallSources(){},
+   maintainRouterMemory:(_actor,_proof,args,validate)=>persist(validate,args.decision),
+   maintainRouterSkill:(_actor,_proof,_args,validate)=>persist(validate,'skill'),
+   setRouterResourceTemperature:(_actor,original,_args,validate)=>{assert.equal(original,source);return persist(validate,'temperature')},
+   reconcileCompletion:(_actor,proof,_args,validate)=>{assert.equal(proof.event,completed.taskEvent);return persist(validate,'reconcile')},
+ }})[key]},binding,{
+  query:async(kind,args)=>{
+   if(kind==='router.get')return {generation:1,phase:'active'}
+   if(kind==='router.batch-events')return events
+   if(kind==='router.rotations'||kind==='router.source-links')return []
+   if(kind==='task.get'&&args.taskId===task.taskId)return task
+   if(kind==='source.get')return args.sourceId===source.sourceId?source:undefined
+   if(kind==='source.list')return [source]
+   if(kind==='router.source-latest')return args.sourceId===source.sourceId
+   assert.fail(kind)
+  },
+  routerSchedules:{create:schedule('create'),update:schedule('update-schedule'),delete:schedule('delete-schedule')},
+  startLookup:async args=>{assert.equal(args.sourceId,source.sourceId);applied.push('lookup');return {status:'accepted'}},
+ })
+ const exec={signal:new AbortController().signal,agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[
+  {source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(row=>row.id)}},
+ ]})}}}
+ const run=(name,args)=>registered.get(name).execute({operationId:name,...args},exec)
+ const from={sourceId:source.sourceId,messageVersion:source.version}
+ const selection={topic:'projects',key:'procedures',expectedRevision:1}
+ await run('resident_task_lookup_async',{...from,taskIds:[task.taskId]})
+ await run('platform_schedule_submit',{...from,title:'Follow up',prompt:'Check the result',at:'2026-12-10T01:00:00Z'})
+ await run('platform_schedule_update',{...from,scheduleId:'timer',change:{title:'Check again'}})
+ await run('platform_schedule_delete',{...from,scheduleId:'timer'})
+ await run('resident_memory_remember',{...selection,title:'Updated title'})
+ await run('resident_memory_forget',{...selection})
+ await run('resident_memory_reconcile',{...selection,taskId:task.taskId,completionEventId:completed.taskEventId,decision:'keep',reason:'Related evidence'})
+ await run('resident_resource_temperature',{...from,sourceQuote:'Keep this cold',target:{kind:'memory',topic:'projects',key:'procedures',revision:1},temperature:'cold'})
+ await run('resident_skill_mutate',{action:'upsert',key:'routine',expectedRevision:1,description:'Updated'})
+ assert.deepEqual(applied,['lookup','create','update-schedule','delete-schedule','update','delete','reconcile','temperature','skill'])
+ await assert.rejects(run('platform_schedule_delete',{...from,sourceId:'unverified',scheduleId:'timer'}),{code:'ROUTER_SOURCE_FORBIDDEN'})
+ events=[check]
+ await assert.rejects(run('platform_schedule_delete',{scheduleId:'timer'}),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
+ await assert.rejects(run('resident_memory_forget',selection),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
+ assert.equal(applied.length,9)
 })
