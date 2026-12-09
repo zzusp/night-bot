@@ -1,3 +1,4 @@
+import {isRouterPreexecutionFailure} from '../src/runtime/router-preexecution-proof.js'
 import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {routerSessionView,taskSessionView,globalRouterSessionView} from '../packages/web-console/server/session-view.js'
@@ -2722,9 +2723,11 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  assert.equal(invoked[1].args.eventId,'saved-receipt-outside-the-round')
  for(const code of ['ROUTER_TASK_CLOSE_STALE','ROUTER_TASK_RESUME_NOT_QUIESCENT']){
   denial=code
-  await assert.rejects(close('a','same-task-review'),error=>error.code===code&&reportedToolEffect(error)==='not-executed')
+  await assert.rejects(close('a','same-task-review'),error=>error.code===code&&isRouterPreexecutionFailure(error))
  }
  assert.equal(invoked.length,2)
+ denial='ETIMEDOUT'
+ await assert.rejects(close('a','same-task-review'),error=>error.code==='ETIMEDOUT'&&!isRouterPreexecutionFailure(error))
 })
 
 test('a new local follow-up is not a replay of an unresolved Router action',async()=>{

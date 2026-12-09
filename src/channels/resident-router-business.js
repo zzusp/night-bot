@@ -531,7 +531,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
     }},
     {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查且只返回原发起人可跟进的任务；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
-      const unavailable=()=>{throw routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取任务。请核对任务 ID，或回原交办会话查询；处理定时通知时，使用回执绑定的任务。')}
+      const unavailable=()=>{throw reportToolEffect(routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取任务。请核对任务 ID，或回原交办会话查询；处理定时通知时，使用回执绑定的任务。'),'not-executed')}
       if(args.detail==='progress'||args.sourceId!==undefined||args.messageVersion!==undefined||args.cursor!==undefined)fail('ROUTER_PROGRESS_DELEGATE_REQUIRED')
       if(args.detail==='outcome-sources'){
         const events=await currentEvents(exec.agent)
