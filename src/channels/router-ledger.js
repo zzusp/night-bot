@@ -2212,11 +2212,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const currentDisposition=a.useCurrentTask===true&&!row?.selfCheck?.historicalReview
           &&!row?.selfCheck?.taskReminder?.readOnlyOperatorCheck&&!row?.selfCheck?.taskReminderReview?.readOnlyOperatorCheck
           &&waitReviewAvailable(task,follow,new Date().toISOString())
-          &&(snap&&lookup?.state==='completed'&&lookup.conversationId===a.conversationId&&lookup.taskIds.includes(a.taskId)
-            ||row?.kind==='router.self-check'&&row.selfCheck?.taskIds?.includes(a.taskId)&&row.selfCheckPageWork?.some(([id])=>id===a.taskId))
+          &&(snap&&lookup?.state==='completed'&&lookup.conversationId===a.conversationId&&lookup.taskIds.includes(a.taskId)&&(!waitVersion&&!lookup.reviewEvidence||lookup.reviewEvidence?.some(samePlan))
+            ||row?.kind==='router.self-check'&&row.selfCheck?.taskIds?.includes(a.taskId)&&row.selfCheckPageWork?.some(samePlan))
         const gap=row?.selfCheck?.taskStateGap
         const currentGap=gap?.taskId===a.taskId&&taskStateGap(task,Date.now())
-        const gapDisposition=currentGap&&currentGap.reason!=='held-current-result'
+        const gapDisposition=currentGap&&currentGap.reason===gap.reason&&currentGap.reason!=='held-current-result'
+          &&digest(gap.bindingGap??null)===digest(currentGap.bindingGap??null)
         const matchingReview=task&&snap&&lookupSnapshotMatches(task,snap)
           &&(!lookup||currentPlannedReview(read('router_inbox',lookup.selfCheckEventId,true)??row,task,follow))
           &&(!waitVersion&&!lookup?.reviewEvidence||lookup?.reviewEvidence?.some(samePlan))
@@ -2230,6 +2231,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const requestedVersion=a.useCurrentTask===true?version:a.taskVersion
         if(!selfCheckReviewCandidate(task)||selfScope(task)!==a.conversationId||!task.drained||task.recovering
           ||row?.conversationId!==a.conversationId||row.sharedHold||row.deliveryHold
+          ||pendingTaskOutcome(task,a.conversationId).some(item=>item.sharedHold||item.deliveryHold)
           ||!(gapDisposition||currentDisposition||matchingReview||reviewedPage||originalResult||isCurrentInternalResult)||!Array.isArray(requestedVersion)||requestedVersion.length!==3
           ||!version.every((part,i)=>requestedVersion[i]===part)||typeof a.reason!=='string'||!a.reason.trim()||a.reason.length>1024)
           fail('ROUTER_TASK_CLOSE_STALE')
