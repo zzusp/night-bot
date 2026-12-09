@@ -766,10 +766,12 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(!inSelfCheck&&args.selfCheckEventId!==undefined)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
       const taskReminder=admitted.some(event=>!event.deliveryHold&&(event.taskId===args.taskId&&event.selfCheck?.taskReminder&&!event.selfCheck.taskReminderStale
         ||event.selfCheck?.taskReminderReview&&event.selfCheck.taskIds?.includes(args.taskId)))
-      const needsContinuationReceipt=args.kind==='resume'||args.kind==='reopen'
+      const activateByControl=args.kind==='control'&&args.control==='active'
+      const kind=activateByControl?'resume':args.kind
+      const needsContinuationReceipt=kind==='resume'||kind==='reopen'
       if(byReminder||!ordinary&&(inSelfCheck||conversationId===STANDALONE_SELF_CHECK_SCOPE)&&(!taskReminder||needsContinuationReceipt)){
-        if(!continueStandaloneSelfCheck||!(args.kind==='resume'&&args.sameGoal===undefined||inSelfCheck&&args.kind==='reopen'&&args.sameGoal===true)
-          ||Object.keys(args).some(key=>!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
+        if(!continueStandaloneSelfCheck||!(kind==='resume'&&args.sameGoal===undefined||inSelfCheck&&kind==='reopen'&&args.sameGoal===true)
+          ||Object.keys(args).some(key=>!(activateByControl&&key==='control')&&!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation','reason'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
         const event=inSelfCheck
           ?args.selfCheckEventId===undefined?(currentChecks.length===1?currentChecks[0]:undefined)
@@ -778,7 +780,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(!event)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE','本次没有续办。当前事项不含该任务可用的复查证据；不要等待此调用的回执。')
         await current(exec)
         try{
-          return routerTaskReceipt(await continueStandaloneSelfCheck({conversationId,generation,useCurrentTask:true,eventId:event.id,taskId:args.taskId,kind:args.kind,...args.sameGoal?{sameGoal:true}:{},
+          return routerTaskReceipt(await continueStandaloneSelfCheck({conversationId,generation,useCurrentTask:true,eventId:event.id,taskId:args.taskId,kind,...args.sameGoal?{sameGoal:true}:{},
             expectedRequirementRevision:args.expectedRequirementRevision,expectedControlRevision:args.expectedControlRevision,
             ...args.expectedContextRevision!==undefined?{expectedContextRevision:args.expectedContextRevision}:{},
             ...args.continuation!==undefined?{continuation:args.continuation}:{},operationId:residentOperationId(conversationId,args.operationId)}),{continuation:true})
