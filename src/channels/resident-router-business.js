@@ -74,7 +74,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }})
   const source=async(sourceId,messageVersion,scheduling=false)=>{
     const value=await query('source.get',{sourceId})
-    if(!value||value.groupId!==conversationId||value.version!==messageVersion||value.channel==='internal')fail('ROUTER_SOURCE_FORBIDDEN')
+    if(!value||value.groupId!==conversationId||value.version!==messageVersion||value.channel==='internal')refusedRead('ROUTER_SOURCE_FORBIDDEN')
     if(!scheduling&&!await query('router.source-latest',{conversationId,sourceId,messageVersion}))fail('ROUTER_SOURCE_STALE')
     return value
   }

@@ -3528,7 +3528,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
   query:async(kind,args)=>{
    if(kind==='router.get')return {generation:1,phase:'active'}
    if(kind==='router.batch-events')return events
-   if(kind==='source.get')return {...source,retracted:stale}
+   if(kind==='source.get')return args.sourceId===source.sourceId?{...source,retracted:stale}:undefined
    if(kind==='router.source-latest')return true
    if(kind==='task.get')return args.taskId===task.taskId?task:null
    if(kind==='router.work-scope')return 'original-room'
@@ -3590,8 +3590,8 @@ test('mixed Router batch allows an admitted ordinary task and reply beside an un
  await assert.rejects(registered.get('resident_task_plan').execute({...plan,selfCheck:{...plan.selfCheck,taskId:'a'}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
  assert.equal(plans.length,1)
  events=[check,{...incoming,state:'consumed'}]
- await assert.rejects(registered.get('resident_task_action').execute(reopen,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
+ await registered.get('resident_task_action').execute(reopen,exec)
  await assert.rejects(registered.get('resident_router_reply').execute(reply,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
- assert.equal(applied.length,1)
+ assert.equal(applied.length,2)
  assert.equal(replies.length,1)
 })
