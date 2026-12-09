@@ -23,6 +23,7 @@ export function useResource<T>(path: string | null, interval = 0, { pauseWhenHid
     const controller = new AbortController();
     const read = async () => {
       if (!quiet || lastBody.current === undefined) setLoading(true);
+      let rejectedAccess = false;
       try {
         const target = requestPath ?? path;
         requestPath = path;
@@ -36,12 +37,13 @@ export function useResource<T>(path: string | null, interval = 0, { pauseWhenHid
       } catch (err) {
         if (disposed) return;
         // A new GET must re-authorize a revoked snapshot; retries cannot flash its old data.
-        if (err instanceof ApiError && [401,403,404].includes(err.status)) { setData(null); lastBody.current = undefined; }
+        rejectedAccess = err instanceof ApiError && [401,403,404].includes(err.status);
+        if (rejectedAccess) { setData(null); lastBody.current = undefined; }
         setError(err instanceof Error ? err : new Error('REQUEST_FAILED')); failures += 1;
       } finally {
         if (!disposed) {
           setLoading(false);
-          if (interval && failures < 3) timer = setTimeout(read, interval * Math.max(1, 2 ** failures));
+          if (interval && !rejectedAccess) timer = setTimeout(read, interval * 2 ** Math.min(failures, 3));
         }
       }
     };

@@ -82,6 +82,17 @@ async function service(t, options = {}) {
       const input=requestEnvelope(body,'Router 请求：'),event=input.events.find(event=>event.source)
       if(body.messages.at(-1)?.role==='tool'&&host.results.at(-1)?.name==='resident_router_settle')return {text:'Synthetic settled'}
       for(const completed of input.events.filter(item=>item.kind==='router.materials.completed'))fetchResults.push(completed.materialsResult)
+      if(options.fetch&&event?.source.text==='Check existing material'){
+        const {taskId,sourceId,messageVersion}=options.fetch()
+        if(!requested.has(event.id)){
+          requested.set(event.id,true)
+          return {tool:'resident_task_fetch_materials',args:{operationId:'retry-bound:'+event.id,taskId,sourceId,messageVersion,
+            requestSourceId:sourceId,requestMessageVersion:messageVersion,retryUnavailable:true}}
+        }
+        return {tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:[event.id],noTaskDispositions:[
+          {eventId:event.id,outcome:'context-only',reason:'Old material retry does not make this message a new task',sourceQuote:event.source.text}
+        ]}}
+      }
       if(options.fetch&&['Retry synthetic materials','Download and save the original synthetic attachment'].includes(event?.source.text)){
         const request=requested.get(event.id)
         if(!request){
@@ -255,6 +266,25 @@ test('missing official factory is rejected before creating the database and perm
   try{assert.deepEqual(await reopened.query({kind:'task.list'}),[])}finally{await reopened.close()}
 })
 
+
+test('Router recovers a failed bound attachment after its source message has settled',{timeout:nativeTestTimeout(30000)},async t=>{
+  let reads=0,fetch
+  const h=await service(t,{config:{globalRouter:true},fetch:()=>fetch,readResource:async()=>{
+    if(++reads===1)throw Object.assign(new Error('temporary fixture failure'),{code:'FIXTURE_NETWORK_FAILED'})
+    return {text:'Recovered bound evidence',complete:true}
+  }})
+  await h.receive(channelMessage('bound-old-material',{resourceRefs:[{kind:'file',resourceId:'deferred'}]}))
+  await h.service.whenIdle()
+  const [task]=await h.query('task.list'),original=await h.material(task)
+  assert.equal(original.material.resources[0].status,'unavailable')
+  fetch={taskId:task.taskId,sourceId:original.material.sourceId,messageVersion:original.material.version}
+  await h.receive(channelMessage('check-existing-material',{text:'Check existing material'}))
+  await h.service.whenIdle()
+  assert.equal(h.fetchResults.at(-1)?.state,'completed')
+  assert.equal(reads,2,'only the failed material is fetched again')
+  assert.equal((await h.query('task.get',{taskId:task.taskId})).runSequence,task.runSequence)
+  assert.equal(h.sent.length,0)
+})
 
 test('unified Router accepts a materials retry, handles another message while it downloads and Work reuses the recovered original', {timeout:nativeTestTimeout(30000)},async t=>{
   const calls=[], started=Promise.withResolvers(), unblock=Promise.withResolvers()

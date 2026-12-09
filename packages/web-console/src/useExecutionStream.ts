@@ -44,13 +44,13 @@ export function useExecutionStream(endpoint: string) {
     publish({});
     const planRead = () => {
       clearTimeout(timer);
-      if (disposed || busy || document.visibilityState === 'hidden' || failures >= 3 || revoked(current.error)) return;
+      if (disposed || busy || document.visibilityState === 'hidden' || revoked(current.error)) return;
       // Independent resource changes and incomplete commits can occur without a
       // Pi event. Only those pages keep their regular authorized check.
       if (connected && !current.data?.resourceProof && !current.committing && !current.error &&
         (current.data?.status === 'ready' || current.data?.reason === 'SESSION_NOT_STARTED')) return;
       const light = !connected && !!current.data?.liveProof && !current.data.resourceProof && current.data.live?.active === true;
-      timer = setTimeout(() => void read(light ? 'live' : 'newer'), (light ? 1000 : 2500) * Math.max(1, 2 ** failures));
+      timer = setTimeout(() => void read(light ? 'live' : 'newer'), (light ? 1000 : 2500) * 2 ** Math.min(failures, 3));
     };
     const read = async (requested: Read) => {
       if (disposed || document.visibilityState === 'hidden') return;

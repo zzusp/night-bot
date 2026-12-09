@@ -629,7 +629,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         await current(exec)
         return result
       }}]:[],
-    ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把已保存的有效消息及其版本关联到从 Bot 收件记录核实的原任务，无需是本轮入箱。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充给原活动任务，正在运行时通过已有输入通道送入，不能立即送达时保留待处理。确需续办已完成或由 Router 因无法推进而关闭的同一目标，用 reopen，带本次实际补充。两者必须有同一真实发起人，按任务 ID 操作原任务最新状态。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
+    ...binding.global&&linkInbox?[{name:'resident_inbox_link_task',description:'确认是同一交办时，把已保存的有效消息及其版本关联到从 Bot 收件记录核实的原任务，无需是本轮入箱。reference 按原任务分别记录关联并返回可用进展，不派活。一条消息可关联多项任务。supplement 把具体补充交回原任务，无需区分同会话或跨会话。确需续办已完成或由 Router 因无法推进而关闭的同一目标，用 reopen，带本次实际补充。两者必须有同一真实发起人，按任务 ID 操作原任务最新状态。不用于相似、不同范围或不同授权的交办；不能转发原件、改变目标或改变回复受众。',
       parameters:{type:'object',additionalProperties:false,required:['operationId','sourceId','messageVersion','originalSourceId','originalMessageVersion','taskId','relation'],
         properties:{...identity,originalSourceId:string,originalMessageVersion:integer,taskId:string,relation:{enum:['reference','supplement','reopen']},handoff:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},expectedRequirementRevision:integer,expectedControlRevision:integer,expectedContextRevision:{type:'integer',minimum:0}}},
       execute:async(args,exec)=>{
@@ -699,10 +699,14 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(result.result?.status!=='reused')await applyTaskAction({kind:'materialize',tasks:result.result?.tasks??tasks,source:original})
       return routerTaskReceipt(result)
     }},
-    {name:'resident_task_fetch_materials',description:'异步下载当前任务已关联的同会话附件。sourceId/messageVersion 是附件来源；requestSourceId/requestMessageVersion 是本轮要求补取的原消息（同一条就填同一对值）。自动下载/补全保持大小上限。仅在当前用户原话明确要求下载或保存原件时传 saveOriginal=true，流式保存到任务材料（不读取进模型），不可用来绕过自动下载上限。已失败且需要重试时传 retryUnavailable=true，只重试失败项，复用已读原件。回执 accepted 仅表示已受理，不等待下载。补取是原消息的唯一动作时，以 async-materials 和 fetchId 结清；收到 router.materials.completed 后再决定是否通知或继续原任务，不把入队说成下载成功。不返回正文或下载链接。',
+    {name:'resident_task_fetch_materials',description:'异步下载当前任务已关联的同会话附件。sourceId/messageVersion 是附件来源；requestSourceId/requestMessageVersion 是本轮要求补取的原消息（同一条就填同一对值）。自动下载/补全保持大小上限。仅在当前用户原话明确要求下载或保存原件时传 saveOriginal=true，流式保存到任务材料（不读取进模型），不可用来绕过自动下载上限。已失败且需要重试时传 retryUnavailable=true，只重试失败项，复用已读原件。已关联的同一来源可在消息结清后重试。回执 accepted 仅表示已受理，不等待下载。补取是原消息的唯一动作时，以 async-materials 和 fetchId 结清；收到 router.materials.completed 后再决定是否通知或继续原任务，不把入队说成下载成功。不返回正文或下载链接。',
       parameters:{type:'object',additionalProperties:false,required:['operationId','taskId','sourceId','messageVersion','requestSourceId','requestMessageVersion'],properties:{...identity,taskId:string,requestSourceId:string,requestMessageVersion:integer,retryUnavailable:{type:'boolean'},saveOriginal:{type:'boolean'}}},
       execute:async(args,exec)=>{
-        await learningSource({sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion},exec)
+        const request={sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion}
+        const retryBoundSource=args.retryUnavailable===true&&args.saveOriginal!==true&&args.sourceId===args.requestSourceId
+          &&args.messageVersion===args.requestMessageVersion
+        if(retryBoundSource)await taskMessage(request,exec)
+        else await learningSource(request,exec)
         exec.signal.throwIfAborted()
         return submitMaterials({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
       }},

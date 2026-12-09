@@ -2503,10 +2503,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const request=sourceOf({conversationId:a.conversationId,sourceId:a.requestSourceId,messageVersion:a.requestMessageVersion})
       const source=sourceOf(a),task=read('tasks',required(a.taskId),true)
       const event=sourceMessageEvent(request)
+      const retryBoundSource=a.retryUnavailable===true&&a.saveOriginal!==true&&a.sourceId===a.requestSourceId
+        &&a.messageVersion===a.requestMessageVersion
       if(!task||taskScope(task)!==conversation.id||!task.sourceRefs.includes(source.sourceId)||!source.resources?.length
         ||a.saveOriginal!==undefined&&typeof a.saveOriginal!=='boolean'||a.saveOriginal===true&&request.actorId!==task.ownerActorId
         ||source.retracted||source.channel==='internal'||request.retracted||request.channel==='internal'
-        ||event?.state!=='pending'||event.sharedHold||event.deliveryHold)fail('ROUTER_MATERIAL_SOURCE_SCOPE')
+        ||!(event?.state==='pending'||retryBoundSource&&event?.state==='consumed')||event.sharedHold||event.deliveryHold)fail('ROUTER_MATERIAL_SOURCE_SCOPE')
       return operation(a,()=>changed({materials:{
         id:'router-action:'+hash([a.conversationId,a.operationId]),state:'pending',
         taskId:a.taskId,conversationId:a.conversationId,sourceId:a.sourceId,messageVersion:a.messageVersion,
@@ -3093,7 +3095,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const task=read('tasks',required(a.taskId),true),scope=taskScope(task),origin=read('sources',required(a.originalSourceId),true)
       const sourceEvent=source&&sourceMessageEvent(source)
       const closedByRouter=task?.status==='closed'&&task.closeKind==='not-pursuing'
-      if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION||scope===a.conversationId&&a.relation!=='reference'
+      if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION
         ||!task||!origin||!activeChannelSource(source,a.conversationId)||sourceEvent?.sharedHold||sourceEvent?.deliveryHold
         ||!activeChannelSource(origin,scope)||origin.version!==a.originalMessageVersion||!task.sourceRefs?.includes(origin.sourceId)
         ||!sourceLinks.all(scope,origin.sourceId,origin.version).some(row=>JSON.parse(row.body).taskId===task.taskId)||origin.actorId!==a.verifiedOriginActorId||task.ownerActorId!==origin.actorId

@@ -54,3 +54,32 @@ for (const viewport of [
   await expect(syncing).toHaveCount(0);
   expect(await history.boundingBox()).toEqual(historyBefore);
 });
+
+
+test('Router resumes automatic history reads after three temporary failures',async({page})=>{
+  await page.clock.install();
+  let calls=0,available=false;
+  await page.route('**/api/router/session?*', route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(q.has('events'))return route.abort();
+    calls++;
+    return available?route.fulfill({json:{status:'ready',scope:'global-router-transcript',revision:'recovered',
+      checkpoint:'recovered',items:[{id:'recovered',role:'assistant',text:'Router recovered after the outage.'}],total:1}})
+      :route.fulfill({status:503,json:{error:'WEB_STOPPING'}});
+  });
+  await page.goto('/#/router');
+  await page.getByLabel('访问令牌',{exact:true}).fill(FIXTURE_TOKEN);
+  await page.getByRole('button',{name:'连接工作空间',exact:true}).click();
+  await expect.poll(()=>calls).toBeGreaterThanOrEqual(1);
+  for(let i=0;i<12&&calls<3;i++){
+    await page.clock.runFor(2_500);
+    await new Promise(resolve=>setTimeout(resolve,75));
+  }
+  expect(calls).toBeGreaterThanOrEqual(3);
+  available=true;
+  for(let i=0;i<12&&calls<4;i++){
+    await page.clock.runFor(2_500);
+    await new Promise(resolve=>setTimeout(resolve,75));
+  }
+  await expect(page.getByText('Router recovered after the outage.',{exact:true})).toBeVisible();
+});
