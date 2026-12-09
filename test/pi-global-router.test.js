@@ -3605,6 +3605,9 @@ test('mixed Router batch allows an admitted ordinary task and reply beside an un
  await registered.get('resident_task_plan').execute({operationId:'ordinary-plan',...source,tasks:plan.tasks,dependencies:[]},exec)
  assert.equal(plans[1].sourceId,source.sourceId)
  assert.equal(plans[1].selfCheck,undefined)
+ events=[check]
+ await assert.rejects(registered.get('resident_task_plan').execute({operationId:'patrol-only',...source,tasks:plan.tasks,dependencies:[]},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
+ assert.equal(plans.length,2)
  events=[check,{...incoming,state:'consumed'}]
  await registered.get('resident_task_action').execute(reopen,exec)
  await assert.rejects(registered.get('resident_router_reply').execute(reply,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})

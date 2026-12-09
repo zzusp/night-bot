@@ -1133,7 +1133,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     const inspections=admittedEvents.filter(selfCheckEvent)
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
-    if(tool.name==='resident_task_plan'&&args.selfCheck){
+    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&!admittedEvents.some(event=>
+      event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))){
       if(!inspection||args.selfCheck?.eventId!==inspection.id||!inspection.selfCheck.taskIds.includes(args.selfCheck.taskId))
         throw routerPreexecutionFailure('ROUTER_SELF_CHECK_PLAN_SCOPE')
       const [requested]=args.tasks
