@@ -12,7 +12,7 @@ import {checkArrangementRange,queryArrangementHistory} from './router-arrangemen
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
 import {containsSecret} from '../memory/format.js'
-import {assessmentOperationId,reassessedReplyId,purposeReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,purposeReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches,settledWorkInput} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,queryWorkCurrentSource,queryWorkSourceHistory,queryRouterInboxHistory,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -3103,7 +3103,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const {text:raw,eventId,watchId}=a.taskInput,internal=eventId!==undefined
         const event=internal&&read('router_inbox',eventId,true)
         const currentEvent=event?.kind==='router.external-progress.completed'?{...event,externalProgress:externalEvidence(event)}:event
-        if(internal&&(event?.conversationId!==a.conversationId||!taskInputEventMatches(currentEvent,task.taskId)
+        const settled=settledWorkInput(event,task.taskId,a.generation)
+        const recordedOutcome=settled&&event.taskEventId&&readEvent(event.taskEventId)
+        if(internal&&(event?.conversationId!==a.conversationId||!(taskInputEventMatches(currentEvent,task.taskId)
+          ||settled&&(acceptedEventInput(event,task)||outcomeBinding(task,recordedOutcome,a.conversationId)))
           ||watchId!==undefined&&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===watchId&&item.status==='changed')
           ||event.kind==='router.schedule'&&boundScheduleTask(event,a.conversationId).taskId!==task.taskId))fail('ROUTER_TASK_INPUT_SCOPE')
         const source=read('sources',required(a.sourceId),true),message=source&&sourceMessageEvent(source)

@@ -3373,7 +3373,7 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  const {isRouterPreexecutionFailure}=await import('../src/runtime/router-preexecution-proof.js')
  const registered=new Map(),tools={register:t=>registered.set(t.name,t),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
- const outcome={id:'outcome',kind:'task.completed',taskId:'a',state:'pending'}
+ const outcome={id:'outcome',kind:'task.completed',taskId:'a',state:'pending',taskEventId:'task-completed:complete:a:44'}
  const reminder={id:'reminder',kind:'router.self-check.completed',state:'pending',
    selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:0}]}}
  const unrelated={id:'unrelated',kind:'router.self-check',state:'pending',selfCheck:{taskIds:['b']}}
@@ -3407,6 +3407,12 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
    await assert.rejects(run(extra),error=>error.code===code&&isRouterPreexecutionFailure(error))
  assert.equal(applied.length,3)
  assert.equal(continued.length,0)
+ outcome.state='consumed';outcome.processedGeneration=1
+ await run({continuationOutcomeId:outcome.taskEventId})
+ assert.deepEqual(applied[3].taskInput,{eventId:'outcome',text:args.continuation})
+ outcome.processedGeneration=2
+ await assert.rejects(run({continuationOutcomeId:outcome.taskEventId}),/ROUTER_OUTCOME_CONTINUATION_SCOPE/)
+ assert.equal(applied.length,4)
 })
 
 test('mixed Router batch returns an actionable result for a historical self-check, without another lookup',async()=>{

@@ -4087,3 +4087,29 @@ for(const legacy of [false,true])test('Completed task arrangement leaves the res
  assert.equal(reopened.task.runSequence,task.runSequence+1)
  assert.equal((await f.query('wake.list',{taskId:'a'})).filter(wake=>wake.kind==='task.reopen'&&wake.state==='pending').length,1)
 })
+
+test('settling a result in the current session does not consume the only continuation evidence',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const original=await f.query('task.get',{taskId:'a'})
+ await f.complete('a',{result:{action:'blocked',summary:'Still missing acceptance evidence'}})
+ const event=(await f.query('router.inbox',scope)).find(row=>row.kind==='task.completed'&&row.taskId==='a')
+ assert.ok(event)
+ await f.command('router.settle',{...scope,operationId:'settle-review-first',eventIds:[event.id]})
+ const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'continue-current-after-settle',
+   action:{taskId:'a'},taskInput:{eventId:event.id,text:'Verify the remaining entrance on the original session.'}}
+ const accepted=(await f.command('router.task-action',a)).result.task
+ assert.equal(accepted.sessionId,original.sessionId)
+ assert.equal(accepted.currentInput.text,a.taskInput.text)
+ const wakes=await f.query('wake.list',{taskId:'a'})
+ await f.command('router.task-action',a)
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakes)
+ await f.complete('a',{result:{action:'blocked',summary:'Newer outcome is different'}})
+ const replay=await f.command('router.task-action',{...a,operationId:'do-not-replay-old-review'})
+ assert.equal(replay.result.status,'already-continued')
+ assert.equal(replay.result.task.runSequence,accepted.runSequence)
+ const stale={...event,id:'older-acknowledged-result',eventId:'older-acknowledged-result',state:'consumed',processedGeneration:f.generation}
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare('insert into dynamic_router_inbox(id,body) values (?,?)').run(stale.id,JSON.stringify(stale))}finally{db.close()}
+ await assert.rejects(f.command('router.task-action',{...a,operationId:'stale-without-accepted-input',taskInput:{...a.taskInput,eventId:stale.id}}),/ROUTER_TASK_INPUT_SCOPE/)
+})
