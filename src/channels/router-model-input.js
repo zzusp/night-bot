@@ -61,7 +61,7 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
     view.sourceRevision=event.sourceRevision
     view.revisionGuidance='这是同一条已编辑的原消息，不是重发。已关联任务用新版本核对并按需更新原任务，不重复派发；未绑定时再判断当前内容是否需要处理。'
   }
-  if(event.channelNotice)view.channelNotice={...event.channelNotice,sender:'钉钉',authorization:false}
+  if(event.channelNotice)view.channelNotice={...pick(event.channelNotice,['kind','text','occurredAt']),authorization:false}
   if(event.channelNotice?.kind==='reaction'){
     view.reaction=event.reaction
     view.reactionGuidance='表情回应是针对原消息的互动信号，不是新消息、任务指令或授权，不因表情单独派活或自动回复。'

@@ -26,7 +26,15 @@ function comparableRouterPacket(packet){
   delete copy.source.traceSources;delete copy.source.traceTaskEvents
   for(const block of copy.content??[]){
     if(block.type!=='text'||!block.text.startsWith('Router 请求：'))continue
-    try{const body=JSON.parse(block.text.slice('Router 请求：'.length));if(!Array.isArray(body.events))continue;body.events=body.events.map(event=>({...event,...event.source?{source:withoutTiming(event.source)}:{},...event.triageReply?{triageReply:triageReplyIdentity(event.triageReply)}:{}}));block.text='Router 请求：'+JSON.stringify(body)}catch{}
+    try{const body=JSON.parse(block.text.slice('Router 请求：'.length));if(!Array.isArray(body.events))continue;body.events=body.events.map(event=>{
+      const view={...event,...event.source?{source:withoutTiming(event.source)}:{},...event.triageReply?{triageReply:triageReplyIdentity(event.triageReply)}:{}}
+      if(copy.source.ledgerIdentity&&event.kind==='source.message'&&!event.sourceId&&event.channelNotice?.authorization===false
+        &&['recall','reaction'].includes(event.channelNotice.kind)){
+        const {sender,...notice}=event.channelNotice
+        view.channelNotice=notice
+      }
+      return view
+    });block.text='Router 请求：'+JSON.stringify(body)}catch{}
   }
   return copy
 }
