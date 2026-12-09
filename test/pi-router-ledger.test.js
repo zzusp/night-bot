@@ -163,6 +163,37 @@ test('Host 查账为无去向的已结束执行保留单条断点，不覆盖正
  assert.equal((await f.query('task.get',{taskId:'a'})).sessionId,before.sessionId)
 })
 
+test('interrupted task handling schedules the original unresolved decision without redelivering the prior outcome',async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),{conversationId}=f
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ await f.plan({dependencies:[]})
+ await f.command('router.shared.adopt',{conversationId,sessionId:GLOBAL_ROUTER_SESSION,
+  expectedId:'router-generation-one',expectedGeneration:f.generation,eventIds:[]})
+ const {generation}=await f.query('router.get',{conversationId}),scope={conversationId,generation}
+ const {event}=await f.complete('a')
+ const inbox=()=>f.query('router.inbox',scope)
+ const [outcome]=(await inbox()).filter(row=>row.taskEventId===event.id)
+ const notify=()=>f.command('router.interrupted-task.notify',{...scope,eventIds:[outcome.id]})
+ assert.equal((await notify()).result.conversationId,null,'a pending outcome already has an input')
+ await f.command('router.settle',{...scope,eventIds:[outcome.id],operationId:'handled-outcome-without-next-step'})
+ assert.equal((await notify()).result.conversationId,conversationId,'do not wait for the next periodic check')
+ const [review]=(await inbox()).filter(row=>row.selfCheck?.taskStateGap)
+ assert.equal(review.taskId,'a')
+ assert.equal(review.selfCheck.taskStateGap.reason,'missing-task-disposition')
+ assert.equal((await notify()).result.conversationId,null,'do not duplicate the existing check')
+ await f.reopen()
+ const before=await f.query('task.get',{taskId:'a'})
+ const result=(await f.command('router.self-check.continue',{...scope,taskId:'a',eventId:review.id,
+  kind:'reopen',sameGoal:true,useCurrentTask:true,operationId:'continue-original',
+  continuation:'Continue the original checks without repeating any completed action.'})).result
+ assert.equal(result.task.taskId,'a')
+ const claimed=(await f.command('task.claim',{taskId:'a'})).result
+ assert.equal(claimed.binding.sessionId,before.sessionId)
+ assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,before.runSequence+1)
+ assert.deepEqual(await f.query('notification.list'),[])
+ assert.equal((await notify()).result.conversationId,null,'running work does not create another check')
+})
+
 test('Host 查账为已中断且没有跟进的原任务发断点，不重放旧结果',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan()
