@@ -1324,12 +1324,13 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function reviewSnapshot(task,scope){
     return [task.taskId,routineReviewKey(task,scope),waitReviewVersion(externalProgress.followUp(task,scope))]
   }
-  function reminderOpen(task){
+  function stoppedOpenTask(task){
     return task?.control==='active'&&task.drained===true&&!task.recovering&&!task.archivedAt
-      &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired
-      &&!task.metadata?.internalReview&&!task.metadata?.progressReassessment
-      &&!task.completion?.goalDeliveredAt&&!task.completion?.internalSettledAt
+      &&!task.archiveRestoreHold&&!task.archiveRestore?.reviewRequired&&!task.completion?.goalDeliveredAt
       &&(task.status==='active'||task.status==='completed')
+  }
+  function reminderOpen(task){
+    return stoppedOpenTask(task)&&!internalReviewWork(task)&&!task.completion?.internalSettledAt
   }
   const reminderVersion=task=>[task.requirementRevision,task.controlRevision,task.contextRevision??0]
   function taskReminderRevisionChanged(row,task){
@@ -1549,9 +1550,21 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&wake.createdAt>=task.completion.at
   }
   function taskStateGap(task,now){
-    if(!reminderOpen(task)||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
+    if(!stoppedOpenTask(task)||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
-    if(!scope||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope))return
+    if(!scope)return
+    if(internalReviewWork(task)){
+      const commandId=task.completion?.commandId
+      if(task.status!=='completed'||!commandId||Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
+      const row=read('router_inbox','router-event:'+hash([scope,'task-completed:'+commandId]),true)
+      if(row?.state==='consumed'&&!row.sharedHold&&!row.deliveryHold
+        &&(internalReassessment(row)??internalReviewTask(row))?.taskId===task.taskId){
+        return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
+          reason:'internal-result-not-closed',internalResultEventId:row.id}
+      }
+      return
+    }
+    if(!reminderOpen(task)||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope))return
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
@@ -1593,7 +1606,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ...bindingGap?{bindingGap}:{},...unavailablePrerequisite?{unavailablePrerequisite}:{}}
   }
   const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason,...gap.bindingGap?[gap.bindingGap]:[],
-    ...gap.unavailablePrerequisite?[gap.unavailablePrerequisite]:[]])
+    ...gap.unavailablePrerequisite?[gap.unavailablePrerequisite]:[],...gap.internalResultEventId?[gap.internalResultEventId]:[]])
   function taskStateGapInFlight(now){
     const pending=db.prepare(`SELECT body FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
       AND json_type(body,'$.selfCheck.taskStateGap')='object'`)
@@ -2226,6 +2239,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const currentGap=gap?.taskId===a.taskId&&taskStateGap(task,Date.now())
         const gapDisposition=currentGap&&currentGap.reason===gap.reason&&currentGap.reason!=='held-current-result'
           &&digest(gap.bindingGap??null)===digest(currentGap.bindingGap??null)
+          &&gap.internalResultEventId===currentGap.internalResultEventId
         const matchingReview=task&&snap&&lookupSnapshotMatches(task,snap)
           &&(!lookup||currentPlannedReview(read('router_inbox',lookup.selfCheckEventId,true)??row,task,follow))
           &&(!waitVersion&&!lookup?.reviewEvidence||lookup?.reviewEvidence?.some(samePlan))
