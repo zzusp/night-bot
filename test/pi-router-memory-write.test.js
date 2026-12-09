@@ -163,3 +163,24 @@ test('native edit updates a migrated-style custom index summary with the entry, 
  assert.equal(index.entries.length,1)
  assert.equal(index.entries[0].summary,'Find the delivery checklist and evidence limit.')
 })
+
+
+test('ordinary Router file operations maintain a separate Markdown contact catalog and profile',async t=>{
+ const {routerContactFiles}=await import('../src/channels/router-contact-files.js')
+ const {readFile}=await import('node:fs/promises')
+ const data=await mkdtemp(join(tmpdir(),'night-router-contact-files-'))
+ t.after(()=>rm(data,{recursive:true,force:true}))
+ const files=routerContactFiles({data})
+ const run=(kind,args)=>files.execute(kind,args,{agent:{piSession:{}},signal:new AbortController().signal,callId:kind})
+ const index='contacts/index.md',person='contacts/people/林示例.md'
+ assert.equal(files.matches('memory/index.md'),false)
+ assert.equal(files.matches(index),true)
+ await assert.rejects(run('read',{path:index}),/not found/i)
+ await run('write',{path:index,content:'[林示例](people/林示例.md) — 测试环境维护\n'})
+ await run('write',{path:person,content:'# 林示例\n\n负责计算平台。\n'})
+ await run('edit',{path:person,edits:[{oldText:'计算平台',newText:'数据平台'}]})
+ assert.match((await run('read',{path:index})).text,/people\/林示例\.md/)
+ assert.match((await run('read',{path:person})).text,/负责数据平台/)
+ assert.equal(await readFile(join(data,person),'utf8'),'# 林示例\n\n负责数据平台。\n')
+ await assert.rejects(run('write',{path:'contacts/people/../../settings.md',content:'unrelated'}),{code:'CONTACT_FILE_PATH_INVALID'})
+})
