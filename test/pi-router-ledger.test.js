@@ -994,6 +994,20 @@ test('A completion is not dependency acceptance; evidence and the current Router
   assert.equal(claim.task.taskId,'b');assert.ok(claim.wakeIds.length>0)
 })
 
+test('a bound schedule can read a closed task without allowing continuation',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan({dependencies:[]})
+ const taskId='a',scheduleId='closed-read',scope={conversationId:f.conversationId,generation:f.generation}
+ await f.command('router.schedule.bind',{...scope,scheduleId,taskId,sourceId:f.sourceId,messageVersion:1,actorId:'alice',operationId:'bind-closed-read'})
+ const {result:{eventId}}=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:new Date().toISOString(),instruction:'Check the task'})
+ const before=await f.query('task.get',{taskId})
+ await f.command('task.control',{taskId,control:'cancelled',reason:'User cancelled',expectedControlRevision:before.controlRevision})
+ const observed=await f.query('router.schedule-tasks',{...scope,eventId})
+ assert.equal(observed.tasks[0].taskId,taskId)
+ assert.match(observed.tasks[0].status,/closed|cancelled/)
+ await assert.rejects(f.command('router.schedule.continue',{...scope,eventId,taskId,kind:'resume',operationId:'do-not-resume',useCurrentTask:true}),/ROUTER_SCHEDULE_GRANT_STALE/)
+})
+
 test('a schedule action retry after restart returns the same receipt and keeps the task source and revision',async t=>{
   const f=await fixture(t,{channel:'chat-room'})
   await f.plan()
