@@ -531,23 +531,24 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
     }},
     {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查且只返回原发起人可跟进的任务；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
+      const unavailable=()=>{throw routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取任务。请核对任务 ID，或回原交办会话查询；处理定时通知时，使用回执绑定的任务。')}
       if(args.detail==='progress'||args.sourceId!==undefined||args.messageVersion!==undefined||args.cursor!==undefined)fail('ROUTER_PROGRESS_DELEGATE_REQUIRED')
       if(args.detail==='outcome-sources'){
         const events=await currentEvents(exec.agent)
         if(args.selfCheckEventId!==undefined){
           const check=events.find(row=>row.id===args.selfCheckEventId&&selfCheckEvent(row)&&row.state==='pending'
             &&row.selfCheck?.taskIds?.includes(args.taskId))
-          if(!check||args.outcomeEventId!==undefined||!args.taskId)refusedRead('ROUTER_TASK_FORBIDDEN')
+          if(!check||args.outcomeEventId!==undefined||!args.taskId)unavailable()
           const task=await query('task.get',{taskId:args.taskId})
           const original=task&&await selfScope(task)===conversationId&&await outcomeOriginal(task)
-          if(!original)refusedRead('ROUTER_TASK_FORBIDDEN')
+          if(!original)unavailable()
           const {items,nextOffset,original:initial}=await outcomeReplySourcePage(query,conversationId,task,task,original,{...args,includeOriginal:true})
           await current(exec)
           return {taskId:task.taskId,requirementRevision:task.requirementRevision,contextRevision:task.contextRevision??0,items,nextOffset,...initial?{original:initial}:{}}
         }
         const event=events.find(row=>row.taskEventId===args.outcomeEventId&&pendingOutcome(row))
         const target=event&&await textOutcomeTarget(event)
-        if(!target||args.taskId!==undefined&&args.taskId!==target.task.taskId)refusedRead('ROUTER_TASK_FORBIDDEN')
+        if(!target||args.taskId!==undefined&&args.taskId!==target.task.taskId)unavailable()
         const result=await outcomeReplySourcePage(query,conversationId,target.task,target.event,target.original,args)
         await current(exec)
         return result
@@ -559,14 +560,14 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(!targetScope&&conversationId===STANDALONE_SELF_CHECK_SCOPE&&task&&selfCheckTaskScope(task)===conversationId
           &&(await currentEvents(exec.agent)).some(row=>selfCheckEvent(row)&&!row.deliveryHold&&row.selfCheck.taskIds?.includes(task.taskId)))
           targetScope=conversationId
-        if(!targetScope)refusedRead('ROUTER_TASK_FORBIDDEN')
+        if(!targetScope)unavailable()
         if(targetScope!==conversationId){
           const events=binding.global?(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message'&&event.directRouter):[]
           if(!events.length
             ||!(await currentSources(exec.agent,events)).some(original=>isOutcomeChannelSource(original,conversationId)&&!original.retracted))
-            throw routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取该任务。请从原交办会话查询；处理定时任务或核查结果时，先按回执里的任务 ID 查，不借用其他会话的任务。')
+            unavailable()
         }
-        if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')refusedRead('ROUTER_TASK_FORBIDDEN');return result}
+        if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')unavailable();return result}
         const dependencyRead=await query('router.dependencies',{conversationId:targetScope,taskId:args.taskId,...args.detail==='full'?{includeCompletionEvidence:true}:{}})
         const dependencies=Array.isArray(dependencyRead)?dependencyRead:dependencyRead.dependencies
         const timing=externalProgress?await query('router.external-progress.timing',{conversationId:targetScope,taskId:args.taskId}):undefined
