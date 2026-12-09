@@ -120,6 +120,9 @@ test('same-task continuation resolves execution, inbox and lookup references wit
  assert.deepEqual(normalizeTaskActionEvent(base,[completed,readback]),base)
  const inspection={id:'inspection-a',kind:'task.inspection',state:'pending',taskId:'a'}
  assert.deepEqual(normalizeTaskActionEvent(base,[inspection]),base)
+ const {sameGoal,...resume}=base
+ const resumeInspection={...resume,kind:'resume'}
+ assert.deepEqual(normalizeTaskActionEvent(resumeInspection,[inspection]),{...resumeInspection,eventId:inspection.id})
  assert.equal(normalizeTaskActionEvent({...base,eventId:inspection.id},[inspection]).kind,'reopen')
  assert.deepEqual(normalizeTaskActionEvent({...base,continuationOutcomeId:'execution-a'},events),normalized)
  assert.deepEqual(normalizeTaskActionEvent({...base,eventId:'inbox-a',continuationOutcomeId:'execution-a'},events),normalized)

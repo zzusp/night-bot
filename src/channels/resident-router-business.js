@@ -734,7 +734,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(storedResult&&args.continuationOutcomeId!==undefined&&args.eventId===undefined)
         args={...args,continuationOutcomeId:storedResult.id}
       const implicitSpecial=conversationId===STANDALONE_SELF_CHECK_SCOPE
-      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial||args.kind==='supplement')args=normalizeTaskActionEvent(args,packet)
+      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial||args.kind==='supplement'
+        ||args.kind==='resume'&&args.continuation!==undefined&&admitted.some(event=>event.kind==='task.inspection'&&event.taskId===args.taskId))
+        args=normalizeTaskActionEvent(args,packet)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
       const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||freshSameGoal){
@@ -793,14 +795,15 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(!inSelfCheck&&args.selfCheckEventId!==undefined)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
       const activateByControl=args.kind==='control'&&args.control==='active'
       const kind=activateByControl?'resume':args.kind
-      if(byReminder||implicitSpecial){
+      const inspection=admitted.find(item=>item.kind==='task.inspection'&&item.taskId===args.taskId&&item.id===args.eventId)
+      if(byReminder||implicitSpecial||inspection){
         if(!continueStandaloneSelfCheck||!(kind==='resume'&&args.sameGoal===undefined||inSelfCheck&&kind==='reopen'&&args.sameGoal===true)
-          ||Object.keys(args).some(key=>!(activateByControl&&key==='control')&&!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation','reason'].includes(key)))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
+          ||Object.keys(args).some(key=>!(activateByControl&&key==='control')&&!['kind','operationId','taskId','expectedRequirementRevision','expectedControlRevision','expectedContextRevision','sameGoal','selfCheckEventId','continuation','reason'].includes(key)&&!(inspection&&key==='eventId')))reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE')
         await current(exec)
-        const event=inSelfCheck
+        const event=inspection??(inSelfCheck
           ?args.selfCheckEventId===undefined?(currentChecks.length===1?currentChecks[0]:undefined)
             :currentChecks.find(item=>item.id===args.selfCheckEventId)
-          :admitted.find(item=>item.kind==='task.inspection'&&item.taskId===args.taskId)
+          :admitted.find(item=>item.kind==='task.inspection'&&item.taskId===args.taskId))
         if(!event)reject('ROUTER_SELF_CHECK_CONTINUATION_SCOPE','本次没有续办。当前事项不含该任务可用的复查证据；不要等待此调用的回执。')
         await current(exec)
         try{
