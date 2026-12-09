@@ -1225,7 +1225,7 @@ for (const scheduleFirst of [true,false]) test('schedule and a changed external 
   assert.equal((await f.query('notification.list')).length,0)
 })
 
-test('explicit stop rejects both already queued and later bound reminders without stopping an unrelated task',async t=>{
+test('explicit stop stays readable but rejects queued continuation and new reminders without stopping unrelated work',async t=>{
   const f=await fixture(t,{channel:'chat-room'})
   await f.plan()
   const scope={conversationId:f.conversationId,generation:f.generation}
@@ -1238,7 +1238,10 @@ test('explicit stop rejects both already queued and later bound reminders withou
   await f.command('task.control',{taskId:cancelId,control:'cancelled',reason:'The user stopped this work',expectedControlRevision:old.controlRevision})
   const late=await f.command('router.schedule.enqueue',{scheduleId,occurrenceAt:at(2000),instruction:'Check again'})
   assert.deepEqual(late.result,{status:'not-authorized'})
-  await assert.rejects(f.query('router.schedule-tasks',{...scope,eventId}),/ROUTER_SCHEDULE_GRANT_STALE/)
+  const observed=await f.query('router.schedule-tasks',{...scope,eventId})
+  assert.equal(observed.tasks[0].taskId,cancelId)
+  assert.match(observed.tasks[0].status,/closed|cancelled/)
+  await assert.rejects(f.command('router.schedule.continue',{...scope,eventId,taskId:cancelId,kind:'resume',operationId:'do-not-resume',useCurrentTask:true}),/ROUTER_SCHEDULE_GRANT_STALE/)
   const other=await f.command('router.schedule.enqueue',{scheduleId:otherSchedule,occurrenceAt:at(2000),instruction:'Check independent work'})
   assert.ok(other.result.eventId)
 })

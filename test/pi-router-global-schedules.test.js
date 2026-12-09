@@ -8,7 +8,36 @@ import {openDynamicTaskStore} from '../packages/dingtalk-core/dynamic-task-store
 import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
+import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {scheduleOriginEvents} from '../src/channels/router-schedule-origin.js'
+
+test('global bound schedule reads an exact closed Work record without acquiring control',async()=>{
+ const registered=new Map(),tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ const binding={conversationId:GLOBAL_ROUTER_SCOPE,sessionId:GLOBAL_ROUTER_SESSION,generation:1,global:true}
+ const event={id:'bound-reminder',conversationId:GLOBAL_ROUTER_SCOPE,kind:'router.schedule',state:'pending',schedule:{targetTaskId:'scheduled-review'}}
+ const task={taskId:'closed-work',status:'closed',control:'cancelled',title:'Historical project work',groupId:'project-room',requirementRevision:1}
+ let validated=0
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+  query:async(kind,args)=>{
+   if(kind==='router.get')return {generation:1,phase:'active'}
+   if(kind==='router.batch-events')return [event]
+   if(kind==='task.get')return args.taskId===task.taskId?task:null
+   if(kind==='router.schedule-tasks'){assert.equal(args.eventId,event.id);validated++;return {tasks:[]}}
+   if(kind==='router.dependencies'||kind==='task.reported-delivery-files')return []
+   if(kind==='router.team-outcome')return null
+   throw Error(kind)
+  },
+  command:async()=>assert.fail('A query must not write')
+ })
+ const packet={source:{kind:'conversation-router',conversationId:GLOBAL_ROUTER_SCOPE,generation:1,eventIds:[event.id]}}
+ const exec={agent:{id:GLOBAL_ROUTER_SESSION,admission:{current:()=>({messages:[packet]})}}}
+ const tool=registered.get('resident_task_query')
+ const result=await tool.execute({taskId:task.taskId,detail:'full'},exec)
+ assert.equal(result.task.status,'closed')
+ assert.equal(validated,1)
+ event.schedule={}
+ await assert.rejects(tool.execute({taskId:task.taskId,detail:'full'},exec),/ROUTER_TASK_FORBIDDEN/)
+})
 
 const call=(tool,args)=>({tool,args})
 const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
