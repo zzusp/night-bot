@@ -39,7 +39,6 @@ export function queryTaskIndex(db,{conversationId,sourceIds=[],taskIds=[],includ
 }
 
 export function queryReplyHistory(db,{conversationId,sourceId,taskId,notificationId,keyword,cursor,limit=10}){
- if([sourceId,taskId,notificationId,keyword].filter(value=>value!==undefined).length!==1)fail('ROUTER_REPLY_SELECTOR_REQUIRED')
  if(!Number.isSafeInteger(limit)||limit<1||limit>100||cursor!==undefined&&(!Number.isSafeInteger(cursor)||cursor<1))fail('ROUTER_CONTEXT_PAGE_INVALID')
  const clauses=["json_extract(n.body,'$.payload.conversationId')=?","json_extract(n.body,'$.kind') IN ('triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','fixed-topic-reply','question','status')"],args=[conversationId]
  if(keyword!==undefined){
@@ -52,7 +51,7 @@ export function queryReplyHistory(db,{conversationId,sourceId,taskId,notificatio
  if(notificationId!==undefined){
   // The initiating Router may check the exact receipt without browsing the destination's history.
   clauses[0]="(json_extract(n.body,'$.payload.conversationId')=? OR (json_extract(n.body,'$.kind')='cross-channel-reply' AND json_extract(n.body,'$.payload.crossChannelRequest.conversationId')=?))"
-  args.push(conversationId)
+  args.splice(1,0,conversationId)
   clauses.push('n.id=?');args.push(notificationId)
  }
  if(cursor!==undefined){clauses.push('n.rowid<?');args.push(cursor)}

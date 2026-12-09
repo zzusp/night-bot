@@ -38,7 +38,7 @@ test('reply keyset query reads current state and complete body without tokens or
  assert.equal(full.replies[0].text,text);assert.equal(full.replies[0].state,'delivered')
  assert.doesNotMatch(JSON.stringify(full),/PRIVATE_TOKEN|PRIVATE_PERMIT|FOREIGN_BODY/)
  assert.equal(queryReplyHistory(db,{conversationId:'b',notificationId:'n1'}).replies.length,0)
- assert.throws(()=>queryReplyHistory(db,{conversationId:'a',sourceId:'source',taskId:'task'}),{code:'ROUTER_REPLY_SELECTOR_REQUIRED'})
+ assert.deepEqual(queryReplyHistory(db,{conversationId:'a',sourceId:'source',taskId:'task'}).replies.map(reply=>reply.notificationId),['n1','n2'])
 })
 
 test('reply keyword searches delivered local text and preserves multiple candidates',t=>{
@@ -56,7 +56,7 @@ test('reply keyword searches delivered local text and preserves multiple candida
  assert.equal(second.hasMore,false)
  assert.deepEqual(read({keyword:'ecoinvent 3.10'}).replies,[])
  assert.throws(()=>read({keyword:' '}),{code:'ROUTER_REPLY_KEYWORD_INVALID'})
- assert.throws(()=>read({notificationId:'original'}),{code:'ROUTER_REPLY_SELECTOR_REQUIRED'})
+ assert.equal(read({notificationId:'original'}).replies[0].notificationId,'original')
 })
 
 test('reply history includes requester questions and task status without exposing operator or foreign notices',t=>{
@@ -65,7 +65,7 @@ test('reply history includes requester questions and task status without exposin
   payload:{conversationId:'a',sourceId:'source',sourceVersion:1,audience:'requester',text:'Please provide the page address.'}})
  put('notifications','operator',{id:'operator',kind:'question',taskId:'task',state:'delivered',payload:{audience:'operator',recipientUserId:'operator',text:'PRIVATE_OPERATOR_QUESTION'}})
  put('notifications','foreign',{id:'foreign',kind:'question',taskId:'foreign-task',state:'delivered',payload:{conversationId:'b',sourceId:'source',text:'FOREIGN_QUESTION'}})
- for(const selector of [{taskId:'task'},{sourceId:'source'}]){
+ for(const selector of [{},{taskId:'task'},{sourceId:'source'},{sourceId:'source',taskId:'task'}]){
   const result=queryReplyHistory(db,{conversationId:'a',...selector})
   assert.deepEqual(result.replies.map(reply=>reply.notificationId),['status','question'])
   assert.ok(result.replies.every(reply=>reply.state==='delivered'&&reply.deliveredAt==='verified-at'))
