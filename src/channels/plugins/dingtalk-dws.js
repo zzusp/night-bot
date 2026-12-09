@@ -224,7 +224,7 @@ export async function apply(ctx,config={},dependencies={}){
         if(proof.senderOpenDingTalkId!==config.binding.actorId)throw failure('DINGTALK_HISTORY_IDENTITY_INVALID')
         verifiedSender=true
       }
-      const {deferredMessages=[],pendingRecalls=[]}=ingressStore.snapshot()
+      const {pendingRecalls=[]}=ingressStore.snapshot()
       // 已记录的撤回优先于历史旧正文。
       if(!retraction&&pendingRecalls.some(row=>row.messageId===message.messageId))return deferredResult()
       const context=ctx.channels.groupContext(identity.sessionId),prior=context?.messageFacts?.[message.messageId]
@@ -279,8 +279,6 @@ export async function apply(ctx,config={},dependencies={}){
         return deferredResult()
       }
       const quoteId=channelInput.quotedMessage?.messageId
-      const dependsOn=deferredMessages.find(row=>row.messageId===message.messageId)?.dependsOn??quoteId
-      if(!retraction&&dependsOn!==message.messageId&&deferredMessages.some(row=>row.messageId===dependsOn))return defer(dependsOn)
       let result
       try{result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender})}
       catch(error){
@@ -319,7 +317,7 @@ export async function apply(ctx,config={},dependencies={}){
     const {pendingRecalls=[],deferredMessages=[]}=ingressStore.snapshot()
     for(const row of pendingRecalls)if(!deferredMessages.some(item=>item.messageId===row.messageId))await receiveRecall(row)
   }
-  let earlyAfter=0
+  let earlyAfter=0,legacyAfter
   const retryDeferredIngress=async(conversationId,isCurrent)=>{
     const groupId=ctx.channels.identity({type:config.conversationType,channelId,conversationId,senderId:config.binding.peerId??config.binding.actorId,messageId:'namespace-only',text:'namespace-only'}).sessionId
     let readFailed=false
@@ -349,30 +347,21 @@ export async function apply(ctx,config={},dependencies={}){
         if(row.payload.recall)disposeIncoming(eventKey,messageId,ingressStore.snapshot().pendingRecalls?.some(item=>item.messageId===messageId)?'deferred':'settled')
       }catch{readFailed=true;ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}
     }
-    for(const {messageId,dependsOn,occurredAt} of ingressStore.snapshot().deferredMessages??[]){
+    const deferred=(ingressStore.snapshot().deferredMessages??[]).slice().reverse()
+    const start=legacyAfter?deferred.findIndex(row=>row.messageId===legacyAfter):-1
+    const batch=deferred.slice(Math.max(0,start),Math.max(0,start)+8)
+    legacyAfter=deferred[Math.max(0,start)+batch.length]?.messageId
+    for(const {messageId,occurredAt} of batch){
       if(closed||!isCurrent())return
       const {deferredMessages=[],pendingRecalls=[]}=ingressStore.snapshot()
-      if(!deferredMessages.some(row=>row.messageId===messageId)||deferredMessages.some(row=>row.messageId===dependsOn))continue
+      if(!deferredMessages.some(row=>row.messageId===messageId))continue
       try{
         const recall=pendingRecalls.find(row=>row.messageId===messageId)
         if(recall){await receiveRecall(recall,{recheck:true});continue}
         if(app.tasks.isOwnNotification({groupId,messageId})){await writeCursor(ingressStore.consumed({messageId,occurredAt}));continue}
-        const raw=await adapter.readMessage(conversationId,messageId)
+        const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId,occurredAt}])
         if(closed||!isCurrent())return
-        // The ordinary history projection can omit the verified open ID.
-        // Keep the old deferred path; only refine an exact unquoted candidate.
-        if(!dependsOn&&(!raw.senderOpenDingTalkId||raw.senderIdentityVerified===false)&&!raw.quotedMessage){
-          let exact
-          try{[exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId,occurredAt}])}catch{}
-          if(closed||!isCurrent())return
-          if(exact&&exact.senderOpenDingTalkId===config.binding.actorId&&!exact.quotedMessage
-            &&priorIntake(normalize(exact,conversationId))?.payload.actorVerified===true){
-            await acceptHistoryMessage(exact,{recheck:true})
-            continue
-          }
-        }
-        if(!Number.isFinite(messageTimestamp(raw.createTime??raw.occurredAt)))throw failure('DINGTALK_HISTORY_IDENTITY_INVALID')
-        await acceptHistoryMessage(raw,{recheck:true})
+        await acceptHistoryMessage(exact,{recheck:true})
       }catch{readFailed=true;ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}
     }
     deferredReadError=readFailed?'DINGTALK_DEFERRED_READ_FAILED':undefined
@@ -507,10 +496,7 @@ export async function apply(ctx,config={},dependencies={}){
       const state=ingressStore.snapshot()
       const earlier=(left,right)=>left&&(!right||Date.parse(left)<=Date.parse(right))?left:right
       let from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
-      if(recovering){
-        const anchor=(state.deferredMessages??[]).reduce((time,row)=>earlier(time,row.occurredAt),state.consumedAt)
-        from=earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
-      }
+      if(recovering&&!from&&!state.backfillThroughAt)from=state.consumedAt
       const endAt=Date.parse(end)
       revisionScanEnd=revisionCompareBefore=undefined
       if(endAt-lastRevisionScan>=60_000){

@@ -2686,7 +2686,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const {channelId,conversationId,senderId}=identity.envelope
     const ingress=admission?.deferNotificationIdentity===true?{channelId,conversationId,
       senderId:admission.verifiedSender===true?senderId:undefined}:undefined
-    if(await ownNotificationAtIngress({groupId:identity.sessionId,messageId:identity.envelope.messageId},ingress))return {accepted:false,processing:'ignored',reason:'own-notification',channelType:identity.envelope.type,conversationId:identity.envelope.conversationId}
+    const receiptKey={groupId:identity.sessionId,messageId:identity.envelope.messageId}
+    const owned=ingress?.senderId?isOwnNotification(receiptKey):await ownNotificationAtIngress(receiptKey,ingress)
+    if(ingress?.senderId)void nativeDws.beforeIngress(receiptKey.groupId,ingress).catch(()=>{})
+    if(owned)return {accepted:false,processing:'ignored',reason:'own-notification',channelType:identity.envelope.type,conversationId:identity.envelope.conversationId}
     const channel=await channels.registerConversation(input),e=channel.envelope
     const group=residentStore.getGroup(channel.sessionId),configuredResponsibility=ctx.get('channels').responsibility(channel.sessionId)
     if(!group)await residentStore.subscribe({groupId:channel.sessionId,name:e.conversationName??(e.type==='chat-room'?'未命名群聊':'未命名单聊'),responsibility:configuredResponsibility??'Respect authenticated channel participants and the current user request.'})

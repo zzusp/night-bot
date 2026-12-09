@@ -80,7 +80,7 @@ function historyMessages(value,config){
 }
 /** 复用 bridge 已有的暂停、恢复、补拉和 drain；原生 ID 留在插件内部。 */
 export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>undefined,completeGroupRange,retryDeferredIngress,onRecall,onReaction,beforeRangeRead=async()=>{},selectHistory=messages=>messages}={}){
-  return {...adapter,completeGroupRange,retryDeferredIngress,
+  return {...adapter,completeGroupRange,retryDeferredIngress,directVerifiedIngress:true,
     startGroupSubscription(conversationId,onEvent,{isCurrent}={}){
       if(conversationId!==config.binding.conversationId)throw failure('DINGTALK_INGRESS_TARGET_MISMATCH')
       const accept=event=>{

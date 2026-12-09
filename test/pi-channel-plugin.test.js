@@ -2075,3 +2075,40 @@ test('DingTalk correction transport verifies native directory DM author and rece
  assert.deepEqual(await transport.correctMessage(envelope,notice,{action:'recall',messageId:'dm-message'}),{messageId:'dm-message',conversationId:'directory-dm',recalled:true})
  assert.deepEqual(calls,['read','read','recall'])
 })
+
+
+test('DWS verified reply is admitted even while the referenced receipt is pending',{timeout:nativeTestTimeout(45000)},async t=>{
+ const h=await defaultDwsEcho(t)
+ const original={...h.raw,messageId:'old-pending-reference',text:'Retained original'}
+ const reply={...h.raw,messageId:'verified-reply-to-pending',senderOpenDingTalkId:'human',text:'Current reply',quotedMessage:{messageId:original.messageId,content:original.text}}
+ const receive=h.channels.receive.bind(h.channels)
+ try{
+  h.channels.receive=(input,options)=>{
+   if(input.messageId===original.messageId)throw Object.assign(Error('legacy receipt pending'),{code:'CHANNEL_NOTIFICATION_IDENTITY_PENDING'})
+   if(input.messageId===reply.messageId)assert.equal(durableTransportRows(h,reply.messageId)[0]?.state,'received')
+   return receive(input,options)
+  }
+  assert.equal((await h.receive(original)).processing,'deferred')
+  assert.equal((await h.receive(reply)).accepted,true)
+  await h.receive(reply)
+  const rows=(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId===reply.messageId)
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].quote.messageId,original.messageId)
+  assert.equal(durableTransportRows(h,reply.messageId)[0].state,'settled')
+  assert.equal(durableTransportRows(h,original.messageId)[0].state,'deferred')
+  assert.equal(h.sent.length,0)
+ }finally{h.release();await h.f.close()}
+})
+
+
+test('DWS verified live ingress is not queued behind an unfinished history scan',{timeout:nativeTestTimeout(60000)},async t=>{
+ const h=await defaultDwsEcho(t), history=Promise.withResolvers()
+ const source={...h.raw,messageId:'live-during-history',senderOpenDingTalkId:'human',occurredAt:new Date().toISOString(),text:'Already authenticated live receipt'}
+ try{
+  await h.restart([],{holdHistory:history})
+  h.emit(source)
+  await eventually(async()=>durableTransportRows(h,source.messageId)[0]?.state==='settled','verified live message reaches the durable source with history still blocked',t.signal)
+  assert.equal((await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId===source.messageId).length,1)
+  assert.equal(h.sent.length,0)
+ }finally{history.resolve();h.release();await h.f.close()}
+})
