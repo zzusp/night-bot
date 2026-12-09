@@ -52,7 +52,7 @@ const outcomeBlockerRecall='接受阻塞前，先按当前验收范围核对具�
 const outcomeFollowUpRule='按原目标处置本轮结果：确已达标且应发内容已送达就登记交付；无对外交付且内部结果已接收、没有剩余工作就关闭；当前授权内有可执行的一步就立刻交回原 Work。确实依赖外部条件才等待：明确缺什么、谁能补，由你负责跟进，排好下次核查；等条件具备就把原目标交回原 Work。若本轮没有已核对的当前计划，按需用 resident_task_query 查 timing.nextStep 和任务当前版本。计划缺失、过期或等待条件已变时，用 resident_progress_follow_up 按当前 taskVersion 登记具体动作 action、可由证据确定的处理人 owner、复查时间 expectedAt，确认写入再结清本轮；仍有效就沿用，不重复查或写。没有已核实的人不编造，先安排定位负责人，不能等材料凭空出现。只有下一步确实是 Bot 自己做的内部复核，或无需向人请求的可观察外部进展，才可以记 Router；人负责回复或补材料时，不能把 Router 的复查当作对方的下一步。外部效果未知时只登记可执行的原回执核对，不重放，不把未知当作可以关闭。'
 const selfCheckOwnership='你是任务负责人，负责推进任务直到交付。自检不是查状态或给建议。有可执行的下一步，就当轮用工具安排：该开发的派开发，该测试的派测试，该验收的按标准验收，达到交付条件的登记已交付并按原要求反馈或交付产物。能在当前授权内自己验证、补证或完成的，先用现有工具处理；需要耗时调查就异步交给 Work，不把检查或实现细节抛给用户或同事。先复用现有执行会话或协作成员，缺能力才补派。确实需要同事协助时，核实谁能解决，按用户自定义提示词和适用的 Skill 选择通知方式，直接通知对应人员，说清请对方做什么、需要回什么；不要只在原群丢一个问题，不猜收件人。需要跨会话协调时，使用已配置且适用的通知 Skill，不把自检回执当成内置跨会话发送工具的来源。确实联系不到对应人员（找不到有效联系方式、没有适用 Skill 或发送失败）时，才在任务原渠道说明需要谁协助、具体需要什么，作为兜底，不把原渠道回复当成已通知到人。没有原渠道时记录具体卡点，不猜目标。取得确认已发出的回执才记为已通知；发出不等于对方已读或已答复。记下等谁回什么、何时跟进；继续推进不依赖该答复的工作。收到答复就续办；需等待时按两类规则处理。找了人不算推进完。不发例行状态，用户主动问到、约定的阶段通知到点、原目标已交付，或确有需要对方处理的阻塞，才对外回复。内部检查的结果交给负责原目标的工作线，不发阶段状态。不固定阶段，不扩大原目标；长活异步交给执行会话，不等它完成。已有动作回执只证明启动过，不证明仍在正常推进。对反复回到同一结论或明显偏离原排期的任务，按续办规则核对最后的实质进展，不因显示执行中就当成正常。结清的是这一轮自检，不是任务。'+taskWaitAndClosureRule
 
-export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,taskIsRunning=()=>false,followUpGrantActive=()=>false}){
+export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
   const {conversationId,generation}=binding
   const prepareReply=async(args,exec)=>{
     const backgroundSelfCheck=binding.global&&(await currentEvents(exec.agent)).some(selfCheckEvent)
@@ -813,12 +813,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(note!==undefined&&!sameGoal||args.handoff!==undefined&&handoff===undefined&&note===undefined)
         reject('ROUTER_HANDOFF_REQUIRES_SOURCE','For an unchanged goal, use a Router continuation note; for a new request use its saved source.')
       await current(exec)
-      const live=sameGoal&&task.status==='active'&&task.control==='active'&&!task.recovering&&taskIsRunning(task.taskId)
-      // A live Work already owns the execution; a Router note is input, not a restart.
-      if(live&&note===undefined&&!outcomeContinuation&&handoff===undefined)return {result:{status:'already-running'}}
-      const dispatch=live&&!outcomeContinuation&&(note!==undefined||handoff!==undefined)
-        ?{...args,kind:'supplement',sameGoal:undefined}:args
-      return routerTaskReceipt(await applyTaskAction({...dispatch,useCurrentTask:true,
+      return routerTaskReceipt(await applyTaskAction({...args,useCurrentTask:true,
         ...(note!==undefined||outcomeContinuation?{continuation:outcomeContinuation??note}:{}),handoff,
         conversationId,generation,operationId:residentOperationId(conversationId,args.operationId),source:original}),{continuation:sameGoal})
     }},

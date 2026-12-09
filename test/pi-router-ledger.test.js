@@ -4173,3 +4173,26 @@ test('two direct Router decisions on the original Work each continue once withou
  assert.equal(resumed.currentInput,undefined)
  assert.equal((await wakes()).find(wake=>wake.state==='pending'&&wake.kind==='task.reopen').payload.routerContinuation.text,second)
 })
+
+test('a direct Router note steers a live lease without restarting it or replaying after lease changes',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const claimed=(await f.command('task.claim',{taskId:'a'})).result
+ const base={...scope,kind:'task.resume',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,inputSource:false,action:{taskId:'a'}}
+ const running=await f.command('router.task-action',{...base,operationId:'only-resume',hostLiveBinding:claimed.binding})
+ assert.equal(running.result.status,'already-running')
+ const note='Check existing shared test data before the final result.'
+ const args={...base,operationId:'steer-original',continuation:note,hostLiveBinding:claimed.binding}
+ const updated=await f.command('router.task-action',args)
+ assert.equal(updated.result.status,'supplemented')
+ assert.equal(updated.result.task.sessionId,claimed.task.sessionId)
+ assert.equal(updated.result.task.leaseEpoch,claimed.task.leaseEpoch)
+ assert.equal(updated.result.task.runSequence,claimed.task.runSequence)
+ assert.equal(updated.result.task.currentInput,undefined)
+ assert.equal(updated.result.task.liveSupplements.at(-1).routerContinuation.text,note)
+ const before=await f.query('wake.list',{taskId:'a'})
+ const {hostLiveBinding,...durableRetry}=args
+ assert.equal((await f.command('router.task-action',durableRetry)).result.status,'supplemented')
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),before)
+ await assert.rejects(f.command('router.task-action',{...durableRetry,continuation:'Different action under the same operation ID'}),/ROUTER_OPERATION_CONFLICT/)
+})

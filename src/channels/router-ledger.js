@@ -3117,6 +3117,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
             source.groupId!==a.conversationId||!sourceEvent||sourceEvent.sharedHold||sourceEvent.deliveryHold))
           fail('ROUTER_TASK_INPUT_SCOPE')
         if(event&&acceptedEventInput(event,task))return changed({task,status:'already-continued'})
+        if(['task.completed','task.blocked'].includes(event?.kind)&&!outcomeBinding(task,event.taskEventId&&readEvent(event.taskEventId),a.conversationId))
+          fail('ROUTER_TASK_INPUT_SCOPE')
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'
         if(reopening&&(internal&&(taskGoalDelivered(task)||currentEvent.kind==='router.external-progress.completed'
             &&!(watchId===undefined&&currentEvent.externalProgress?.reassessment?.taskId===task.taskId&&currentEvent.externalProgress.reassessment.canContinue)
@@ -3213,6 +3215,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         fail('ROUTER_TASK_INPUT_STOPPED')
       const receipt=sameWork&&!direct?continuationReceipt(a,task,{source,outcome:continuationOutcome}):null
       if(receipt?.prior)return receipt.prior
+      const inline=sameWork&&a.useCurrentTask===true&&!continuationEvent&&a.hostLiveBinding
+        &&task.status==='active'&&task.control==='active'&&!task.recovering
+      if(inline){
+        if(a.handoff===undefined&&typeof a.continuation!=='string')return changed({task,status:'already-running'})
+        a={...a,kind:'task.supplement',sameGoal:undefined,action:{...a.action,messageId:a.operationId}}
+      }
       if(a.action.expectedRequirementRevision!==task.requirementRevision || a.action.expectedControlRevision!==task.controlRevision)fail('DYNAMIC_TASK_REVISION_STALE')
       const milestoneOnly=a.action.milestone!==undefined&&!['objective','title','request','requirements'].some(key=>a.action[key]!==undefined&&digest(a.action[key])!==digest(task[key]))
       if(['task.revise','task.reopen'].includes(a.kind)&&task.status==='active'&&task.control==='active'&&!task.drained){
@@ -3275,6 +3283,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       taskEvent({id:`task-changed:${commandId}`,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,sourceId:source.sourceId,messageVersion:source.version})
       if(continuationEvent)recordEventInput(continuationEvent,task,a.operationId,'wake:'+commandId)
+      if(inline)result.result.status='supplemented'
       return receipt?receipt.record(result):result
     })
     if(kind==='router.dependency-recheck.enqueue'){
