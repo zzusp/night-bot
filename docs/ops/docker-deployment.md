@@ -4,7 +4,7 @@
 
 直接安装仍按 [Linux](linux-contained-runtime.md) 或 [Windows](windows-local-runtime.md) 规程执行。Docker 为新增部署方式，以下命令使用 PowerShell 7、容器内运行 Linux；镜像构建声明支持 `linux/amd64` 与 `linux/arm64`，不支持 Windows containers 或 Alpine/musl。本页的已审 seccomp 差量及机制实证仅覆盖 `linux/amd64`；不能用它宣称 arm64 运行已通过，也不将 amd64 规则复制为未经审查的 arm64 放行。
 
-镜像固定 Node.js `24.13.0` 的 manifest digest、pnpm `11.25.0` 和官方 DWS CLI `v1.0.67`。Bot/Web 各按自身锁文件安装，Web 静态资源在镜像内构建，插件不默认启用。DWS 二进制和 LICENSE/NOTICE 均核 SHA-256，许可保留于 `/usr/local/share/licenses/dws/`。安装 DWS 不表示已加载渠道、登录或获得外发授权。
+镜像固定 Node.js `24.13.0` 的 manifest digest、pnpm `11.25.0` 和官方 DWS CLI `v1.0.71`。Bot/Web 各按自身锁文件安装，Web 静态资源在镜像内构建，插件不默认启用。DWS 二进制和 LICENSE/NOTICE 均核 SHA-256，许可保留于 `/usr/local/share/licenses/dws/`。安装 DWS 不表示已加载渠道、登录或获得外发授权。
 
 **Docker daemon ready、源码核查、镜像定义和基础探针均不能代替 build、实际任务、隔离与业务验收。** 当前结果以[唯一目标](../acceptance/resident-conversation-routing/goal.md)最新轮次为准；未完成的真实模型、登录、厂商交付和 Web 浏览器验证独立报告。
 
@@ -357,8 +357,8 @@ ssh -N -L 127.0.0.1:3080:127.0.0.1:3080 OPERATOR@CLOUD_HOST
 - [Playwright 1.65.0 浏览器安装](https://github.com/microsoft/playwright/blob/v1.65.0/docs/src/browsers.md)与[Chromium 启动实现](https://github.com/microsoft/playwright/blob/v1.65.0/packages/playwright-core/src/server/chromium/chromium.ts)：镜像浏览器路径及默认 `chromiumSandbox:false` 行为。
 - [GitHub CLI 环境认证](https://cli.github.com/manual/gh_help_environment)：`GH_TOKEN` 优先于 `GITHUB_TOKEN`；本文运行时示例仅注入后者，不要求落盘登录。
 
-- [DWS v1.0.67 发行](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/tag/v1.0.67)、[固定版安装脚本](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.67/scripts/install.sh)和[登录说明](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli#readme)：固定资产、glibc 和 headless 登录。
-- [Linux keychain](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.67/internal/keychain/keychain_linux.go)和[DEK](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.67/internal/keychain/file_dek.go)：持久化与加密边界。
+- [DWS v1.0.71 发行](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/tag/v1.0.71)、[固定版安装脚本](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.71/scripts/install.sh)和[登录说明](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli#readme)：固定资产、glibc 和 headless 登录。
+- [Linux keychain](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.71/internal/keychain/keychain_linux.go)和[DEK](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.71/internal/keychain/file_dek.go)：持久化与加密边界。
 - [Docker seccomp](https://docs.docker.com/engine/security/seccomp/)、[Moby v26.0.0 官方基线](https://github.com/moby/moby/blob/8b79278316b532d396048bc8c2fa015a85d53a53/profiles/seccomp/default.json)、[原生成源码](https://github.com/moby/moby/blob/8b79278316b532d396048bc8c2fa015a85d53a53/profiles/seccomp/default_linux.go)、[LICENSE](https://github.com/moby/moby/blob/8b79278316b532d396048bc8c2fa015a85d53a53/LICENSE) 和 [NOTICE](https://github.com/moby/moby/blob/8b79278316b532d396048bc8c2fa015a85d53a53/NOTICE)：固定官方基线、原许可及声明。
 - [bubblewrap v0.8.0 固定源码](https://github.com/containers/bubblewrap/tree/4ab175fe6d3a4053444b04d805a6d686f53455b9)和[Debian 0.8.0-2+deb12u1](https://sources.debian.org/src/bubblewrap/0.8.0-2%2Bdeb12u1/)：本 argv 必经调用及数值/NULL 形状的来源；本页不分发或执行其下载源码。
 - [CLI v26.0.0 参数处理](https://github.com/docker/cli/blob/v26.0.0/cli/command/container/opts.go)和[Engine 内建常量](https://github.com/moby/moby/blob/v26.0.0/daemon/config/config.go)：`builtin` 为内建默认策略名，`default` 会被当作文件路径；本规程实际启动使用显式本地固定策略，不修改 daemon。

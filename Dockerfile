@@ -19,17 +19,17 @@ COPY patches ./patches
 RUN node --input-type=module -e "import p from './package.json' with {type:'json'}; if(p.packageManager !== 'pnpm@11.25.0') process.exit(1)" \
     && pnpm install --frozen-lockfile --prod
 
-# 官方 v1.0.67 发行资产，摘要来自 release API。
+# 官方 v1.0.71 发行资产，摘要来自 release API。
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \
-      amd64) checksum=25959351407e51d4aba7638790ff1cd04fdd7eaa56b313a26b689c03628e0ee2 ;; \
-      arm64) checksum=1170453962f1bd049f27097385cab8b68dbf25cd69f45eb020e5d3bca0cad605 ;; \
+      amd64) checksum=5fbd26ca9861cefef071b02c0bde05826abb9bc48226bc4644d8f6d3d34dce2f ;; \
+      arm64) checksum=615b8d5eea72961b008b4b5cbc7c734c6ef88e5d4615e0320deba067cd48d851 ;; \
       *) echo 'DWS supports only linux/amd64 and linux/arm64 in this image' >&2; exit 1 ;; \
     esac; \
     mkdir -p /tmp/night-dws-download /tmp/night-dws-extract; \
     curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
-      "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/v1.0.67/dws-linux-${TARGETARCH}.tar.gz" \
+      "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/v1.0.71/dws-linux-${TARGETARCH}.tar.gz" \
       --output /tmp/night-dws-download/dws.tar.gz; \
     printf '%s  %s\n' "$checksum" /tmp/night-dws-download/dws.tar.gz | sha256sum --check --strict; \
     tar --extract --gzip --file /tmp/night-dws-download/dws.tar.gz --directory /tmp/night-dws-extract --no-same-owner; \
@@ -39,7 +39,7 @@ RUN set -eu; \
     mkdir -p /usr/local/share/licenses/dws; \
     for name in LICENSE NOTICE; do \
       curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
-        "https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/v1.0.67/${name}" \
+        "https://raw.githubusercontent.com/DingTalk-Real-AI/dingtalk-workspace-cli/v1.0.71/${name}" \
         --output "/tmp/night-dws-download/${name}"; \
     done; \
     printf '%s  %s\n' \
