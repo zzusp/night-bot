@@ -855,9 +855,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
               if(size!==bytes.byteLength)fail('RESOURCE_READ_INCOMPLETE')
               value={file:{name:resource.name,mediaType:resource.mediaType,data:bytes},complete:true}
             }
-          }else value=saveOriginal
-            ?await readResource(source.groupId,source.messageId,resource,{signal,saveFile})
-            :await abortableMaterialRead(readResource(source.groupId,source.messageId,resource,{signal}),signal)
+          }else{
+            const resourceOptions={signal,...retryUnavailable&&source.resources.length===1&&resource.type==='mediaId'?{refreshSingleMedia:true}:{}}
+            value=saveOriginal
+              ?await readResource(source.groupId,source.messageId,resource,{...resourceOptions,saveFile})
+              :await abortableMaterialRead(readResource(source.groupId,source.messageId,resource,resourceOptions),signal)
+          }
           if(staged){
             if(value?.savedFile!==staged||value.complete!==true||value.hasMore===true||value.failures?.length||value.mediaUnavailable?.length)fail('RESOURCE_READ_INCOMPLETE')
             const extension=extname(staged.name).toLowerCase()
