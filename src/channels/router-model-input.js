@@ -57,6 +57,10 @@ export function routerModelEvent(event,{compactCompletion=false,fullSelfCheckIds
   if(event.kind==='router.materials.completed')Object.assign(view,pick(event,['materialsResult','materialsRequest']))
   if(event.kind==='router.intake-evidence')view.intakeEvidence=pick(event.intakeEvidence,['nativeId','occurredAt','reason','authorization'])
   if(event.kind==='operator.message')view.operator=pick(event.operator,['requestId','actorId','text','destination'])
+  if(event.kind==='source.message'&&event.sourceRevision){
+    view.sourceRevision=event.sourceRevision
+    view.revisionGuidance='这是同一条已编辑的原消息，不是重发。已关联任务用新版本核对并按需更新原任务，不重复派发；未绑定时再判断当前内容是否需要处理。'
+  }
   if(event.channelNotice)view.channelNotice={...event.channelNotice,sender:'钉钉',authorization:false}
   if(event.channelNotice?.kind==='reaction'){
     view.reaction=event.reaction

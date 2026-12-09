@@ -497,21 +497,45 @@ export async function apply(ctx,config={},dependencies={}){
       if(key==='taskSessionNotifications')return true
       return Reflect.get(target,key)
     }})
-    const {paused,pausedAt,recoveryFromAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
-    const ingressFrom=({recovering})=>{
+    const {paused,pausedAt,recoveryFromAt,firstStartedAt,backfillThroughAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
+    let lastRevisionScan=Date.parse(backfillThroughAt??firstStartedAt),revisionScanEnd,revisionCompareBefore
+    const ingressFrom=({recovering,end})=>{
       const state=ingressStore.snapshot()
       const earlier=(left,right)=>left&&(!right||Date.parse(left)<=Date.parse(right))?left:right
-      const from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
-      if(!recovering)return from
-      const anchor=(state.deferredMessages??[]).reduce((time,row)=>earlier(time,row.occurredAt),state.consumedAt)
-      return earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
+      let from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
+      if(recovering){
+        const anchor=(state.deferredMessages??[]).reduce((time,row)=>earlier(time,row.occurredAt),state.consumedAt)
+        from=earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
+      }
+      const endAt=Date.parse(end)
+      if(endAt-lastRevisionScan>=60_000){
+        revisionScanEnd=end
+        revisionCompareBefore=Date.parse(from)
+        from=earlier(from,new Date(Math.max(Date.parse(firstStartedAt),endAt-300_000)).toISOString())
+      }
+      return from
+    }
+    const selectHistory=async(messages,{end})=>{
+      if(revisionScanEnd!==end||!Number.isFinite(revisionCompareBefore))return messages
+      const facts=ctx.channels.groupContext(contextId)?.messageFacts,selected=[]
+      for(const message of messages){
+        if(messageTimestamp(message.createTime)>=revisionCompareBefore){selected.push(message);continue}
+        // The extra overlap compares known text only; expiring media references are not edits.
+        const prior=facts?.[message.messageId]
+        if(!prior||prior.retracted)continue
+        const sourceId='im:'+hash(JSON.stringify([contextId,message.messageId,prior.version??1]))
+        const source=await app.tasks.store?.query({kind:'source.get',sourceId})
+        if(source?.routed===true&&!source.retracted&&source.text!==(message.text??''))selected.push(message)
+      }
+      return selected
     }
     const completeGroupRange=async(_id,range)=>{
       await recoverRecalls()
       await writeCursor(ingressStore.completedRange(range))
       if(!(Date.parse(ingressStore.snapshot().backfillThroughAt??'')>=Date.parse(range.end)))throw failure('DINGTALK_HISTORY_RECOVERY_FAILED')
+      if(revisionScanEnd===range.end){lastRevisionScan=Date.parse(range.end);revisionScanEnd=undefined}
     }
-    stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
+    stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,selectHistory,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
     // Shutdown also writes a paused checkpoint. Only the Host-selected user
     // preference keeps a new process paused; ordinary restarts resume recovery.
     // Explicit operator-approval subscriptions remain a separate control path.

@@ -113,6 +113,24 @@ async function fixture(t,{channel}={}) {
 }
 
 
+test('编辑同一原消息时保留原任务关联而不自动重复派发',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const original=await f.query('source.get',{sourceId:f.sourceId})
+ const versions=[]
+ for(const version of [2,3]){
+  const sourceId='edited-source-'+version
+  const result=await f.command('source.record-direct',{source:{sourceId,version,groupId:original.groupId,
+    actorId:original.actorId,messageId:original.messageId,channel:original.channel,text:'Edited request '+version},
+    conversation:{conversationId:f.conversationId},routeDirect:true})
+  const [event]=result.result.routerEvents
+  assert.equal(event.kind,'source.message')
+  assert.deepEqual(event.sourceRevision,{previousSourceId:versions.at(-1)??f.sourceId,previousVersion:version-1,taskIds:['a','b']})
+  versions.push(sourceId)
+ }
+ assert.deepEqual((await f.query('task.list')).map(task=>task.taskId).sort(),['a','b'])
+})
+
 test('Host 查账为无去向的已结束执行保留单条断点，不覆盖正在审核或真实等待',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  const scope={conversationId:f.conversationId,generation:f.generation}

@@ -79,7 +79,7 @@ function historyMessages(value,config){
   return value.messages
 }
 /** 复用 bridge 已有的暂停、恢复、补拉和 drain；原生 ID 留在插件内部。 */
-export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>undefined,completeGroupRange,retryDeferredIngress,onRecall,onReaction,beforeRangeRead=async()=>{}}={}){
+export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>undefined,completeGroupRange,retryDeferredIngress,onRecall,onReaction,beforeRangeRead=async()=>{},selectHistory=messages=>messages}={}){
   return {...adapter,completeGroupRange,retryDeferredIngress,
     startGroupSubscription(conversationId,onEvent,{isCurrent}={}){
       if(conversationId!==config.binding.conversationId)throw failure('DINGTALK_INGRESS_TARGET_MISMATCH')
@@ -112,12 +112,12 @@ export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>unde
     },
     async readGroupRange(conversationId,range,{recovering=false}={}){
       if(conversationId!==config.binding.conversationId)throw failure('DINGTALK_INGRESS_TARGET_MISMATCH')
-      const fromAt=getFromAt({recovering})
+      const fromAt=getFromAt({recovering,end:range.end})
       await beforeRangeRead()
       if(fromAt!==undefined)range={...range,start:fromAt}
       const value=config.conversationType==='chat'
         ?await dwsReadJson(runner,['chat','+chat-messages','--open-dingtalk-id',config.binding.peerId,'--start',range.start,'--end',range.end,'--order','asc','--page-all'],config.profile)
         :await adapter.readGroupRange(conversationId,range)
-      return {...value,messages:historyMessages(value,config)}
+      return {...value,messages:await selectHistory(historyMessages(value,config),range)}
     }}
 }

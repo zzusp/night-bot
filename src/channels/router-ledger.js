@@ -428,10 +428,26 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!activeChannelSource(source,row.conversationId)||source.version!==row.messageVersion)return null
     return {source,...row.reuseResult,notificationId:reuseReplyId(row)}
   }
+  const earlierSourceRevision = db.prepare(`SELECT id AS sourceId,json_extract(body,'$.version') AS version FROM dynamic_sources
+    WHERE json_extract(body,'$.groupId')=? AND json_extract(body,'$.messageId')=? AND json_extract(body,'$.actorId')=?
+      AND json_extract(body,'$.version')<? ORDER BY json_extract(body,'$.version') DESC LIMIT 1`)
+  const priorRevisionTasks = db.prepare(`SELECT DISTINCT json_extract(link.body,'$.taskId') AS taskId
+    FROM dynamic_sources source JOIN dynamic_source_links link
+      ON json_extract(link.body,'$.conversationId')=json_extract(source.body,'$.groupId')
+      AND json_extract(link.body,'$.sourceId')=source.id
+      AND json_extract(link.body,'$.messageVersion')=json_extract(source.body,'$.version')
+    WHERE json_extract(source.body,'$.groupId')=? AND json_extract(source.body,'$.messageId')=?
+      AND json_extract(source.body,'$.actorId')=? AND json_extract(source.body,'$.version')<?
+    ORDER BY taskId LIMIT 12`)
   function routeSource(source){
     if(source.routed)return changed({source})
     sourceOf({sourceId:source.sourceId,messageVersion:source.version,conversationId:source.groupId})
-    const event=enqueue(source.groupId,`source:${source.sourceId}`,{kind:'source.message',sourceId:source.sourceId,messageVersion:source.version,directRouter:true})
+    const scope=[source.groupId,source.messageId,source.actorId,source.version]
+    const previous=source.version>1&&earlierSourceRevision.get(...scope)
+    const sourceRevision=previous&&{previousSourceId:previous.sourceId,previousVersion:previous.version,
+      taskIds:priorRevisionTasks.all(...scope).map(({taskId})=>taskId)}
+    const event=enqueue(source.groupId,`source:${source.sourceId}`,{kind:'source.message',sourceId:source.sourceId,messageVersion:source.version,directRouter:true,
+      ...sourceRevision?{sourceRevision}:{}})
     source.routed=true;source.routedAt=new Date().toISOString();source.routeReceipt={kind:'router',eventId:event.id};write('sources',source)
     return changed({source,routerEvents:[event]})
   }

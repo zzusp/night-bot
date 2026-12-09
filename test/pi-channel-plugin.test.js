@@ -1839,6 +1839,38 @@ test('钉钉编辑按当前详情递增来源版本，重复、迟到事件及�
  }catch(error){t.diagnostic(JSON.stringify({error:error.message,stack:error.stack}));throw error}finally{h.release();await h.f.close()}
 })
 
+for(const direct of [false,true])test('钉钉每分钟旧区间补拉只接纳真实正文编辑：'+(direct?'单聊':'群聊'),{timeout:nativeTestTimeout(90000)},async t=>{
+ const h=await defaultDwsEcho(t,'success',{direct})
+ try{
+  const original={...h.raw,messageId:'aged-edit',text:'Original request'},edited={...original,text:'Revised request'}
+  const photo={...h.raw,messageId:'old-attachment',text:'[图片]',resourceRefs:[{type:'mediaId',resourceId:'original-ref'}]}
+  const rotated={...photo,resourceRefs:[{type:'mediaId',resourceId:'refreshed-ref'}]}
+  await h.receive(original);await h.receive(photo);await h.app.tasks.whenIdle()
+  const first=(await h.app.tasks.store.query({kind:'source.list'})).find(row=>row.messageId===original.messageId)
+  const reads=h.historyReads.length
+  h.current(edited,rotated)
+  h.historyForRecovery([edited,rotated,{...original,messageId:'unexpected-old-message'}])
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(original.occurredAt)+90_000})
+  const list=()=>h.app.tasks.store.query({kind:'source.list'})
+  await eventually(async()=>(await list()).some(row=>row.messageId===original.messageId&&row.version===2),'既有补拉发现同一条旧消息编辑',t.signal)
+  await h.app.tasks.whenIdle()
+  assert.equal(h.historyReads.length,reads+1,'加宽现有一轮，不另拉')
+  const last=h.historyReads.at(-1)
+  assert.ok(Date.parse(last.end)-Date.parse(original.occurredAt)>30_000)
+  assert.ok(Date.parse(last.start)<=Date.parse(original.occurredAt))
+  const latest=await list(),changed=latest.find(row=>row.messageId===original.messageId&&row.version===2)
+  const [event]=await h.app.tasks.store.query({kind:'router.batch-events',conversationId:h.identity.sessionId,eventIds:[changed.routeReceipt.eventId]})
+  assert.deepEqual(event.sourceRevision,{previousSourceId:first.sourceId,previousVersion:1,taskIds:[]})
+  assert.equal(changed.text,edited.text)
+  assert.deepEqual(latest.filter(row=>row.messageId===original.messageId).map(row=>row.version).sort(),[1,2])
+  assert.equal(latest.filter(row=>row.messageId===photo.messageId).length,1,'mediaId 变化不是真实编辑')
+  assert.ok(!latest.some(row=>row.messageId==='unexpected-old-message'),'仅为编辑扩的范围不重放旧交办')
+  assert.equal(h.detailReads.filter(id=>id==='aged-edit').length,1)
+  assert.ok(!h.detailReads.includes(photo.messageId),'不重读仅变化附件引用的旧原图')
+  assert.equal(h.sent.length,0)
+ }finally{t.mock.timers.reset();h.release();await h.f.close()}
+})
+
 test('钉钉修订详情不可读时不改版本、不清暂缓记录或接收进度',{timeout:nativeTestTimeout(90000)},async t=>{
  const h=await defaultDwsEcho(t)
  try{
