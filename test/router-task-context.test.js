@@ -74,7 +74,11 @@ test('silent incomplete review receives verified scope correction without granti
  const stale=await routerTaskContext(query,'room','task',{completionEvent:{...input,taskEvent:{...input.taskEvent,commandId:'not-current'}}})
  assert.equal(stale.completion.status,'stale');assert.equal(stale.completion.requirementUpdates,undefined)
  const achieved=await routerTaskContext(query,'room','task',{completionEvent:{...input,taskEvent:{...input.taskEvent,result:{action:'complete',workConclusion:'achieved'}}}})
- assert.equal(achieved.completion.requirementUpdates,undefined)
+ assert.deepEqual(achieved.completion.requirementUpdates,inContext.completionContexts[0].completion.requirementUpdates)
+ assert.deepEqual(achieved.completion.channelDelivery,{status:'suppressed'})
+ const publicOutcome=await routerTaskContext(query,'room','task',{completionEvent:{...input,suppressChannelOutcome:undefined,taskEvent:{...input.taskEvent,result:{action:'complete',workConclusion:'achieved'}}}})
+ assert.deepEqual(publicOutcome.completion.requirementUpdates,achieved.completion.requirementUpdates)
+ assert.deepEqual(publicOutcome.completion.channelDelivery,{status:'not-queued'})
 })
 
 test('achieved completion distinguishes suppressed or unsent from an exact receipt',async()=>{

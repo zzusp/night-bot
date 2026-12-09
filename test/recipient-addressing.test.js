@@ -14,8 +14,8 @@ test('shared addressing memory returns only the verified display name and falls 
  const root=await mkdtemp(join(tmpdir(),'night-addressing-')),store=new MarkdownMemoryStore(root)
  t.after(async()=>{await store.close();await rm(root,{recursive:true,force:true})})
  const scope=memoryScope({actorId:'fixture'})
- const remember=(key,indexSummary,actorId,text=indexSummary)=>store.remember(scope,{
-  topic:'人员',key,title:'人员日常称呼',indexSummary,text,expectedRevision:0,source:{sessionId:'fixture',messageId:key},
+ const remember=(key,indexSummary,actorId,text=indexSummary,topic='人员')=>store.remember(scope,{
+  topic,key,title:'人员日常称呼',indexSummary,text,expectedRevision:0,source:{sessionId:'fixture',messageId:key},
   ...(actorId?{context:buildMemoryContext(undefined,{actor:hash(actorId)})}:{}),
  })
  const chen={actorId:'chen-one',senderName:'陈晨'},homonym={actorId:'chen-two',senderName:'陈晨'},zhao={actorId:'zhao',senderName:'赵晨'}
@@ -27,6 +27,8 @@ test('shared addressing memory returns only the verified display name and falls 
  assert.deepEqual(await recipientAddressingMemory(store,[{actorId:'zhou',senderName:'周安'}]),[])
  await remember('conflict','陈晨常称为陈姐',chen.actorId)
  assert.deepEqual(await recipientAddressingMemory(store,[chen]),[])
+ await remember('explicit-alias','赵晨希望以后称呼他为小赵。',zhao.actorId,undefined,'people')
+ assert.deepEqual(await recipientAddressingMemory(store,[zhao]),[{actorId:'zhao',name:'赵晨',evidence:'赵晨希望以后称呼他为小赵'}])
  assert.deepEqual(await recipientAddressingMemory(undefined,[chen]),[])
 })
 

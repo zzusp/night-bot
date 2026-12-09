@@ -1,7 +1,7 @@
 import {containsSecret,hash} from './format.js'
 import {memoryScope} from './scope.js'
 
-const categories=['人员','contacts']
+const categories=['人员','contacts','people']
 
 // Project only the matching clause from the shared index, not the other
 // person's details in the same record. This is wording evidence, not identity.
@@ -27,7 +27,7 @@ export async function recipientAddressingMemory(store,recipients){
     for(const part of summary.split(/[。；;，,\n]/u)){
      const clause=part.trim()
      if(!clause.startsWith(name)||clause.length>96)continue
-     if(!/^(?:(?:日常|通常|平时)?(?:常称为|称为|称作|叫作|叫|的称呼[是为：:]?)|(?:\s+)(?:goes by|prefers to be called)\s+)/iu.test(clause.slice(name.length)))continue
+     if(!/^(?:(?:日常|通常|平时)?(?:常称为|称为|称作|叫作|叫|的称呼[是为：:]?|希望(?:以后|今后)?(?:被称呼为|称呼(?:他|她|本人)为))|(?:\s+)(?:goes by|prefers to be called)\s+)/iu.test(clause.slice(name.length)))continue
      clues.set(clause,row)
     }
    }
