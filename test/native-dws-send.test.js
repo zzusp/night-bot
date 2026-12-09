@@ -180,3 +180,20 @@ test('observer shutdown retains original failed probe and never starts a replace
   await assert.rejects(observer.close(), /DWS_OBSERVER_DRAIN_FAILED/)
   assert.equal(queries, 1); assert.deepEqual(outbox, [])
 })
+
+test('an old send without a message or lookup ID does not hold an authenticated incoming message', async () => {
+  const unknown = { id: 'old-send', taskId: 'task', kind: 'topic-reply', state: 'unknown',
+    payload: { conversationId: 'group', text: 'an earlier result' } }
+  const notificationCache = new Map([[unknown.id, unknown]])
+  const outbox = []
+  const observer = createNativeDwsObserver({ operations: new Map(), notificationCache,
+    residentStore: { getGroup: () => ({ outbox }), projectTaskNotification: async ({ outbound }) => outbox.push(outbound) },
+    resolveNotificationScope: () => ({ channelId: 'dingtalk', conversationId: 'room', senderId: 'bound-account',
+      querySendStatus: async () => assert.fail('no lookup ID') }) })
+  const ingress = { channelId: 'dingtalk', conversationId: 'room', senderId: 'bound-account' }
+  await assert.doesNotReject(observer.beforeIngress('group', ingress))
+  await assert.rejects(observer.beforeIngress('group', { ...ingress, senderId: undefined }), { code: 'CHANNEL_NOTIFICATION_IDENTITY_PENDING' })
+  assert.equal(notificationCache.get(unknown.id).state, 'unknown')
+  assert.deepEqual(outbox, [])
+  await observer.close()
+})

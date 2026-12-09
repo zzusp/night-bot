@@ -165,7 +165,8 @@ export function createNativeDwsObserver({ operations, residentStore, notificatio
     || residentStore.getGroup(notification.payload?.conversationId)?.outbox.some(item => item.outboundId === notification.id && item.deliveredMessageId)
   const unresolvedNotifications = (groupId, ingress) => [...notificationCache.values()].filter(notification => {
     if (notification.payload?.conversationId !== groupId || notification.payload.audience === 'operator'
-      || !['starting', 'unknown'].includes(notification.state) || notificationIdentityKnown(notification)) return false
+      || !['starting', 'unknown'].includes(notification.state) || notificationIdentityKnown(notification)
+      || ingress?.senderId && notification.state === 'unknown' && !notificationOpenTaskId(notification.ack ?? notification.receipt)) return false
     const scope = resolveNotificationScope(notification)
     if (!scope) return false
     // 仅可比较同绑定、同命名空间的认证身份；缺失时仍是候选。
