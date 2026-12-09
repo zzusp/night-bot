@@ -399,9 +399,9 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
       }
       throw new Error('dws_mentions_cursor_stalled')
     },
-    async readMessage(groupId, messageId) {
+    async readMessage(groupId, messageId, options) {
       requireEnabled()
-      const result = await runner.run(withProfile(['chat', '+messages-mget', '--msg-ids', assertStableId(messageId, 'message_id'), '--format', 'json']))
+      const result = await runner.run(withProfile(['chat', '+messages-mget', '--msg-ids', assertStableId(messageId, 'message_id'), '--format', 'json']),options)
       if (result.exitCode !== 0) throw commandError('dws_read_failed', result)
       const value = parseJson(result.stdout, 'messages-mget')
       if (value.complete !== true || value.hasMore === true || value.failedCount !== 0 || !Array.isArray(value.failures) || value.failures.length
@@ -603,7 +603,7 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
       if (result.exitCode !== 0) throw commandError('dws_recall_failed', result)
       return parseJson(result.stdout, 'recall')
     },
-    async readMessageResource(groupId, messageId, resource, {signal,inlineOnly=false,saveFile}={}) {
+    async readMessageResource(groupId, messageId, resource, {signal,inlineOnly=false,saveFile,refreshSingleMedia=false}={}) {
       signal?.throwIfAborted()
       requireEnabled()
       const attachmentTimeoutMs=signal&&!inlineOnly?TASK_ATTACHMENT_TIMEOUT_MS:undefined
@@ -664,6 +664,11 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
             metadata: { nodeId, name: file.name, extension: file.extension, sizeBytes: file.fileSize, modifyTime: file.modifyTime,
               sourceSha256: createHash('sha256').update(data).digest('hex') } }
         } finally { await rm(downloadRoot, { recursive: true, force: true }) }
+      }
+      if(refreshSingleMedia&&resource.type==='mediaId'){
+        const exact=await this.readMessage(groupId,messageId,{signal,timeoutMs:attachmentTimeoutMs})
+        signal?.throwIfAborted()
+        if(exact.resourceRefs?.length===1&&exact.resourceRefs[0]?.type==='mediaId')resource=exact.resourceRefs[0]
       }
       const downloadRoot = await mkdtemp(path.join(runner.cwd, 'coordination-resource-'))
       try {
