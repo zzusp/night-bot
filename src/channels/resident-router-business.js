@@ -713,7 +713,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(storedResult&&args.continuationOutcomeId!==undefined&&args.eventId===undefined)
         args={...args,continuationOutcomeId:storedResult.id}
       const implicitSpecial=conversationId===STANDALONE_SELF_CHECK_SCOPE
-      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial)args=normalizeTaskActionEvent(args,packet)
+      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial||args.kind==='supplement')args=normalizeTaskActionEvent(args,packet)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
       const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
       if(args.kind==='supplement'&&(args.handoff!==undefined||args.eventId!==undefined)||freshSameGoal){
