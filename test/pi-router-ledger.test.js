@@ -2777,6 +2777,20 @@ test('Router can record delivery from a later authenticated message bound to the
  assert.deepEqual(await f.query('notification.list'),[])
 })
 
+test('Router can record delivery after the exact result was consumed',async t=>{
+ const f=await fixture(t,{channel:'im'})
+ await f.plan()
+ const {event}=await f.complete()
+ const {conversationId,generation}=f
+ const outcome=(await f.query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+ await f.command('router.settle',{conversationId,generation,eventIds:[outcome.id],operationId:'settled-before-delivery'})
+ const [saved]=await f.query('router.batch-events',{conversationId,eventIds:[outcome.id]})
+ assert.equal(saved.state,'consumed')
+ const result=await f.command('router.task-delivered',{conversationId,generation,eventId:outcome.id,taskId:'a',operationId:'delivery-from-saved-outcome'})
+ assert.ok(result.result.task.completion.goalDeliveredAt)
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
 test('one self-check admits more than 24 candidates without reviewing work before its wait expires',async t=>{
  const f=await fixture(t,{channel:'im'})
  const ids=['a','b',...Array.from({length:26},(_,i)=>'extra-'+i)]
