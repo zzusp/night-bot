@@ -2629,11 +2629,11 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
  const event={id:'live-gap',kind:'router.self-check',taskId:'a',state:'pending',
    selfCheck:{taskIds:['a'],taskStateGap:{taskId:'a',reason:'incomplete-follow-up',bindingGap:'missing-assistance-receipt'}}}
- const invoked=[]
+ const invoked=[];let oldEffectHeld=true
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
    query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}
      :kind==='router.batch-events'?[event]:kind==='task.get'?{taskId:args.taskId,sourceRefs:['prior']}
-     :kind==='router.rotations'?[{id:'old',recovery:{unknownTaskIds:['a','b'],unknownSourceIds:['prior']}}]
+     :kind==='router.rotations'?(oldEffectHeld?[{id:'old',recovery:{unknownTaskIds:['a','b'],unknownSourceIds:['prior']}}]:[])
      :kind==='router.held-review.released'?[]:null,
    command:async (kind,args)=>{invoked.push({kind,args});return {result:{status:'closed'}}},
  })
@@ -2648,6 +2648,10 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  assert.equal(invoked[0].args.eventId,event.id)
  assert.equal(invoked[0].args.taskId,'a')
  assert.equal(invoked[0].args.useCurrentTask,true)
+ oldEffectHeld=false
+ await close('a','saved-receipt-outside-the-round')
+ assert.equal(invoked.length,2)
+ assert.equal(invoked[1].args.eventId,'saved-receipt-outside-the-round')
 })
 
 test('a new local follow-up is not a replay of an unresolved Router action',async()=>{

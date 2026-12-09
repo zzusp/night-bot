@@ -2229,7 +2229,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const isCurrentInternalResult=internalResult?.taskId===task?.taskId&&!!internalResult
         const requestedVersion=a.useCurrentTask===true?version:a.taskVersion
         if(!selfCheckReviewCandidate(task)||selfScope(task)!==a.conversationId||!task.drained||task.recovering
-          ||row?.conversationId!==a.conversationId||row.state!=='pending'||row.sharedHold||row.deliveryHold
+          ||row?.conversationId!==a.conversationId||row.sharedHold||row.deliveryHold
           ||!(gapDisposition||currentDisposition||matchingReview||reviewedPage||originalResult||isCurrentInternalResult)||!Array.isArray(requestedVersion)||requestedVersion.length!==3
           ||!version.every((part,i)=>requestedVersion[i]===part)||typeof a.reason!=='string'||!a.reason.trim()||a.reason.length>1024)
           fail('ROUTER_TASK_CLOSE_STALE')

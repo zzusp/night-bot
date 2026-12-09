@@ -3393,7 +3393,7 @@ test('explicit stop closes only an obsolete internal reassessment and preserves 
  assert.equal((await f.query('notification.list')).length,0)
 })
 
-test('legacy consumed reassessment is available to historical review without replay or auto-close',async t=>{
+for(const direct of [false,true])test(direct?'a consumed reassessment closes the original internal child without closing the parent':'legacy consumed reassessment is available to historical review without replay or auto-close',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
  await f.complete('a',{result:{action:'blocked',summary:'The original task needs another check'}})
@@ -3414,6 +3414,19 @@ test('legacy consumed reassessment is available to historical review without rep
  await f.command('router.settle',{...scope,operationId:'receive-legacy-work',eventIds:[receipt.id],followUpDecisions:[
   {eventId:receipt.id,decision:'waiting',reason:'Receipt confirms the internal fact but the original acceptance is still incomplete.'}]})
  assert.ok((await f.query('task.get',{taskId})).completion.internalSettledAt)
+ if(direct){
+  assert.equal((await f.query('router.batch-events',{...scope,eventIds:[receipt.id]}))[0].state,'consumed')
+  const close={...scope,eventId:receipt.id,taskId,operationId:'close-from-saved-receipt',useCurrentTask:true,reason:'Internal evidence has been received; no remaining work.'}
+  await assert.rejects(f.command('router.task-close',{...close,taskId:'a',operationId:'no-close-parent-from-child-receipt'}),/ROUTER_TASK_CLOSE_STALE/)
+  await f.command('router.task-close',close)
+  const closed=await f.query('task.get',{taskId})
+  assert.equal(closed.status,'closed')
+  await f.command('router.task-close',close)
+  assert.deepEqual(await f.query('task.get',{taskId}),closed)
+  assert.equal((await f.query('task.get',{taskId:'a'})).status,'completed')
+  assert.equal((await f.query('notification.list')).length,0)
+  return
+ }
  // The fixture simulates the older deployment, which did not write the settlement marker.
  const db=new DatabaseSync(f.dbPath)
  try{
