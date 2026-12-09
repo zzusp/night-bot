@@ -3447,7 +3447,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           if(peerDecision&&digest(row.peerRequestDecision??null)!==digest(peerDecision))fail('ROUTER_PEER_DECISION_CONFLICT')
           continue
         }
-        if(row.deliveryHold||row.sharedHold)fail('ROUTER_EVENT_DELIVERY_HELD')
+        if(row.deliveryHold||row.sharedHold){
+          pendingTaskOutcomes.push({eventId:row.id,...row.taskId?{taskId:row.taskId}:{},reason:'ROUTER_EVENT_DELIVERY_HELD'})
+          continue
+        }
         const dueRoot=dueFollowUpRoot(row)
         if(dueRoot){
           const disposition=settleDueFollowUp(row,dueRoot,followUpDecisions.get(row.id))
@@ -3539,8 +3542,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const decisions=a.noTaskDispositions
           const matches=Array.isArray(decisions)?decisions.filter(item=>item.eventId===row.id):[]
           if(matches.length!==1)fail('ROUTER_SOURCE_DISPOSITION_REQUIRED')
-          const decision=matches[0], original=read('sources',row.sourceId)
-          if(decision.sourceQuote!==original.text || !['handled-inline','clarification','not-assigned',...(row.directRouter?['context-only','async-query','async-materials']:[])].includes(decision.outcome) || typeof decision.reason!=='string' || !decision.reason.trim())fail('ROUTER_SOURCE_DISPOSITION_INVALID')
+          const {sourceQuote:ignoredQuote,...decision}=matches[0]
+          sourceOf({conversationId:a.conversationId,sourceId:row.sourceId,messageVersion:row.messageVersion},true)
+          if(!['handled-inline','clarification','not-assigned',...(row.directRouter?['context-only','async-query','async-materials']:[])].includes(decision.outcome) || typeof decision.reason!=='string' || !decision.reason.trim())fail('ROUTER_SOURCE_DISPOSITION_INVALID')
           if(decision.outcome==='clarification' && (!Array.isArray(decision.missingInformation)||!decision.missingInformation.length||decision.missingInformation.some(value=>typeof value!=='string'||!value.trim())))fail('ROUTER_CLARIFICATION_INFORMATION_REQUIRED')
           if(row.directRouter&&decision.outcome==='handled-inline'&&!row.deliveryConfirmation&&!rows('notifications').some(notice=>(notice.kind==='router-reply'||notice.kind==='status'&&notice.payload?.taskDelivery?.reportedFiles&&!notice.payload?.artifact)&&notice.payload?.replyPurpose!=='acknowledgement'&&notice.payload?.conversationId===a.conversationId&&notice.payload.sourceId===row.sourceId&&notice.payload.sourceVersion===row.messageVersion&&notice.state!=='failed'
             ||notice.kind==='cross-channel-reply'&&notice.payload.crossChannelRequest?.eventId===row.id&&notice.state!=='failed'))fail('ROUTER_DIRECT_REPLY_REQUIRED')

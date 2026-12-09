@@ -1998,9 +1998,9 @@ for(const delivered of [false,true])test(`acknowledged source needs task action 
   const args={conversationId,generation,operationId:'settle-ack',eventIds:[event.id]}
   await assert.rejects(f.command('router.settle',args),/ROUTER_SOURCE_DISPOSITION_REQUIRED/)
   assert.equal((await f.query('router.inbox',{conversationId})).length,1)
-  const disposition={eventId:event.id,outcome:'clarification',sourceQuote:'First verify A; only after the evidence is accepted, produce B',reason:'Need concrete evidence location'}
+  const disposition={eventId:event.id,outcome:'clarification',reason:'Need concrete evidence location'}
   await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[disposition]}),/ROUTER_CLARIFICATION_INFORMATION_REQUIRED/)
-  await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[{...disposition,sourceQuote:'I will investigate.',missingInformation:['evidence location']}]}),/ROUTER_SOURCE_DISPOSITION_INVALID/)
+  await assert.rejects(f.command('router.settle',{...args,noTaskDispositions:[{...disposition,sourceQuote:'I will investigate.',missingInformation:['evidence location']}]}),/ROUTER_CLARIFICATION_RECEIPT_REQUIRED/)
   await f.plan()
   await f.command('router.settle',args)
   await f.reopen()
@@ -2011,13 +2011,49 @@ for(const delivered of [false,true])test(`acknowledged source needs task action 
   assert.equal((await f.query('task.list')).length,2)
 })
 
+test('Router settlement preserves a held event without blocking another source',async t=>{
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ const {registerResidentRouterTools}=await import('../src/channels/resident-router-business.js')
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ const original=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.sourceId===f.sourceId)
+ const otherSourceId='another-independent-source'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:otherSourceId,groupId:f.conversationId,messageId:'independent',
+   actorId:'alice',version:1,channel:'im',text:'Only a separate context update.'},conversation:{conversationId:f.conversationId}})
+ const other=(await f.query('router.inbox',{conversationId:f.conversationId})).find(row=>row.sourceId===otherSourceId)
+ await f.command('router.shared.adopt',{...scope,sessionId:GLOBAL_ROUTER_SESSION,expectedId:'router-generation-one',expectedGeneration:f.generation,eventIds:[]})
+ await f.command('router.shared.hold',{...scope,sessionId:GLOBAL_ROUTER_SESSION,eventIds:[original.id],packetId:'old-unresolved-effect'})
+ const tools=new Map()
+ const registry={register:tool=>tools.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
+ registerResidentRouterTools({get:key=>({tools:registry,systemPrompt:{section(){},context(){}}})[key]},
+  {...scope,sessionId:GLOBAL_ROUTER_SESSION,global:true},{command:f.command,query:f.query})
+ let conclusions=0,eventIds=[original.id]
+ const exec={agent:{id:GLOBAL_ROUTER_SESSION,admission:{current:()=>({messages:[{source:{kind:'conversation-router',...scope,eventIds}}]})}},
+  concludeTurn(){conclusions++}}
+ const settle=args=>tools.get('resident_router_settle').execute({eventIds,...args},exec)
+ const held={eventId:original.id,reason:'ROUTER_EVENT_DELIVERY_HELD'}
+ assert.deepEqual((await settle({operationId:'only-held'})).result.pendingTaskOutcomes,[held])
+ eventIds=[original.id,other.id]
+ const args={operationId:'held-and-independent',noTaskDispositions:[
+  {eventId:other.id,outcome:'context-only',reason:'Record the independent update; there is no work to perform.'}]}
+ assert.deepEqual((await settle(args)).result.pendingTaskOutcomes,[held])
+ await f.reopen()
+ assert.deepEqual((await settle(args)).result.pendingTaskOutcomes,[held])
+ const [stillHeld,settled]=await f.query('router.batch-events',{conversationId:f.conversationId,eventIds})
+ assert.equal(stillHeld.state,'pending')
+ assert.equal(stillHeld.sharedHold.packetId,'old-unresolved-effect')
+ assert.equal(settled.state,'consumed')
+ assert.deepEqual(settled.noTaskDisposition,args.noTaskDispositions[0])
+ assert.equal(conclusions,0)
+ assert.deepEqual(await f.query('notification.list'),[])
+})
+
 test('mistaken triage acknowledgement permits explicit correction without task or expanded authority',async t=>{
   const f=await fixture(t),{conversationId,generation}=f,sourceId='source-for-other'
   const text='Bob will investigate this; assistant, do not act.'
   await f.command('source.record-direct',{source:{sourceId,groupId:conversationId,messageId:'for-other',actorId:'alice',version:1,text},conversation:{conversationId}})
   await f.command('triage.commit',{dispositions:[{sourceId,messageVersion:1,needsHandling:true,reason:'Mistaken triage',reply:'I will investigate.'}]})
   const [event]=await f.query('router.inbox',{conversationId})
-  const args={conversationId,generation,operationId:'correct-triage',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',sourceQuote:text,reason:'Original explicitly assigns Bob and excludes assistant; acknowledgement grants no authority.'}]}
+  const args={conversationId,generation,operationId:'correct-triage',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Original explicitly assigns Bob and excludes assistant; acknowledgement grants no authority.'}]}
   await f.command('router.settle',args)
   assert.deepEqual(await f.query('task.list'),[])
   await f.reopen()
