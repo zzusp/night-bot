@@ -4439,3 +4439,36 @@ test('standalone development is not a team and reports its own result',async t=>
  assert.equal(task.metadata.work.reportsFinal,true)
  assert.equal(task.metadata.work.cooperative,false)
 })
+test('Host reports a stopped original task with unread peer input and Router resumes it without losing that input',async t=>{
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f
+ const scope={conversationId,generation}
+ await f.plan({tasks:['a','b'].map(taskId=>({taskId,request:'Check candidate '+taskId,workRole:'general',reportsFinal:taskId==='a'})),dependencies:[]})
+ const prior=(await command('task.claim',{taskId:'a'})).result
+ await command('task.interrupted',{binding:prior.binding,action:'blocked',summary:'Previous tool result unknown',evidence:[],limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']})
+ await command('wake.ack',{binding:prior.binding,wakeIds:prior.wakeIds})
+ await command('task.drained',{binding:prior.binding})
+ const {inspectionVersion}=await import('../src/tasks/inspection.js')
+ const stopped=await query('task.get',{taskId:'a'})
+ await command('task.inspect',{taskId:'a',expected:inspectionVersion(stopped)})
+ const {binding}= (await command('task.claim',{taskId:'b'})).result
+ const {messageId}=(await command('task.peer.send',{binding,taskId:'a',messageId:'candidate-readback',text:'The current candidate has a deployed image.'})).result
+ await assert.rejects(command('task.claim',{taskId:'a'}),{code:'TASK_INSPECTION_ROUTER_REQUIRED'})
+ const rows=()=>query('router.inbox',scope)
+ const incident=(await rows()).find(row=>row.kind==='task.inspection'&&row.taskId==='a')
+ assert.ok(incident)
+ const db=new DatabaseSync(f.dbPath)
+ try{
+   db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(incident.id)
+ }finally{db.close()}
+ const tick=()=>command('router.self-check.tick',{now:Date.now()+120000})
+ await tick()
+ const gap=(await rows()).find(row=>row.selfCheck?.taskStateGap?.taskId==='a')
+ assert.equal(gap?.selfCheck.taskStateGap.reason,'missing-task-disposition')
+ const continuation='Read back the current candidate without repeating the interrupted command.'
+ await command('router.self-check.continue',{...scope,eventId:gap.id,taskId:'a',kind:'resume',operationId:'resume-a-with-peer-input',useCurrentTask:true,continuation})
+ const resumed=(await command('task.claim',{taskId:'a'})).result
+ assert.equal(resumed.task.sessionId,prior.task.sessionId)
+ const claimed=(await query('wake.list',{taskId:'a'})).filter(row=>row.state==='claimed'&&row.leaseEpoch===resumed.binding.leaseEpoch)
+ assert.equal(claimed.filter(row=>row.kind==='task.peer.message'&&(row.id===messageId||row.payload?.messageId===messageId)).length,1)
+ assert.ok(claimed.some(row=>row.payload?.routerContinuation?.text===continuation))
+})

@@ -1559,6 +1559,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&wake.leaseEpoch===task.leaseEpoch
       &&(interruptionIsCurrent(task)||inspectionHoldsExecution(task)&&task.inspection.reason==='host-restart')
   }
+  function unreadPeerInput(task,wake){
+    return task.drained===true&&!task.recovering&&(interruptionIsCurrent(task)||inspectionHoldsExecution(task))
+      &&wake.kind==='task.peer.message'&&wake.state==='pending'&&wake.leaseEpoch===null
+  }
   function postCompletionArrangementWake(task,wake){
     return task.status==='completed'&&task.drained===true&&!!task.completion?.at
       &&wake.kind==='task.arrange'&&wake.state==='pending'&&wake.leaseEpoch===null
@@ -1585,7 +1589,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(!interrupted&&Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
     if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
-      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)))return
+      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
     if(currentPeerPark(task))return
     const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body)).filter(edge=>
       !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
@@ -2369,7 +2373,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const reopening=!incident&&a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed'
           &&task.control==='active'&&task.drained&&!!task.completion&&!taskGoalDelivered(task)
         if(!(reopening||a.kind==='resume'&&selfCheckIdleCandidate(task))||!dependenciesReady(task)||blockers(task.taskId).operations.length
-          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!postCompletionArrangementWake(task,wake)&&!(stateGap&&claimedInterruptedReopen(task,wake))||((task.lastDecision?.at??'')<=wake.createdAt
+          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!postCompletionArrangementWake(task,wake)&&!(stateGap&&(claimedInterruptedReopen(task,wake)||unreadPeerInput(task,wake)))||((task.lastDecision?.at??'')<=wake.createdAt
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
