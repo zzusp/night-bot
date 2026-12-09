@@ -1542,7 +1542,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&wake.createdAt>=task.completion.at
   }
   function taskStateGap(task,now){
-    if(!reminderOpen(task)||task.dependenciesReady===false||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
+    if(!reminderOpen(task)||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
     if(!scope||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope))return
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
@@ -1550,11 +1550,21 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
     if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
       .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)))return
-    if(currentPeerPark(task)||heldDependencies.all(task.taskId).some(({body})=>{
-      const edge=JSON.parse(body)
-      return !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
-        &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1)
-    }))return
+    if(currentPeerPark(task))return
+    const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body)).filter(edge=>
+      !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
+        &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1))
+    let unavailablePrerequisite
+    for(const edge of dependencies){
+      if(edge.state!=='pending'||edge.conversationId!==scope)continue
+      const prior=read('tasks',edge.prerequisiteTaskId,true)
+      const status=taskIsClosed(prior)?'closed':prior?.status==='failed'?'failed':null
+      if(!status)continue
+      unavailablePrerequisite={dependencyId:edge.id,prerequisiteTaskId:prior.taskId,expectedRequirementRevision:edge.prerequisiteRequirementRevision,
+        requirementRevision:prior.requirementRevision,controlRevision:prior.controlRevision,status}
+      break
+    }
+    if(!unavailablePrerequisite&&(task.dependenciesReady===false||dependencies.length))return
     if(taskMilestonePending(task,id=>read('notifications',id,true)))return
     const follow=externalProgress.followUp(task,scope)
     const bindingGap=waitBindingGap(task,follow,now)
@@ -1562,7 +1572,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const expired=step&&follow.nextStep.waitKind==='scheduled'
       &&!externalProgress.reminderMetadata(task.taskId).operatorCheck
       &&!operatorPlanUsable(task,scope,new Date(now).toISOString())
-    if(step&&!bindingGap&&!expired)return
+    if(step&&!bindingGap&&!expired&&!(unavailablePrerequisite&&follow.nextStep.waitKind==='prerequisite'))return
     const openResult=pendingTaskOutcome(task,scope)
     if(openResult.some(row=>!row.sharedHold&&!row.deliveryHold))return
     const pendingReview=db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
@@ -1572,9 +1582,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(pendingReview.get(scope,task.taskId))return
     const heldResult=openResult.some(row=>row.sharedHold||row.deliveryHold)
     return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
-      reason:heldResult?'held-current-result':expired?'expired-scheduled-follow-up':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition',...bindingGap?{bindingGap}:{}}
+      reason:unavailablePrerequisite?'unavailable-prerequisite':heldResult?'held-current-result':expired?'expired-scheduled-follow-up':follow?.nextStep?'incomplete-follow-up':'missing-task-disposition',
+      ...bindingGap?{bindingGap}:{},...unavailablePrerequisite?{unavailablePrerequisite}:{}}
   }
-  const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason,...gap.bindingGap?[gap.bindingGap]:[]])
+  const taskStateGapKey=gap=>'task-state-gap:'+hash([gap.taskId,gap.version,gap.run,gap.lease,gap.reason,...gap.bindingGap?[gap.bindingGap]:[],
+    ...gap.unavailablePrerequisite?[gap.unavailablePrerequisite]:[]])
   function taskStateGapInFlight(now){
     const pending=db.prepare(`SELECT body FROM dynamic_router_inbox WHERE ${deliverableQueueRow}
       AND json_type(body,'$.selfCheck.taskStateGap')='object'`)

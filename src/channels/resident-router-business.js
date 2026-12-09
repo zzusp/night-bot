@@ -289,6 +289,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       'held-current-result':'当前执行结果仍挂起，不属于正在复核；先查原结果及回执，不重放',
       'expired-scheduled-follow-up':'原检查时间已到，复核已结束，任务没有推进也没有新的有效检查安排；核对原结果，不重放旧动作',
       'incomplete-follow-up':'待推进计划缺少必要字段或实际等待凭证',
+      'unavailable-prerequisite':'仍在等待的前置已关闭或失败，当前依赖没有满足；核对原任务，按证据决定是否改用有效前置、登记真实等待或结清。不得把关闭或失败当成依赖成功。',
       'missing-task-disposition':'当前轮次没有交付、关闭或有效跟进记录'
     })[taskStateGap.reason]}))
     if(stateGaps.length)return '账本断点：任务的执行已停，但没有当前交付、关闭或有效跟进记录。原会话实际接手、交付、关闭或有真实凭证的三类跟进才算补齐；只结清提醒不算。缺发送回执时不能算正在等人。断点：'+JSON.stringify(stateGaps)+(stateGaps.some(gap=>gap.previousReminderId)?' 上一条提醒已结清，但原断点还在。重查原任务，按最新证据处置；不要重放旧动作。':'')
