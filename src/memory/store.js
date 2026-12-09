@@ -8,7 +8,7 @@ import {privateDirectory,atomicWrite,withLock,failure} from '../runtime/files.js
 import {mapIndependentReads} from '../runtime/parallel-read.js'
 import {measuredMemoryLock} from './lock-observation.js'
 import {hash,label,checkedText,checkedTextWithLimit,encodeTopic,decodeTopic,checkedMemoryContext,memoryContextText,renderRouterMemory,checkedMemoryContent,isStructuredMemory,memoryTextDigests} from './format.js'
-import {LAYOUT_VERSION,buildLayeredWrites,writeLayeredEntry,writeLayeredCategory,decodeRootIndex,decodeCategoryMarkdown,decodeLegacyRootIndex,decodeCategoryIndex,renderIndex,renderCategoryRoot,decodeEntry,entrySourceReference,categoryPath,entryPath,sourcePath,entrySummary} from './layered-format.js'
+import {LAYOUT_VERSION,buildLayeredWrites,writeLayeredEntry,writeLayeredCategory,writeLayeredIndex,decodeRootIndex,decodeCategoryMarkdown,decodeLegacyRootIndex,decodeCategoryIndex,renderIndex,renderCategoryRoot,decodeEntry,entrySourceReference,categoryIndexPath,categoryPath,entryPath,sourcePath,entrySummary} from './layered-format.js'
 
 const withoutPrevious=({previous,...entry})=>entry
 const empty=()=>({version:1,revision:0,forgotten:[],seen:[]})
@@ -87,7 +87,9 @@ function allowedWrite(name){
   if(!match)return false
   // Logical labels live in checked indices. Bounded hashed path components need
   // not decode back to a label, but must be canonical relative ASCII segments.
-  return [match[1],match[2]].filter(Boolean).every(part=>part.length<=146&&/^(?:[a-z0-9_-]|%[0-9A-F]{2})+$/.test(part))
+  const encoded=part=>part.length<=146&&/^(?:[a-z0-9_-]|%[0-9A-F]{2})+$/.test(part)
+  const safeIndex=!match[2]&&/^(?:[a-z0-9_\p{Script=Han}-]{1,60}|[a-zA-Z0-9_\p{Script=Han}-]{1,45}~[a-f0-9]{24})$/u.test(match[1])
+  return safeIndex||encoded(match[1])&&(!match[2]||encoded(match[2]))
 }
 /** All readers use the same cross-process lease and recover a committed redo
  * before observing an index. Normal recall opens only selected Markdown layers. */
@@ -102,14 +104,31 @@ export class MarkdownMemoryStore {
       acquire()
       if(await this.file(dir,'layout-migration.pending.json'))throw failure('MEMORY_LAYOUT_MIGRATION_PENDING')
       await this.recover(dir)
-      const raw=await this.file(dir,'scope.json'),meta=metadata(raw)
+      const raw=await this.file(dir,'scope.json');let meta=metadata(raw)
       if(scope.kind==='bot'&&meta.layoutVersion!==LAYOUT_VERSION){
         const oldIndex=await this.file(dir,'index.md'),oldTopics=await readdir(join(dir,'topics')).catch(error=>{if(error.code==='ENOENT')return [];throw error})
         if(raw||oldIndex||oldTopics.length||await this.file(dir,'candidates.md'))throw failure('MEMORY_LAYOUT_MIGRATION_REQUIRED')
       }
+      if(scope.kind==='bot'&&meta.layoutVersion===LAYOUT_VERSION&&meta.categoryIndexFormat===undefined)meta=await this.refreshCategoryIndex(dir,scope,meta)
       return work(dir,meta)
     },{onTiming,atomicOwner:true}))})()
     this.pending.add(operation);try{return await operation}finally{this.pending.delete(operation)}
+  }
+  async refreshCategoryIndex(dir,scope,meta){
+    const root=await this.rootIndex(dir,scope,meta),writes=writeLayeredIndex(new Map(),scope,meta,root.entries,await this.candidates(dir,scope))
+    writes.delete('candidates.md')
+    for(const row of root.topics){
+      const next=categoryIndexPath(row.topic)
+      if(next===row.path)continue
+      await safeAncestors(join(dir,next))
+      if(await this.file(dir,next)!==undefined)throw failure('MEMORY_INDEX_CHANGED')
+      writes.set(row.path,null)
+    }
+    const journal=JSON.stringify({version:1,writes:[...writes]})
+    if(Buffer.byteLength(journal)>FILE_LIMIT)throw failure('MEMORY_FILE_TOO_LARGE')
+    await atomicWrite(join(dir,'pending.json'),journal)
+    await this.recover(dir)
+    return metadata(writes.get('scope.json'))
   }
   async recover(dir){
     const raw=await this.file(dir,'pending.json');if(!raw)return
@@ -129,7 +148,7 @@ export class MarkdownMemoryStore {
     const index=decodeRootIndex(raw,scope,meta)
     if(index.entries===undefined){
       if(headersOnly&&!onlyCategory)return {...index,entries:[]}
-      const selected=onlyCategory?index.topics.filter(row=>row.path===onlyCategory):index.topics
+      const selected=onlyCategory?index.topics.filter(row=>row.path===onlyCategory||categoryPath(row.topic)===onlyCategory):index.topics
       index.entries=(await mapIndependentReads(selected,4,async descriptor=>decodeCategoryMarkdown(await this.file(dir,descriptor.path),scope,meta,descriptor))).flat()
     }
     if(index.revision!==meta.revision)throw failure('MEMORY_INDEX_STALE')

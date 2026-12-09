@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process'
 import {checkMemoryMigration,applyMemoryMigration} from '../src/memory/layered-migration.js'
 import {hash,encodeTopic} from '../src/memory/format.js'
 import {MarkdownMemoryStore} from '../src/memory/store.js'
-import {encodeEntry,entryPath,categoryPath} from '../src/memory/layered-format.js'
+import {encodeEntry,entryPath,categoryIndexPath,categoryPath,renderCategoryRoot} from '../src/memory/layered-format.js'
 import {acquireLock} from '../src/runtime/files.js'
 import {InstalledSkillPrevious} from '../src/memory/installed-previous.js'
 const scope={kind:'bot',id:hash('bot:shared'),actor:hash('fixture-user')}
@@ -272,7 +272,7 @@ test('flat v4 recall upgrades to three levels without rewriting existing canonic
  const original=await readFile(join(directory,entry.path),'utf8'),metaPath=join(directory,'scope.json')
  const current=JSON.parse(await readFile(metaPath,'utf8'))
  const {renderIndex}=await import('../src/memory/layered-format.js')
- delete current.categoryDescriptors
+ delete current.categoryDescriptors;delete current.categoryIndexFormat
  await writeFile(metaPath,JSON.stringify({...current,layoutVersion:4}))
  await writeFile(join(directory,'index.md'),renderIndex(index.entries))
  await rm(join(directory,categoryPath('preferences')))
@@ -293,7 +293,7 @@ test('deployed categorized v4 memory upgrades without losing titles, bodies or o
  const dir=store.directory(scope),entry=(await store.index(scope)).entries[0],name=categoryPath('preferences')
  const body=await readFile(join(dir,entry.path),'utf8'),category=await readFile(join(dir,name),'utf8')
  const metaPath=join(dir,'scope.json'),current=JSON.parse(await readFile(metaPath,'utf8')),rootPath=join(dir,'index.md')
- const oldRoot=(await readFile(rootPath,'utf8')).replace(' — 1\n',' — 1 entries\n')
+ const oldRoot=renderCategoryRoot([{topic:'preferences',count:1}],{legacy:true}).replace(' — 1\n',' — 1 entries\n')
  delete current.categoryDescriptors
  await writeFile(rootPath,oldRoot)
  await writeFile(metaPath,JSON.stringify({...current,layoutVersion:4,categoryIndexes:[{topic:'preferences',path:name,count:1,sha256:hash(category)}]}))
@@ -306,4 +306,38 @@ test('deployed categorized v4 memory upgrades without losing titles, bodies or o
  assert.deepEqual((await after.index(scope,{topic:'preferences'})).entries[0],entry)
  assert.equal(await readFile(join(dir,entry.path),'utf8'),body)
  assert.ok(!JSON.parse(await readFile(metaPath,'utf8')).categoryIndexes)
+})
+
+test('v5 root upgrades readable category links and retains the original body files',async t=>{
+ const root=await mkdtemp(join(await realpath(tmpdir()),'night-memory-readable-index-'));t.after(()=>rm(root,{recursive:true,force:true}))
+ const store=new MarkdownMemoryStore(join(root,'data/memory')),dir=store.directory(scope),topic='账号与权益'
+ const summary='核对租户账号的访问范围和权益。',source={messageId:'category-source',sessionId:'category-fixture'}
+ await store.remember(scope,{topic,key:'account',indexSummary:summary,expectedRevision:0,text:summary,source})
+ const old=categoryPath(topic),readable=categoryIndexPath(topic),body=entryPath(topic,'account'),before=await readFile(join(dir,body))
+ assert.equal(readable,'categories/账号与权益/index.md')
+ assert.notEqual(categoryIndexPath('api').toLowerCase(),categoryIndexPath('API').toLowerCase())
+ assert.notEqual(categoryIndexPath('CON').toLowerCase(),'categories/con/index.md')
+ const scopePath=join(dir,'scope.json'),rootPath=join(dir,'index.md')
+ const oldIndex='\x23 Memory index\n\n- [account](entries/account.md) — '+summary+'\n'
+ const meta=JSON.parse(await readFile(scopePath,'utf8'))
+ delete meta.categoryIndexFormat;meta.categoryDescriptors=[{topic,sha256:hash(oldIndex)}]
+ await writeFile(join(dir,old),oldIndex);await rm(join(dir,readable))
+ await writeFile(rootPath,renderCategoryRoot([{topic,count:1}],{legacy:true}))
+ await writeFile(scopePath,JSON.stringify(meta))
+ const view=await store.index(scope,{headersOnly:true})
+ assert.equal(view.topics[0].summary,summary)
+ assert.equal(view.markdown,'\x23 Memory index\n\n- [账号与权益](categories/账号与权益/index.md) — '+summary+'\n')
+ assert.equal(await readFile(rootPath,'utf8'),view.markdown)
+ const page=await store.index(scope,{category:readable})
+ assert.equal(page.entries[0].path,body)
+ assert.equal(page.entries[0].summary,summary)
+ assert.equal((await store.read(scope,{path:body})).entries[0].text,summary)
+ const [href]=(await readFile(join(dir,readable),'utf8')).match(/(?<=\]\()[^)]*/u)
+ assert.deepEqual(await readFile(join(dir,'categories','账号与权益',decodeURIComponent(href))),before)
+ assert.deepEqual(await readFile(join(dir,body)),before)
+ assert.equal((await store.index(scope,{headersOnly:true})).revision,meta.revision)
+ await assert.rejects(lstat(join(dir,old)),{code:'ENOENT'})
+ await store.remember(scope,{topic:'编辑器',key:'preview',indexSummary:'查编辑器导入预览。',expectedRevision:0,text:'查编辑器导入预览。',source:{...source,messageId:'another'}})
+ assert.match(await readFile(rootPath,'utf8'),/\[编辑器\]\(categories\/编辑器\/index\.md\) — 查编辑器导入预览。/)
+ assert.deepEqual(await readFile(join(dir,body)),before)
 })
