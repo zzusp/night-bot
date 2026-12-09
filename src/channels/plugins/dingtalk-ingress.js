@@ -79,13 +79,25 @@ function historyMessages(value,config){
   return value.messages
 }
 /** 复用 bridge 已有的暂停、恢复、补拉和 drain；原生 ID 留在插件内部。 */
-export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>undefined,completeGroupRange,retryDeferredIngress,onRecall,beforeRangeRead=async()=>{}}={}){
+export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>undefined,completeGroupRange,retryDeferredIngress,onRecall,onReaction,beforeRangeRead=async()=>{},selectHistory=messages=>messages}={}){
   return {...adapter,completeGroupRange,retryDeferredIngress,
     startGroupSubscription(conversationId,onEvent,{isCurrent}={}){
       if(conversationId!==config.binding.conversationId)throw failure('DINGTALK_INGRESS_TARGET_MISMATCH')
       const accept=event=>{
         if(event.conversation_id!==conversationId||isCurrent?.()===false)return
         const sender=event.sender_open_dingtalk_id??event.sender_id
+        if(['user_im_message_reaction_group','user_im_message_reaction_o2o'].includes(event.type)){
+          const direct=config.conversationType==='chat', expected=direct?'user_im_message_reaction_o2o':'user_im_message_reaction_group'
+          const originalSender=event.sender_open_dingtalk_id,operator=event.operator_open_dingtalk_id
+          const at=messageTimestamp(event.event_time??event.timestamp??event.operation_time)
+          if(event.type!==expected||![event.message_id,originalSender,operator,event.operation_type].every(present)||!Number.isFinite(at))throw failure('DINGTALK_REACTION_IDENTITY_INVALID')
+          if(direct&&![originalSender,operator].every(actor=>isBoundPrivateAuthor(config.binding,actor)))return
+          if(typeof onReaction!=='function')return
+          const reaction={messageId:event.message_id,originalSender,operator,operatorName:present(event.operator)?event.operator.trim().slice(0,120):undefined,operation:event.operation_type.trim().slice(0,48),
+            name:present(event.reaction_name)?event.reaction_name.trim().slice(0,120):undefined,text:present(event.reaction_text)?event.reaction_text.trim().slice(0,120):undefined,occurredAt:new Date(at).toISOString()}
+          if(!reaction.name&&!reaction.text)throw failure('DINGTALK_REACTION_IDENTITY_INVALID')
+          return onReaction({...reaction,nativeEventId:present(event.event_id)?event.event_id:hash(JSON.stringify([event.type,conversationId,event.message_id,operator,reaction.operation,reaction.name,reaction.text,reaction.occurredAt]))})
+        }
         if(config.conversationType==='chat'&&!isBoundPrivateAuthor(config.binding,sender))return
         if(['user_im_message_recall_group','user_im_message_recall_o2o'].includes(event.type)){
           const expected=config.conversationType==='chat'?'user_im_message_recall_o2o':'user_im_message_recall_group'
@@ -96,16 +108,16 @@ export function dingtalkIngressAdapter(adapter,config,{runner,getFromAt=()=>unde
         }
         return onEvent(event)
       }
-      return config.conversationType==='chat'?adapter.startPrivateSubscription(config.binding.peerId,accept,{recalls:true}):adapter.startGroupSubscription(conversationId,accept,{recalls:true})
+      return config.conversationType==='chat'?adapter.startPrivateSubscription(config.binding.peerId,accept,{recalls:true,reactions:typeof onReaction==='function'}):adapter.startGroupSubscription(conversationId,accept,{recalls:true,reactions:typeof onReaction==='function'})
     },
     async readGroupRange(conversationId,range,{recovering=false}={}){
       if(conversationId!==config.binding.conversationId)throw failure('DINGTALK_INGRESS_TARGET_MISMATCH')
-      const fromAt=getFromAt({recovering})
+      const fromAt=getFromAt({recovering,end:range.end})
       await beforeRangeRead()
       if(fromAt!==undefined)range={...range,start:fromAt}
       const value=config.conversationType==='chat'
         ?await dwsReadJson(runner,['chat','+chat-messages','--open-dingtalk-id',config.binding.peerId,'--start',range.start,'--end',range.end,'--order','asc','--page-all'],config.profile)
         :await adapter.readGroupRange(conversationId,range)
-      return {...value,messages:historyMessages(value,config)}
+      return {...value,messages:await selectHistory(historyMessages(value,config),range)}
     }}
 }

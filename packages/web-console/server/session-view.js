@@ -671,6 +671,10 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
           const firstRow = items.length
           const displayed = input.events.map((event, n) => {
             if(event.kind==='operator.message'){if(event.operator?.destination!=='web')fail('SESSION_SOURCE_IDENTITY_INVALID',503);return sourceText(entry,'router-operator-'+index+'-'+n,{sourceId:event.id,version:1,text:event.operator.text})}
+            if(event.kind==='source.message'&&event.channelNotice&&['recall','reaction'].includes(event.channelNotice.kind)){
+              if(verifiedPacket&&source.eventIds?.[n]===event.id)add(entry,'channel-message-'+index+'-'+n,'user',event.channelNotice.text,{kind:'source'},message)
+              return
+            }
             if (!event.source) return
             const row = event.source
             if ((row.conversationId ?? row.groupId) !== conversationId) fail('SESSION_SOURCE_IDENTITY_INVALID', 503)
@@ -680,6 +684,7 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
             && isDeepStrictEqual(source.eventIds,input.events.map(event=>event.id))) {
             for (const [n,event] of input.events.entries()) {
               const label={
+                'source.retracted':'消息已撤回',
                 'router.self-check':event.selfCheck?.taskReminder?'任务到期提醒':event.selfCheck?.historicalReview?'历史任务复核':'定时自检',
                 'router.self-check.completed':event.selfCheck?.taskReminderReview?'到期核查结果已返回':'自检结果已返回',
                 'task.peer.request':'执行会话请求协作成员','router.follow-up':'定时跟进','task.inspection':'Host 任务巡检',

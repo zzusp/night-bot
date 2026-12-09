@@ -22,7 +22,7 @@ export const isResidentRouterActivity = name => routerTools.has(name)
 const router = identity => !identity?.taskId && typeof identity?.conversationId === 'string' && Boolean(identity.conversationId)
   && typeof identity.sessionId === 'string' && Boolean(identity.sessionId) && Number.isSafeInteger(identity.generation) && identity.generation > 0
 const summary = (toolName, value) => value && {toolName,text:JSON.stringify(value,null,2),redacted:true}
-const eventKinds = ['source.message','operator.message','task.completed','task.blocked','task.failed','task.changed','task.inspection',
+const eventKinds = ['source.message','source.retracted','operator.message','task.completed','task.blocked','task.failed','task.changed','task.inspection',
   'task.arranged','task.reopened','task.started','task.resumed','task.result','task.waiting','task.cancelled','task.notification','task.interrupted',
   'schedule.triggered','router.follow-up','router.self-check','router.self-check.completed','task.peer.request','router.lookup.completed','notification.delivered','notification.failed']
 const dispositionsAllowed = ['handled-inline','clarification','not-assigned','context-only','async-query']

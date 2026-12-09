@@ -670,6 +670,7 @@ async function defaultDwsEcho(t,statusMode='success',{direct=false,beforeRouter,
     current(...messages){for(const message of messages)currentMessages.set(message.messageId,message)},
     failDetails(value){detailFailure=value},
     historyForRecovery(messages,gate){history=messages;historyGate=gate},
+    reaction(message,extra={}){streams.get(message.groupId).onStdoutLine(JSON.stringify({type:direct?'user_im_message_reaction_o2o':'user_im_message_reaction_group',conversation_id:message.groupId,message_id:message.messageId,sender_open_dingtalk_id:message.senderOpenDingTalkId,operator_open_dingtalk_id:'same-account',operation_type:'add',reaction_name:'like',event_time:Date.now(),...extra}))},
     recall(message,extra={}){streams.get(message.groupId).onStdoutLine(JSON.stringify({type:direct?'user_im_message_recall_o2o':'user_im_message_recall_group',conversation_id:message.groupId,message_id:message.messageId,sender_open_dingtalk_id:message.senderOpenDingTalkId,recaller_open_dingtalk_id:message.senderOpenDingTalkId,event_time:Date.now(),...extra}))},
     emit(message){streams.get(message.groupId).onStdoutLine(JSON.stringify({conversation_id:message.groupId,message_id:message.messageId,sender_open_dingtalk_id:message.senderOpenDingTalkId,sender_id:message.senderId,content:message.text,quotedMessage:message.quotedMessage,event_time:Date.parse(message.occurredAt)}))},
     release(){ready=true;statusGate.resolve();contentGate.resolve()},
@@ -1838,6 +1839,43 @@ test('钉钉编辑按当前详情递增来源版本，重复、迟到事件及�
  }catch(error){t.diagnostic(JSON.stringify({error:error.message,stack:error.stack}));throw error}finally{h.release();await h.f.close()}
 })
 
+for(const direct of [false,true])test('钉钉每分钟旧区间补拉只接纳真实正文编辑：'+(direct?'单聊':'群聊'),{timeout:nativeTestTimeout(90000)},async t=>{
+ const h=await defaultDwsEcho(t,'success',{direct})
+ try{
+  const original={...h.raw,messageId:'aged-edit',text:'Original request'},edited={...original,text:'Revised request'}
+  const photo={...h.raw,messageId:'old-attachment',text:'[图片]',resourceRefs:[{type:'mediaId',resourceId:'original-ref'}]}
+  const rotated={...photo,resourceRefs:[{type:'mediaId',resourceId:'refreshed-ref'}]}
+  await h.receive(original);await h.receive(photo);await h.app.tasks.whenIdle()
+  const first=(await h.app.tasks.store.query({kind:'source.list'})).find(row=>row.messageId===original.messageId)
+  const base=Date.parse(original.occurredAt),initialReads=h.historyReads.length
+  t.mock.timers.enable({apis:['Date'],now:base+45_000})
+  await eventually(async()=>h.historyReads.length>initialReads&&Date.parse(JSON.parse(await readFile(h.ingressFile,'utf8')).backfillThroughAt)>=base+45_000,
+    '普通补拉先推进水位，原消息已离开常规重叠范围',t.signal)
+  const reads=h.historyReads.length
+  h.current(edited,rotated)
+  h.historyForRecovery([{...edited,senderOpenDingTalkId:undefined,senderId:direct?'alice':'generic-history-sender'},rotated,{...original,messageId:'unexpected-old-message'}])
+  t.mock.timers.setTime(base+90_000)
+  const list=()=>h.app.tasks.store.query({kind:'source.list'})
+  await eventually(async()=>(await list()).some(row=>row.messageId===original.messageId&&row.version===2),'既有补拉发现同一条旧消息编辑',t.signal)
+  await h.app.tasks.whenIdle()
+  assert.equal(h.historyReads.length,reads+1,'加宽现有一轮，不另拉')
+  const last=h.historyReads.at(-1)
+  assert.ok(Date.parse(last.end)-Date.parse(original.occurredAt)>30_000)
+  assert.ok(Date.parse(last.start)<=Date.parse(original.occurredAt))
+  const latest=await list(),changed=latest.find(row=>row.messageId===original.messageId&&row.version===2)
+  const [event]=await h.app.tasks.store.query({kind:'router.batch-events',conversationId:h.identity.sessionId,eventIds:[changed.routeReceipt.eventId]})
+  assert.deepEqual(event.sourceRevision,{previousSourceId:first.sourceId,previousVersion:1,taskIds:[]})
+  assert.equal(changed.text,edited.text)
+  assert.deepEqual(latest.filter(row=>row.messageId===original.messageId).map(row=>row.version).sort(),[1,2])
+  assert.equal(latest.filter(row=>row.messageId===photo.messageId).length,1,'mediaId 变化不是真实编辑')
+  assert.ok(!latest.some(row=>row.messageId==='unexpected-old-message'),'仅为编辑扩的范围不重放旧交办')
+  assert.equal(h.detailReads.filter(id=>id==='aged-edit').length,1)
+  assert.equal(h.exactReads.filter(id=>id==='aged-edit').length,1,'历史缺少可信作者，按同一原消息核对')
+  assert.ok(!h.detailReads.includes(photo.messageId),'不重读仅变化附件引用的旧原图')
+  assert.equal(h.sent.length,0)
+ }finally{t.mock.timers.reset();h.release();await h.f.close()}
+})
+
 test('钉钉修订详情不可读时不改版本、不清暂缓记录或接收进度',{timeout:nativeTestTimeout(90000)},async t=>{
  const h=await defaultDwsEcho(t)
  try{
@@ -1858,16 +1896,16 @@ test('钉钉修订详情不可读时不改版本、不清暂缓记录或接收�
  }finally{h.release();await h.f.close()}
 })
 
-test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正文冷恢复复活',{timeout:nativeTestTimeout(90000)},async t=>{
- const events=new Map()
- const h=await defaultDwsEcho(t,'success',{contextWindow:500000,beforeRouter:input=>{
-  for(const event of input.events.filter(event=>event.kind==='source.retracted'))events.set(event.id,{conversationId:input.conversationId,event})
+for(const direct of [false,true])test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正文冷恢复复活'+(direct?' private':' group'),{timeout:nativeTestTimeout(90000)},async t=>{
+ const events=new Map(), recallerId=direct?'alice':'moderator'
+ const h=await defaultDwsEcho(t,'success',{direct,contextWindow:500000,beforeRouter:input=>{
+  for(const event of input.events.filter(event=>event.kind==='source.message'&&event.channelNotice?.kind==='recall'))events.set(event.id,{conversationId:input.conversationId,event})
  }})
  try{
   h.release();const original={...h.raw,messageId:'recalled',text:'Original authorized request'}
   await h.receive(original);await h.app.tasks.whenIdle()
   const requests=h.f.requests.length
-  h.recall(original,{recaller_open_dingtalk_id:'moderator'})
+  h.recall(original,{recaller_open_dingtalk_id:recallerId})
   await eventually(async()=>h.channels.groupContext(h.identity.sessionId).messageFacts.recalled?.retracted&&(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').length===2,'撤回墓碑提交',t.signal)
   await h.app.tasks.whenIdle()
   const sources=(await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').sort((a,b)=>a.version-b.version)
@@ -1879,11 +1917,11 @@ test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正�
   assert.equal(events.size,1)
   const {conversationId,event}=[...events.values()][0]
   assert.equal(conversationId,h.identity.sessionId);assert.equal(event.source,undefined);assert.equal(event.sourceId,undefined)
-  const moderator=h.channels.identity({...h.input(original),senderId:'moderator'}).principal
+  const moderator=h.channels.identity({...h.input(original),senderId:recallerId}).principal
   assert.deepEqual(event.retraction,{messageId:original.messageId,originalSourceId:sources[0].sourceId,originalVersion:1,originalActorId:sources[0].actorId,retractedBy:moderator,retractedAt:h.channels.groupContext(h.identity.sessionId).messageFacts.recalled.retraction.retractedAt})
   const requestCount=h.f.requests.length
   assert.equal((await h.receive(original)).reason,'message-retracted')
-  h.recall(original,{recaller_open_dingtalk_id:'moderator'})
+  h.recall(original,{recaller_open_dingtalk_id:recallerId})
   await h.receive(original)
   await h.restart([original]);await eventually(()=>h.plugin.health.healthy===true,'撤回后旧历史补拉完成',t.signal);await h.app.tasks.whenIdle()
   assert.deepEqual((await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId==='recalled').sort((a,b)=>a.version-b.version),sources)
@@ -1891,6 +1929,37 @@ test('钉钉原生撤回生成无分诊墓碑，撤权旧来源并阻止旧正�
   const unknown={...original,messageId:'recall-before-original'};h.recall(unknown)
   await eventually(()=>h.channels.groupContext(h.identity.sessionId).messageFacts[unknown.messageId]?.retracted,'先到撤回墓碑',t.signal)
   assert.equal((await h.receive(unknown)).reason,'message-retracted');await h.app.tasks.whenIdle();assert.equal(h.f.requests.length,requestCount)
+ }finally{h.release();await h.f.close()}
+})
+
+
+for(const direct of [false,true])test('DWS reaction reaches the existing Router reservation without becoming a command: '+(direct?'private':'group'),{timeout:nativeTestTimeout(90000)},async t=>{
+ const reacted=new Map()
+ const h=await defaultDwsEcho(t,'success',{direct,contextWindow:500000,beforeRouter:input=>{
+  for(const e of input.events.filter(e=>e.kind==='source.message'&&e.channelNotice?.kind==='reaction'))reacted.set(e.id,e)
+ }})
+ try{
+  h.release();const original={...h.raw,messageId:'reaction-original',text:'Original sealed context'}
+  await h.receive(original);await h.app.tasks.whenIdle()
+  const shape={event_id:'native-emoji-1',reaction_text:'thumb-up',event_time:Date.now()}
+  h.reaction(original,{...shape,conversation_id:'other-unbound-room'})
+  if(direct)h.reaction(original,{...shape,operator_open_dingtalk_id:'outsider'})
+  h.reaction(original,shape);h.reaction(original,shape)
+  await eventually(()=>reacted.size===1,'Router receives reaction once',t.signal)
+  await h.app.tasks.whenIdle()
+  const [e]=reacted.values()
+  assert.equal(e.source,undefined);assert.equal(e.sourceId,undefined);assert.equal(e.channelNotice.authorization,false)
+  assert.equal(e.reaction.messageId,original.messageId)
+  assert.equal(e.reaction.actorId,h.channels.identity({...h.input(original),senderId:'same-account'}).principal)
+  assert.equal(e.reaction.originalActorId,h.identity.principal);assert.equal(e.reaction.name,'like')
+  const sources=await h.app.tasks.store.query({kind:'source.list'});assert.equal(sources.filter(row=>row.messageId===original.messageId).length,1)
+  const requests=h.f.requests.length
+  h.reaction(original,shape);await h.app.tasks.whenIdle();assert.equal(h.f.requests.length,requests)
+  h.reaction(original,{...shape,event_id:'native-emoji-2',operation_type:'remove'})
+  await eventually(()=>reacted.size===2,'reaction removal follows the original',t.signal)
+  await h.app.tasks.whenIdle()
+  assert.deepEqual([...reacted.values()].map(row=>row.reaction.operation),['add','remove'])
+  assert.equal(h.sent.length,0);assert.equal((await h.app.tasks.store.query({kind:'task.list'})).length,0)
  }finally{h.release();await h.f.close()}
 })
 

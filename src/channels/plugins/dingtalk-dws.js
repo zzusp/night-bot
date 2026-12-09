@@ -257,7 +257,11 @@ export async function apply(ctx,config={},dependencies={}){
           if(retainedDingtalkDuplicate(identity,prior,source,options))return retained()
           if(!retraction){
             // 差异事件可能迟到；只以同账号精确回读的当前版本接纳修订。
-            const latest=normalize(await adapter.readMessage(config.binding.conversationId,message.messageId),config.binding.conversationId)
+            let latest=normalize(await adapter.readMessage(config.binding.conversationId,message.messageId),config.binding.conversationId)
+            if(latest.senderIdentityVerified===false){
+              const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId:message.messageId,occurredAt:prior.occurredAt}])
+              latest=normalize(exact,config.binding.conversationId)
+            }
             if(latest.groupId!==message.groupId||latest.messageId!==message.messageId||latest.senderOpenDingTalkId!==message.senderOpenDingTalkId)throw failure('DINGTALK_MESSAGE_REVISION_IDENTITY_INVALID')
             verifiedSender=sameAccountPrivate||latest.senderIdentityVerified!==false
             channelInput={...channelInputFor(latest),messageVersion:prior.version??1}
@@ -302,6 +306,13 @@ export async function apply(ctx,config={},dependencies={}){
     if(closed||!app||!readyBound||!config.enabled)return Promise.reject(failure('CHANNEL_PLUGIN_NOT_READY'))
     if(config.receivePaused||health.ingress?.paused)return Promise.reject(failure('CHANNEL_INGRESS_PAUSED'))
     return enqueueIngress(raw,options)
+  }
+  const acceptReaction=({nativeEventId,messageId,originalSender,operator,operatorName,operation,name,text,occurredAt})=>{
+    if(closed||!app||!readyBound||!config.enabled||config.receivePaused||health.ingress?.paused)return
+    const base={type:config.conversationType,channelId,conversationId:config.binding.conversationId,messageId,text:'reaction evidence'}
+    const channels=ctx.channels, actor=channels.identity({...base,senderId:operator}), original=channels.identity({...base,senderId:originalSender})
+    return channels.withInputTarget(actor.envelope,()=>app.tasks.observeChannelReaction({conversationId:actor.sessionId,nativeEventId,
+      reaction:{messageId,originalActorId:original.principal,actorId:actor.principal,operatorName,operation,name,text,occurredAt}}))
   }
   const receiveRecall=(row,options)=>enqueueIngress({groupId:config.binding.conversationId,messageId:row.messageId,senderOpenDingTalkId:row.senderId,senderIdentityVerified:row.verifiedSender===true,text:'[消息已撤回]',occurredAt:row.occurredAt,retraction:{senderId:row.recallerId,at:row.occurredAt}},options)
   const recoverRecalls=async()=>{
@@ -490,21 +501,54 @@ export async function apply(ctx,config={},dependencies={}){
       if(key==='taskSessionNotifications')return true
       return Reflect.get(target,key)
     }})
-    const {paused,pausedAt,recoveryFromAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
-    const ingressFrom=({recovering})=>{
+    const {paused,pausedAt,recoveryFromAt,firstStartedAt,backfillThroughAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
+    let lastRevisionScan=Date.parse(backfillThroughAt??firstStartedAt),revisionScanEnd,revisionCompareBefore
+    const ingressFrom=({recovering,end})=>{
       const state=ingressStore.snapshot()
       const earlier=(left,right)=>left&&(!right||Date.parse(left)<=Date.parse(right))?left:right
-      const from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
-      if(!recovering)return from
-      const anchor=(state.deferredMessages??[]).reduce((time,row)=>earlier(time,row.occurredAt),state.consumedAt)
-      return earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
+      let from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
+      if(recovering){
+        const anchor=(state.deferredMessages??[]).reduce((time,row)=>earlier(time,row.occurredAt),state.consumedAt)
+        from=earlier(from,anchor&&new Date(Math.max(0,Date.parse(anchor)-30_000)).toISOString())
+      }
+      const endAt=Date.parse(end)
+      revisionScanEnd=revisionCompareBefore=undefined
+      if(endAt-lastRevisionScan>=60_000){
+        lastRevisionScan=endAt
+        revisionScanEnd=end
+        revisionCompareBefore=Date.parse(from)
+        from=earlier(from,new Date(Math.max(Date.parse(firstStartedAt),endAt-300_000)).toISOString())
+      }
+      return from
+    }
+    const selectHistory=async(messages,{end})=>{
+      if(revisionScanEnd!==end||!Number.isFinite(revisionCompareBefore))return messages
+      const facts=ctx.channels.groupContext(contextId)?.messageFacts,selected=[]
+      for(const message of messages){
+        if(messageTimestamp(message.createTime)>=revisionCompareBefore){selected.push(message);continue}
+        // The extra overlap compares known text only; expiring media references are not edits.
+        const prior=facts?.[message.messageId]
+        if(!prior||prior.retracted)continue
+        const sourceId='im:'+hash(JSON.stringify([contextId,message.messageId,prior.version??1]))
+        const source=await app.tasks.store?.query({kind:'source.get',sourceId})
+        if(source?.routed!==true||source.retracted||source.text===(message.text??''))continue
+        if(message.senderIdentityVerified!==false&&(message.senderOpenDingTalkId??message.sender_open_dingtalk_id))selected.push(message)
+        else{
+          try{
+            const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId:message.messageId,occurredAt:prior.occurredAt}])
+            if(source.text!==(exact.text??''))selected.push(exact)
+          }catch{ctx.logger.warn('DINGTALK_HISTORY_EDIT_READ_FAILED')}
+        }
+      }
+      return selected
     }
     const completeGroupRange=async(_id,range)=>{
       await recoverRecalls()
       await writeCursor(ingressStore.completedRange(range))
       if(!(Date.parse(ingressStore.snapshot().backfillThroughAt??'')>=Date.parse(range.end)))throw failure('DINGTALK_HISTORY_RECOVERY_FAILED')
+      if(revisionScanEnd===range.end)revisionScanEnd=revisionCompareBefore=undefined
     }
-    stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
+    stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,selectHistory,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
     // Shutdown also writes a paused checkpoint. Only the Host-selected user
     // preference keeps a new process paused; ordinary restarts resume recovery.
     // Explicit operator-approval subscriptions remain a separate control path.

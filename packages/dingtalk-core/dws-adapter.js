@@ -282,8 +282,8 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
   const withProfile = (args) => typeof profile === 'string' && profile.trim() !== '' ? [...args, '--profile', profile] : args
 
   return {
-    compileGroupListen(groupId, { recalls = false } = {}) {
-      return withProfile(['event', '+listen-im', '--kind', 'group', '--events', recalls ? 'message,recall' : 'message', '--chat-id', assertStableId(groupId, 'group_id'), '--format', 'ndjson'])
+    compileGroupListen(groupId, { recalls = false, reactions = false } = {}) {
+      return withProfile(['event', '+listen-im', '--kind', 'group', '--events', ['message',...recalls?['recall']:[],...reactions?['reaction']:[]].join(','), '--chat-id', assertStableId(groupId, 'group_id'), '--format', 'ndjson'])
     },
     compileHumanReplyListen(peerId) {
       return withProfile(['event','consume','user_im_message_receive_o2o','--open-dingtalk-id',assertStableId(peerId,'private_peer_id'),'--flatten','--format','ndjson'])
@@ -772,13 +772,13 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
       }}catch(error){stop();throw error}
       return {lifecycle,ready:Promise.all(streams.map(stream=>stream.ready)),done:Promise.race(streams.map(stream=>stream.done)).finally(stop),stop}
     },
-    startPrivateSubscription(peerId,onEvent,{recalls=false}={}) {
+    startPrivateSubscription(peerId,onEvent,{recalls=false,reactions=false}={}) {
       requireEnabled()
       const lifecycle = new EventEmitter()
       let ready = false
       let resolveReady
       const readyPromise = new Promise((resolve) => { resolveReady = resolve })
-      const args=recalls?withProfile(['event','+listen-im','--kind','sender','--events','message,recall','--open-dingtalk-id',assertStableId(peerId,'private_peer_id'),'--format','ndjson']):this.compileHumanReplyListen(peerId)
+      const args=recalls||reactions?withProfile(['event','+listen-im','--kind','sender','--events',['message',...recalls?['recall']:[],...reactions?['reaction']:[]].join(','),'--open-dingtalk-id',assertStableId(peerId,'private_peer_id'),'--format','ndjson']):this.compileHumanReplyListen(peerId)
       const child = runner.spawn(args, {
         onStdoutLine(line) {
           try {

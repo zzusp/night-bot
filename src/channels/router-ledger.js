@@ -428,10 +428,26 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!activeChannelSource(source,row.conversationId)||source.version!==row.messageVersion)return null
     return {source,...row.reuseResult,notificationId:reuseReplyId(row)}
   }
+  const earlierSourceRevision = db.prepare(`SELECT id AS sourceId,json_extract(body,'$.version') AS version FROM dynamic_sources
+    WHERE json_extract(body,'$.groupId')=? AND json_extract(body,'$.messageId')=? AND json_extract(body,'$.actorId')=?
+      AND json_extract(body,'$.version')<? ORDER BY json_extract(body,'$.version') DESC LIMIT 1`)
+  const priorRevisionTasks = db.prepare(`SELECT DISTINCT json_extract(link.body,'$.taskId') AS taskId
+    FROM dynamic_sources source JOIN dynamic_source_links link
+      ON json_extract(link.body,'$.conversationId')=json_extract(source.body,'$.groupId')
+      AND json_extract(link.body,'$.sourceId')=source.id
+      AND json_extract(link.body,'$.messageVersion')=json_extract(source.body,'$.version')
+    WHERE json_extract(source.body,'$.groupId')=? AND json_extract(source.body,'$.messageId')=?
+      AND json_extract(source.body,'$.actorId')=? AND json_extract(source.body,'$.version')<?
+    ORDER BY taskId LIMIT 12`)
   function routeSource(source){
     if(source.routed)return changed({source})
     sourceOf({sourceId:source.sourceId,messageVersion:source.version,conversationId:source.groupId})
-    const event=enqueue(source.groupId,`source:${source.sourceId}`,{kind:'source.message',sourceId:source.sourceId,messageVersion:source.version,directRouter:true})
+    const scope=[source.groupId,source.messageId,source.actorId,source.version]
+    const previous=source.version>1&&earlierSourceRevision.get(...scope)
+    const sourceRevision=previous&&{previousSourceId:previous.sourceId,previousVersion:previous.version,
+      taskIds:priorRevisionTasks.all(...scope).map(({taskId})=>taskId)}
+    const event=enqueue(source.groupId,`source:${source.sourceId}`,{kind:'source.message',sourceId:source.sourceId,messageVersion:source.version,directRouter:true,
+      ...sourceRevision?{sourceRevision}:{}})
     source.routed=true;source.routedAt=new Date().toISOString();source.routeReceipt={kind:'router',eventId:event.id};write('sources',source)
     return changed({source,routerEvents:[event]})
   }
@@ -2731,6 +2747,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(digest(event.wake)!==digest(wake))fail('ROUTER_FOLLOW_UP_CONFLICT')
       return changed({status:'queued',eventId:event.id})
     }
+    if(kind==='router.source-reaction.enqueue'){
+      const conversationId=required(a.conversationId),nativeEventId=required(a.nativeEventId),r=a.reaction??{}
+      const reaction={messageId:required(r.messageId),originalActorId:required(r.originalActorId),actorId:required(r.actorId),
+        operation:required(r.operation),occurredAt:required(r.occurredAt),...r.operatorName?{operatorName:r.operatorName}:{},...r.name?{name:r.name}:{},...r.text?{text:r.text}:{}}
+      if(nativeEventId.length>256||Object.values(reaction).some(value=>typeof value!=='string'||value.length>256)||!Number.isFinite(Date.parse(reaction.occurredAt)))fail('ROUTER_REACTION_INVALID')
+      const event=enqueue(conversationId,'reaction:'+nativeEventId,{kind:'source.message',channelNotice:{kind:'reaction',text:'收到一条表情回应。',occurredAt:reaction.occurredAt},reaction})
+      return changed({status:event.state,eventId:event.id})
+    }
     if(kind==='router.intake-evidence.enqueue'){
       const conversationId=required(a.conversationId),nativeId=required(a.nativeId),at=required(a.occurredAt)
       if(nativeId.length>256||!Number.isFinite(Date.parse(at))||!(/^[a-f0-9]{64}$/).test(a.eventKey)||!(/^[a-f0-9]{64}$/).test(a.scope))fail('ROUTER_INTAKE_EVIDENCE_INVALID')
@@ -2802,7 +2826,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const routerEvents=[]
         if(!prior&&original){
           const {retractedBy,retractedAt}=a.retraction??{}
-          routerEvents.push(enqueue(source.groupId,`retraction:${source.messageId}`,{kind:'source.retracted',suppressChannelOutcome:true,retraction:{
+          routerEvents.push(enqueue(source.groupId,`retraction:${source.messageId}`,{kind:'source.message',channelNotice:{kind:'recall',text:'原消息已撤回。'},retraction:{
             messageId:source.messageId,originalSourceId:original.sourceId,originalVersion:original.version,originalActorId:original.actorId,
             ...typeof retractedBy==='string'&&retractedBy?{retractedBy}:{},
             ...typeof retractedAt==='string'&&Number.isFinite(Date.parse(retractedAt))?{retractedAt}:{}
@@ -4143,7 +4167,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           const reviewTask=reviewTaskId?read('tasks',reviewTaskId,true):undefined
           const task=event.taskId?read('tasks',event.taskId,true):selfScope(reviewTask)===event.conversationId?reviewTask:undefined
           const source=event.kind==='source.message'&&event.sourceId?read('sources',event.sourceId,true):undefined
-          const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text
+          const value=task?.title??(!source?.retracted?source?.text:null)??event.operator?.text??event.channelNotice?.text
           const title=typeof value==='string'&&!containsSecret(value)?value:''
           const kind=event.outcomeGapReview||event.selfCheck?.taskStateGap||event.selfCheck?.peerWaitGap||event.selfCheck?.taskReminder?.waitBindingGap
             ||event.selfCheck?.taskReminder?.assistanceGap?'ledger-gap'

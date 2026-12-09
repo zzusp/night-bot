@@ -252,7 +252,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     if(failure)throw failure
   }
   const workScope=task=>task?.metadata?.routerOwned?query('router.work-scope',{taskId:task.taskId}):Promise.resolve(task?.groupId)
-  const targetCommandKinds=new Set(['source.record','source.record-direct','source.acceptHistory','task.create','task.reopen','task.revise','task.supplement','task.claim','task.dialogue.add','task.peer.send','task.peer.request','router.plan','router.task-action','router.inbox-link','router.materials.submit','router.operator.enqueue','router.operator.reply','router.intake-evidence.enqueue','router.follow-up.enqueue','router.schedule.bind','router.schedule.revoke','router.schedule.continue','router.historical-review.channel-start','notification.prepare','notification.start'])
+  const targetCommandKinds=new Set(['source.record','source.record-direct','source.acceptHistory','task.create','task.reopen','task.revise','task.supplement','task.claim','task.dialogue.add','task.peer.send','task.peer.request','router.plan','router.task-action','router.inbox-link','router.materials.submit','router.operator.enqueue','router.operator.reply','router.intake-evidence.enqueue','router.source-reaction.enqueue','router.follow-up.enqueue','router.schedule.bind','router.schedule.revoke','router.schedule.continue','router.historical-review.channel-start','notification.prepare','notification.start'])
   const command = async (kind,args,id) => {
     if(!targetCommandKinds.has(kind))return commitCommand(kind,args,id)
     const groupId=args.groupId??args.conversationId??args.source?.groupId??args.conversation?.conversationId??args.payload?.conversationId??(args.binding?.taskId?(await query('task.get',{taskId:args.binding.taskId}))?.groupId:undefined)??taskCache.get(args.taskId)?.groupId??(args.taskId?(await query('task.get',{taskId:args.taskId}))?.groupId:undefined)??(args.notificationId?(notificationCache.get(args.notificationId)??await query('notification.get',{notificationId:args.notificationId}))?.payload?.conversationId:undefined)
@@ -2759,6 +2759,13 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         'router-intake-evidence:'+hash([conversationId,scope,eventKey,nativeId]))
       const [event]=await query('router.batch-events',{conversationId,eventIds:[result.result.eventId]})
       if(event.state==='pending')void kickGroup(conversationId)
+    },
+    async observeChannelReaction({conversationId,nativeEventId,reaction}){
+      if(closed)return
+      if(hostAgents?.currentInitiator?.()!==undefined)fail('TASK_SESSION_HOST_CONTEXT_REQUIRED')
+      const {result}=await command('router.source-reaction.enqueue',{conversationId,nativeEventId,reaction})
+      if(result.status==='pending')void kickGroup(conversationId).catch(error=>recordRouterFailure(conversationId,error))
+      return result
     },
     async sendRouterOperatorMessage({conversationId,requestId,text}){
       if(closed)fail('TASK_SESSION_CLOSED')
