@@ -576,7 +576,7 @@
       "source": "native-dws-send.js",
       "sourceSha256": "78663e8224fe981907c984f8867a8f8d4f715f98c7f80f6a77c36a21baabf67e",
       "status": "adapted",
-      "sha256": "551f173d3fe87a23c40701bcda6f6e3f03d5c952cd59d1ff4ad08cdd44e744a4",
+      "sha256": "7785b08c8c8cf843e5ec2ce772e14b6748d40ee86efd80e6662da6dfee3ef4a2",
       "adaptation": " 可选插件注入本channel的厂商会话映射及状态查询；精确发送身份单独投影，不冒充内容/附件verified或重发。仅同scope starting/unknown身份未决时有界探针后抛typed暂缓，保留错误cause。 Observer close joins original in-flight probes and preserves drain failures before adapter replacement."
     },
     {
