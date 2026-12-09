@@ -37,6 +37,25 @@ by channel ID; account directories are namespaced only in private-account mode.
 System-account instances share the external CLI credential context. Instances are available by their explicit channel ID in `channels.plugins`;
 do not select a target by assuming a first-instance service alias.
 
+## Fixer 待办入站（可选）
+
+`packages/fixer` 将经过 `/api/me` 验证的账号 `/api/ready` 快照接入持久 Router。默认不启用；部署包含本插件的源码版本后，在安装配置中保留原有渠道设置，追加：
+
+```json
+{
+  "channelPluginDirs": ["packages"],
+  "channelPlugins": [{"type":"fixer","channelId":"fixer-main","enabled":true,"config":{
+    "server":"https://YOUR-FIXER-ORIGIN", "tokenFile":"fixer/token", "pollIntervalMs":60000
+  }}]
+}
+```
+
+`server` 是已授权的 Fixer 服务根地址（无路径、账号密码或查询串）；除本机回环测试外必须使用 HTTPS。`tokenFile` 是 `data/secrets/` 下的相对路径，文件只含该账号令牌，权限 0600；不要把令牌放入配置、Git 或工作区。仅支持 portable 数据布局。`pollIntervalMs` 可省略（默认 60000，范围 1000–86400000）。插件不支持在线变更或入站暂停，修改后需按正常流程重启；停用前等待已接纳工作排空。
+
+每次先验证 Fixer 账号，再读取 ready；账号 ID 或服务地址发生变化时拒绝继续，以免把一个账号的检查点用于另一个账号。原始原因和语义一并提供：`turn` 是轮到本账号的环节，`returned` 是本账号发起的任务被交回，`awaited` 是有人在等本账号，`chase` 是本账号等待的事项到了回查时间，`escalate`、`escalate_wait` 是本账号发起的任务卡住；这些原因不视为相同的交接指令。消息是带观测时间的快照；Router 行动前应核实当前任务状态。插件对相同任务、原因及内容持久去重，忽略计时字段 `spent_seconds` 的变化；观察到任务消失后再次出现，或其他快照字段变化，会产生新消息。Router 持久接纳之前保留完整待投递记录，进程重启后重试同一消息 ID；认证失败、未知原因或不完整快照不会将整轮标记完成；已成功入箱的项目逐项保存。快照轮询无法捕获两次轮询之间出现又消失的事项，不提供历史事件或 notices 游标补拉。
+
+本插件只读，不支持发送回复，也不执行 Fixer `pass`、`return`、`wait`、活动上报或其他平台写操作；普通 Router 回复不会自动变成交接。它不提供 UI 健康状态，轮询失败记录错误码并在下个间隔重试。真实平台连通、令牌权限、Router 后续决策和生产部署须分别验证；本地模拟或本机 Fixer 服务测试不能替代真实平台验收。可运行 `node --test test/pi-fixer-ingress.test.js`；提供官方测试二进制路径时还可运行 `FIXER_TEST_BIN=/absolute/path/to/fixer node --test test/pi-fixer-local-server.test.js`，后者启动独立回环实例及临时数据库。
+
 ## 钉钉专用 CLI 与离线配置
 
 `node bin/night-bot-dingtalk.js CONFIG` 提供 `list`、`add --channel-id ID --json CONFIG_JSON [--enabled true|false]`、`set --channel-id ID --json PATCH_JSON`、`enable`、`disable` 及显式 `env` 导入。`add/set` 的 JSON 只含公开 `dingtalk_*` 配置；`channelId/enabled` 属于实例外层。名称通过 `dingtalk_name` 设置。旧 `dingtalk_prompt` 仅为兼容配置保留，不参与 Router 提示词；不要在新配置中使用。CLI不接受旧的 `groups[].responsibility`、`config.responsibility`、`accountMode`、`listen`、`writesAuthorized` 或任意扩展字段。
