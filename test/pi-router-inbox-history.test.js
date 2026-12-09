@@ -12,7 +12,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  const text='发布清单：PROJ-41、PROJ-42（内部备注 PRIVATE_RELEASE_MARKER）。'
  const at='2026-12-01T08:00:00+08:00', filters={conversation:'发布群',author:'李甲',after:'2026-12-01T00:00:00+08:00',before:'2026-12-02T00:00:00+08:00'}
  const statusPages=[]
- let first, second, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked, historicalLink=false
+ let first, second, sameGroupLinked=false, workRuns=0, knownRef, positive=false, foreign=false, groupReceipt=false, noTombstoneMatch=false, unavailable=false, retracted=false, missing=false, ambiguity=false, broad=false, contextOnly=false, broadRows=[], linked, historicalLink=false
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=lastTool(body)
   if(tools.includes('task_result')){
@@ -30,6 +30,17 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
    first=source
    return call('resident_task_plan',{operationId:'create',sourceId:source.sourceId,messageVersion:source.version,tasks:[
     {taskId:'release-review',title:'核对发布',objective:'核对 PROJ-41 和 PROJ-42 的进展',requirements:['逐项核对'],handoff:'核对 PROJ-41 和 PROJ-42。'}, {taskId:'second-release-review',title:'核对第二项',objective:'验证第二项进展',requirements:[],handoff:'核对 PROJ-42。'}],dependencies:[]})
+  }
+  if(id==='same-group-reference'){
+   if(last==='resident_inbox_link_task'){
+    const receipt=JSON.parse(body.messages.at(-1).content)
+    assert.equal(receipt.status,'linked')
+    assert.equal(receipt.taskId,'release-review')
+    sameGroupLinked=true
+    return settle(batch)
+   }
+   return call('resident_inbox_link_task',{operationId:'same-group-reference',sourceId:source.sourceId,messageVersion:source.version,
+    originalSourceId:first.sourceId,originalMessageVersion:first.version,taskId:'release-review',relation:'reference'})
   }
   if(!['question','status-second','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks=id==='question'?{}:{requestSourceId:source.sourceId,requestMessageVersion:source.version}
@@ -195,6 +206,9 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
  assert.equal(h.sent.at(-1).conversationId,'direct-b')
  assert.equal(workRuns,2)
  assert.deepEqual(await h.query('task.get',{taskId:'second-release-review'}),priorTask)
+ await send('same-group-reference',{...a,text:'Reference this message to the existing release review.'})
+ assert.equal(sameGroupLinked,true)
+ assert.equal(workRuns,2)
  await send('checklist',{...a,messageVersion:2,text:'消息已撤回',platformFlags:{retracted:true}})
  await send('unavailable',{...b,text:'按旧版再找原文'})
  await send('withdrawn',{...b,text:'查当前版本'})
