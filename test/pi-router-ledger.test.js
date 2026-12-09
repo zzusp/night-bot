@@ -174,6 +174,55 @@ test('Host 查账为已中断且没有跟进的原任务发断点，不重放旧
 })
 
 
+
+for(const waitingPlan of [false,true])test('Host reports a closed prerequisite without releasing the dependent task or replaying its held result: '+waitingPlan,async t=>{
+ const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const {event}=await f.complete('b',{result:{action:'blocked',workConclusion:'not-achieved',evidence:['proof:b'],limitations:['Prerequisite proof unavailable.']}})
+ const b=await f.query('task.get',{taskId:'b'})
+ await f.command('router.task-action',{...scope,sourceId:f.sourceId,messageVersion:1,operationId:'arrange-b',kind:'task.arrange',
+   action:{taskId:'b',expectedRequirementRevision:b.requirementRevision,expectedControlRevision:b.controlRevision,
+     expectedArrangementRevision:b.arrangementRevision,dependencies:[{prerequisiteTaskId:'a',condition:'Accepted prerequisite evidence'}]}})
+ const inbox=()=>f.query('router.inbox',scope)
+ const original=(await inbox()).find(row=>row.taskEventId===event.id)
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.sharedHold',json_object('code','ROUTER_SHARED_EFFECT_UNKNOWN')) WHERE id=?").run(original.id)}
+ finally{db.close()}
+ if(waitingPlan)await f.command('router.external-progress.follow-up',{...scope,taskId:b.taskId,
+   taskVersion:[b.requirementRevision,b.controlRevision,b.contextRevision??0],
+   nextStep:{action:'Wait for A to supply accepted evidence',owner:'Router',waitKind:'prerequisite',expectedAt:'2099-01-01T00:00:00.000Z',estimated:false}})
+ const gaps=async()=>(await inbox()).filter(row=>row.selfCheck?.taskStateGap)
+ const a=await f.query('task.get',{taskId:'a'})
+ await f.command('router.self-check.tick',{now:Date.now()+120000})
+ assert.deepEqual(await gaps(),[],'a live prerequisite still waits without a task gap')
+ await f.command('task.control',{taskId:'a',control:'cancelled',expectedControlRevision:a.controlRevision,reason:'Requester stopped prerequisite'})
+ const prior=await f.query('task.get',{taskId:'a'})
+ assert.equal(prior.status,'closed')
+ const close=(await inbox()).find(row=>row.kind==='task.changed'&&row.taskId==='a')
+ assert.ok(close)
+ assert.equal(close.dependencyChange,undefined,'the existing close notice cannot identify this stopped downstream')
+ await f.command('router.settle',{...scope,eventIds:[close.id],operationId:'settle-old-close'})
+ const readEdge=async()=>(await f.query('router.dependencies',{...scope,taskId:'b'}))[0]
+ const edge=await readEdge(),task=await f.query('task.get',{taskId:'b'}),wakes=await f.query('wake.list',{taskId:'b'})
+ assert.equal(edge.state,'pending')
+ assert.equal(task.dependenciesReady,false)
+ await f.command('router.self-check.tick',{now:Date.now()+240000})
+ const [gap]=await gaps()
+ assert.equal(gap?.taskId,'b')
+ assert.equal(gap?.selfCheck.taskStateGap.reason,'unavailable-prerequisite')
+ assert.deepEqual(gap.selfCheck.taskStateGap.unavailablePrerequisite,{dependencyId:edge.id,prerequisiteTaskId:'a',
+   expectedRequirementRevision:edge.prerequisiteRequirementRevision,requirementRevision:prior.requirementRevision,controlRevision:prior.controlRevision,status:'closed'})
+ await f.reopen()
+ await f.command('router.self-check.tick',{now:Date.now()+300000})
+ assert.deepEqual((await gaps()).map(row=>row.id),[gap.id],'keep one exact live gap across ticks and restart')
+ assert.deepEqual(await readEdge(),edge,'reporting never satisfies the dependency')
+ assert.deepEqual(await f.query('task.get',{taskId:'b'}),task)
+ assert.deepEqual(await f.query('wake.list',{taskId:'b'}),wakes)
+ assert.deepEqual(await f.query('notification.list'),[])
+ const [held]=await f.query('router.batch-events',{...scope,eventIds:[original.id]})
+ assert.equal(held.sharedHold.code,'ROUTER_SHARED_EFFECT_UNKNOWN')
+})
+
 test('Host 提醒当前结果挂起，保留原挂起记录和通知',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  await f.plan()
