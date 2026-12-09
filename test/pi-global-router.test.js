@@ -3373,7 +3373,7 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
  const {isRouterPreexecutionFailure}=await import('../src/runtime/router-preexecution-proof.js')
  const registered=new Map(),tools={register:t=>registered.set(t.name,t),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard(){}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
- const outcome={id:'outcome',kind:'task.completed',taskId:'a',state:'pending'}
+ const outcome={id:'outcome',kind:'task.completed',taskId:'a',state:'pending',taskEventId:'task-completed:complete:a:44'}
  const reminder={id:'reminder',kind:'router.self-check.completed',state:'pending',
    selfCheck:{taskIds:['a']},lookupResult:{state:'completed',snapshots:[{taskId:'a',contextRevision:0}]}}
  const unrelated={id:'unrelated',kind:'router.self-check',state:'pending',selfCheck:{taskIds:['b']}}
@@ -3407,6 +3407,12 @@ test('mixed Router batch selects each explicit continuation receipt instead of t
    await assert.rejects(run(extra),error=>error.code===code&&isRouterPreexecutionFailure(error))
  assert.equal(applied.length,3)
  assert.equal(continued.length,0)
+ outcome.state='consumed';outcome.processedGeneration=1
+ await run({continuationOutcomeId:outcome.taskEventId})
+ assert.deepEqual(applied[3].taskInput,{eventId:'outcome',text:args.continuation})
+ outcome.processedGeneration=2
+ await assert.rejects(run({continuationOutcomeId:outcome.taskEventId}),/ROUTER_OUTCOME_CONTINUATION_SCOPE/)
+ assert.equal(applied.length,4)
 })
 
 test('mixed Router batch returns an actionable result for a historical self-check, without another lookup',async()=>{
@@ -3522,7 +3528,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
   query:async(kind,args)=>{
    if(kind==='router.get')return {generation:1,phase:'active'}
    if(kind==='router.batch-events')return events
-   if(kind==='source.get')return {...source,retracted:stale}
+   if(kind==='source.get')return args.sourceId===source.sourceId?{...source,retracted:stale}:undefined
    if(kind==='router.source-latest')return true
    if(kind==='task.get')return args.taskId===task.taskId?task:null
    if(kind==='router.work-scope')return 'original-room'
@@ -3584,8 +3590,8 @@ test('mixed Router batch allows an admitted ordinary task and reply beside an un
  await assert.rejects(registered.get('resident_task_plan').execute({...plan,selfCheck:{...plan.selfCheck,taskId:'a'}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
  assert.equal(plans.length,1)
  events=[check,{...incoming,state:'consumed'}]
- await assert.rejects(registered.get('resident_task_action').execute(reopen,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
+ await registered.get('resident_task_action').execute(reopen,exec)
  await assert.rejects(registered.get('resident_router_reply').execute(reply,exec),{code:'ROUTER_SELF_CHECK_SCOPE'})
- assert.equal(applied.length,1)
+ assert.equal(applied.length,2)
  assert.equal(replies.length,1)
 })

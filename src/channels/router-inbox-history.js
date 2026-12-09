@@ -5,15 +5,16 @@ const accountMatches=(fact,transport,account)=>transport?.outboundAccountKey
 const matches=(actual,input)=>!!actual&&normalizeDeliveryDestination(actual)===normalizeDeliveryDestination(input)
 
 function inboxAuthority(channels,scopeId,conversationId,requester){
- const target=channels.groupContext(conversationId),origin=channels.groupContext(scopeId)
+ const origin=channels.groupContext(scopeId),target=requester?channels.groupContext(conversationId):origin
  const originTransport=channels.transports.get(origin?.channelId),targetTransport=channels.transports.get(target?.channelId)
  const originAccount=originTransport?.outboundAccountKey?.(),targetAccount=targetTransport?.outboundAccountKey?.()
- const sameAccount=scopeId===conversationId||!!originAccount&&originAccount===targetAccount
+ const sameAccount=!requester||scopeId===conversationId||!!originAccount&&originAccount===targetAccount
  const ready=()=>{
   if(!sameAccount||!origin||!target||!originTransport||!targetTransport||channels.transports.get(origin.channelId)!==originTransport
     ||channels.transports.get(target.channelId)!==targetTransport
     ||originTransport.outboundAccountKey&&(!originAccount||originTransport.outboundAccountKey()!==originAccount)
     ||targetTransport.outboundAccountKey&&(!targetAccount||targetTransport.outboundAccountKey()!==targetAccount))return false
+  if(!requester)return true
   const fact=channels.groupContext(conversationId)?.messageFacts?.[requester.messageId]
   if(!fact||fact.retracted||fact.actorId!==requester.actorId||fact.version!==requester.version||!accountMatches(fact,targetTransport,targetAccount))return false
   try{channels.assertGroupTarget(scopeId);channels.assertGroupTarget(conversationId);return true}catch{return false}
@@ -21,11 +22,11 @@ function inboxAuthority(channels,scopeId,conversationId,requester){
  // Separate proof of receipt from permission to project the original body.
  // A verified private peer can read their own messages; other same-account
  // audiences can get a receipt without the body or linked task details.
- const peer=target?.type==='chat'&&channels.privateScopeActor(target,conversationId)===requester.actorId
+ const peer=requester&&target?.type==='chat'&&channels.privateScopeActor(target,conversationId)===requester.actorId
    ?target.participants?.[requester.actorId]:undefined
  const authorActor=origin&&peer&&sameAccount?channels.identity({type:origin.type,channelId:origin.channelId,
   conversationId:origin.conversationId,senderId:peer,messageId:'inbox-identity',text:'identify'}).principal:null
- return {scopeId,accountKey:originAccount??null,actorId:scopeId===conversationId?undefined:authorActor??null,ready,proof:(row,allowRetracted=false)=>{
+ return {scopeId,accountKey:originAccount??null,actorId:!requester||scopeId===conversationId?undefined:authorActor??null,ready,proof:(row,allowRetracted=false)=>{
   const fact=channels.groupContext(scopeId)?.messageFacts?.[row.messageId]
   return fact&&accountMatches(fact,originTransport,originAccount)&&fact.actorId===row.actorId&&fact.version===row.version&&(allowRetracted||!fact.retracted)
  }}
@@ -51,7 +52,7 @@ export async function readRouterInbox({channels,query,conversationId,requester,a
  const scopes=!specific?[...authorities.values()].filter(item=>item.actorId!==null&&item.ready()).map(({scopeId,actorId,accountKey})=>({scopeId,actorId:actorId??null,accountKey})):undefined
  if(!specific&&!scopes.length)return unavailableResult()
  const {scopeId,actorId,accountKey}=specific||{}
- const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,requestConversationId:conversationId,includeReceipts:!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
+ const result=await query('router.inbox-history',{...specific?{scopeId,actorId,accountKey,requestConversationId:requester?conversationId:undefined,includeReceipts:!!requester&&!keyword}:{scopes},...author?{author}:{},...after?{after}:{},
   ...before?{before}:{},...keyword?{keyword}:{},...cursor?{cursor}:{},...limit?{limit}:{},...sourceId?{sourceId,messageVersion,progressCursor}:{excludeSourceIds}})
  if(specific&&!specific.ready())return unavailableResult()
  if(sourceId){

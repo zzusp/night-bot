@@ -12,7 +12,7 @@ import {checkArrangementRange,queryArrangementHistory} from './router-arrangemen
 import {queryTaskIndex,queryReplyHistory} from './conversation-context.js'
 import {createHash} from 'node:crypto'
 import {containsSecret} from '../memory/format.js'
-import {assessmentOperationId,reassessedReplyId,purposeReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches} from './router-task-context.js'
+import {assessmentOperationId,reassessedReplyId,purposeReplyId,crossChannelReplyId,normalizeDeliveryDestination,blockedReplyId,completionReplyId,completionResultView,currentOutcomeBinding,isOutcomeChannelSource,isTaskOutcome,outcomeHandoffSources,outcomeOverviewRefs,outcomeSourceExcerpt,outcomeContinuationText,previousReworkResult,reviewReturnStreak,outcomeOriginId,suppressChannelOutcome,isAchievedWorkOutcome,taskInputEventMatches,settledWorkInput} from './router-task-context.js'
 import {querySourceHistory,queryCurrentSource,queryWorkCurrentSource,queryWorkSourceHistory,queryRouterInboxHistory,sourceHistorySchema} from './source-history.js'
 import {normalizeRouterHandoff,recordRouterHandoff,ROUTER_HANDOFF_POLICY} from './router-handoff.js'
 import {assertConversationReply,assertNoConversationReplySecrets} from './message-safety.js'
@@ -3055,10 +3055,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(kind==='router.inbox-link')return operation(a,()=>{
       const conversation=conversationOf(a),source=sourceOf(a)
       const task=read('tasks',required(a.taskId),true),scope=taskScope(task),origin=read('sources',required(a.originalSourceId),true)
-      const event=sourceMessageEvent(source)
+      const sourceEvent=source&&sourceMessageEvent(source)
       const closedByRouter=task?.status==='closed'&&task.closeKind==='not-pursuing'
       if(conversation.sharedSessionId!==GLOBAL_ROUTER_SESSION||scope===a.conversationId
-        ||!task||!origin||!activeChannelSource(source,a.conversationId)||event?.state!=='pending'||event.sharedHold||event.deliveryHold
+        ||!task||!origin||!activeChannelSource(source,a.conversationId)||sourceEvent?.sharedHold||sourceEvent?.deliveryHold
         ||!activeChannelSource(origin,scope)||origin.version!==a.originalMessageVersion||!task.sourceRefs?.includes(origin.sourceId)
         ||!sourceLinks.all(scope,origin.sourceId,origin.version).some(row=>JSON.parse(row.body).taskId===task.taskId)||origin.actorId!==a.verifiedOriginActorId||task.ownerActorId!==origin.actorId
         ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.control==='cancelled'&&!closedByRouter
@@ -3103,14 +3103,18 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const {text:raw,eventId,watchId}=a.taskInput,internal=eventId!==undefined
         const event=internal&&read('router_inbox',eventId,true)
         const currentEvent=event?.kind==='router.external-progress.completed'?{...event,externalProgress:externalEvidence(event)}:event
-        if(internal&&(event?.conversationId!==a.conversationId||!taskInputEventMatches(currentEvent,task.taskId)
+        const settled=settledWorkInput(event,task.taskId,a.generation)
+        const recordedOutcome=settled&&event.taskEventId&&readEvent(event.taskEventId)
+        if(internal&&(event?.conversationId!==a.conversationId||!(taskInputEventMatches(currentEvent,task.taskId)
+          ||settled&&(acceptedEventInput(event,task)||outcomeBinding(task,recordedOutcome,a.conversationId)))
           ||watchId!==undefined&&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.watchId===watchId&&item.status==='changed')
           ||event.kind==='router.schedule'&&boundScheduleTask(event,a.conversationId).taskId!==task.taskId))fail('ROUTER_TASK_INPUT_SCOPE')
-        const source=read('sources',required(a.sourceId),true),message=source&&sourceMessageEvent(source)
+        const source=read('sources',required(a.sourceId),true)
+        const sourceEvent=!internal&&source&&sourceMessageEvent(source)
         if(!source||source.version!==a.messageVersion||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source)
           ||source.channel==='internal'||selfScope(task)!==a.conversationId
           ||(internal?(source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId):
-            (source.groupId!==a.conversationId||message?.state!=='pending'||message.sharedHold||message.deliveryHold)))
+            source.groupId!==a.conversationId||!sourceEvent||sourceEvent.sharedHold||sourceEvent.deliveryHold))
           fail('ROUTER_TASK_INPUT_SCOPE')
         if(event&&acceptedEventInput(event,task))return changed({task,status:'already-continued'})
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'

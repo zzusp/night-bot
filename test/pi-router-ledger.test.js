@@ -3930,6 +3930,9 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  assert.ok((await f.query('wake.list',{taskId:'a'})).some(wake=>wake.id===received.wakeId&&wake.payload.routerContinuation.sourceOutcome==='failed'))
  const freshId='actual-new-message'
  await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'alice',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
+ const incoming=(await f.query('router.inbox',scope)).find(event=>event.sourceId===freshId)
+ assert.ok(incoming)
+ await f.command('router.settle',{...scope,eventIds:[incoming.id],operationId:'settled-message-before-use',noTaskDispositions:[{eventId:incoming.id,outcome:'context-only',sourceQuote:'Also confirm the response agrees with the contract.',reason:'Remember for the original task.'}]})
  const input={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:freshId,messageVersion:1,operationId:'fresh-input',
    action:{taskId:'a'},taskInput:{text:'Confirm the response agrees with the contract.'},hostLiveBinding:claim.binding}
  const updated=(await f.command('router.task-action',input)).result.task
@@ -4086,4 +4089,55 @@ for(const legacy of [false,true])test('Completed task arrangement leaves the res
  assert.equal(reopened.task.status,'active')
  assert.equal(reopened.task.runSequence,task.runSequence+1)
  assert.equal((await f.query('wake.list',{taskId:'a'})).filter(wake=>wake.kind==='task.reopen'&&wake.state==='pending').length,1)
+})
+
+test('settling a result in the current session does not consume the only continuation evidence',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ const original=await f.query('task.get',{taskId:'a'})
+ await f.complete('a',{result:{action:'blocked',summary:'Still missing acceptance evidence'}})
+ const event=(await f.query('router.inbox',scope)).find(row=>row.kind==='task.completed'&&row.taskId==='a')
+ assert.ok(event)
+ await f.command('router.settle',{...scope,operationId:'settle-review-first',eventIds:[event.id]})
+ const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId:f.sourceId,messageVersion:1,operationId:'continue-current-after-settle',
+   action:{taskId:'a'},taskInput:{eventId:event.id,text:'Verify the remaining entrance on the original session.'}}
+ const accepted=(await f.command('router.task-action',a)).result.task
+ assert.equal(accepted.sessionId,original.sessionId)
+ assert.equal(accepted.currentInput.text,a.taskInput.text)
+ const wakes=await f.query('wake.list',{taskId:'a'})
+ await f.command('router.task-action',a)
+ assert.deepEqual(await f.query('wake.list',{taskId:'a'}),wakes)
+ await f.complete('a',{result:{action:'blocked',summary:'Newer outcome is different'}})
+ const replay=await f.command('router.task-action',{...a,operationId:'do-not-replay-old-review'})
+ assert.equal(replay.result.status,'already-continued')
+ assert.equal(replay.result.task.runSequence,accepted.runSequence)
+ const stale={...event,id:'older-acknowledged-result',eventId:'older-acknowledged-result',state:'consumed',processedGeneration:f.generation}
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare('insert into dynamic_router_inbox(id,body) values (?,?)').run(stale.id,JSON.stringify(stale))}finally{db.close()}
+ await assert.rejects(f.command('router.task-action',{...a,operationId:'stale-without-accepted-input',taskInput:{...a.taskInput,eventId:stale.id}}),/ROUTER_TASK_INPUT_SCOPE/)
+})
+
+test('a saved authenticated message reopens the original Work after its inbox receipt is settled',async t=>{
+ const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
+ await f.plan({dependencies:[]})
+ await f.complete('a',{result:{action:'blocked',summary:'Waiting for an acceptance record'}})
+ const original=await f.query('task.get',{taskId:'a'}),sourceId='acceptance-record-previous-inbox',text='The acceptance record is available now.'
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId,groupId:scope.conversationId,messageId:sourceId,actorId:original.ownerActorId,version:1,channel:'im',text},conversation:{conversationId:scope.conversationId}})
+ const item=(await f.query('router.inbox',scope)).find(row=>row.sourceId===sourceId)
+ const attempt={...scope,kind:'task.supplement',useCurrentTask:true,sourceId,messageVersion:1,operationId:'held-acceptance-not-replayed',action:{taskId:'a'},taskInput:{text:'Check saved evidence.'}}
+ const db=new DatabaseSync(f.dbPath)
+ try{
+  db.prepare('update dynamic_router_inbox set body=? where id=?').run(JSON.stringify({...item,sharedHold:{packetId:'old-unresolved-packet'}}),item.id)
+  await assert.rejects(f.command('router.task-action',attempt),/ROUTER_TASK_INPUT_SCOPE/)
+  assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,original.runSequence)
+  db.prepare('update dynamic_router_inbox set body=? where id=?').run(JSON.stringify(item),item.id)
+ }finally{db.close()}
+ await f.command('router.settle',{...scope,operationId:'settle-acceptance-receipt',eventIds:[item.id],noTaskDispositions:[{eventId:item.id,outcome:'context-only',sourceQuote:text,reason:'Saved for the original task.'}]})
+ const a={...scope,kind:'task.supplement',useCurrentTask:true,sourceId,messageVersion:1,operationId:'attach-saved-acceptance',action:{taskId:'a'},taskInput:{text:'Check the saved acceptance evidence.'}}
+ const res=(await f.command('router.task-action',a)).result.task
+ assert.equal(res.sessionId,original.sessionId)
+ assert.equal(res.runSequence,original.runSequence+1)
+ assert.equal(res.currentInput.sourceId,sourceId)
+ await f.command('router.task-action',a)
+ assert.equal((await f.query('task.get',{taskId:'a'})).runSequence,res.runSequence)
 })
