@@ -257,7 +257,11 @@ export async function apply(ctx,config={},dependencies={}){
           if(retainedDingtalkDuplicate(identity,prior,source,options))return retained()
           if(!retraction){
             // 差异事件可能迟到；只以同账号精确回读的当前版本接纳修订。
-            const latest=normalize(await adapter.readMessage(config.binding.conversationId,message.messageId),config.binding.conversationId)
+            let latest=normalize(await adapter.readMessage(config.binding.conversationId,message.messageId),config.binding.conversationId)
+            if(latest.senderIdentityVerified===false){
+              const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId:message.messageId,occurredAt:prior.occurredAt}])
+              latest=normalize(exact,config.binding.conversationId)
+            }
             if(latest.groupId!==message.groupId||latest.messageId!==message.messageId||latest.senderOpenDingTalkId!==message.senderOpenDingTalkId)throw failure('DINGTALK_MESSAGE_REVISION_IDENTITY_INVALID')
             verifiedSender=sameAccountPrivate||latest.senderIdentityVerified!==false
             channelInput={...channelInputFor(latest),messageVersion:prior.version??1}
@@ -525,7 +529,14 @@ export async function apply(ctx,config={},dependencies={}){
         if(!prior||prior.retracted)continue
         const sourceId='im:'+hash(JSON.stringify([contextId,message.messageId,prior.version??1]))
         const source=await app.tasks.store?.query({kind:'source.get',sourceId})
-        if(source?.routed===true&&!source.retracted&&source.text!==(message.text??''))selected.push(message)
+        if(source?.routed!==true||source.retracted||source.text===(message.text??''))continue
+        if(message.senderIdentityVerified!==false&&(message.senderOpenDingTalkId??message.sender_open_dingtalk_id))selected.push(message)
+        else{
+          try{
+            const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId:message.messageId,occurredAt:prior.occurredAt}])
+            if(source.text!==(exact.text??''))selected.push(exact)
+          }catch{ctx.logger.warn('DINGTALK_HISTORY_EDIT_READ_FAILED')}
+        }
       }
       return selected
     }

@@ -1847,10 +1847,14 @@ for(const direct of [false,true])test('钉钉每分钟旧区间补拉只接纳�
   const rotated={...photo,resourceRefs:[{type:'mediaId',resourceId:'refreshed-ref'}]}
   await h.receive(original);await h.receive(photo);await h.app.tasks.whenIdle()
   const first=(await h.app.tasks.store.query({kind:'source.list'})).find(row=>row.messageId===original.messageId)
+  const base=Date.parse(original.occurredAt),initialReads=h.historyReads.length
+  t.mock.timers.enable({apis:['Date'],now:base+45_000})
+  await eventually(async()=>h.historyReads.length>initialReads&&Date.parse(JSON.parse(await readFile(h.ingressFile,'utf8')).backfillThroughAt)>=base+45_000,
+    '普通补拉先推进水位，原消息已离开常规重叠范围',t.signal)
   const reads=h.historyReads.length
   h.current(edited,rotated)
-  h.historyForRecovery([edited,rotated,{...original,messageId:'unexpected-old-message'}])
-  t.mock.timers.enable({apis:['Date'],now:Date.parse(original.occurredAt)+90_000})
+  h.historyForRecovery([{...edited,senderOpenDingTalkId:undefined,senderId:direct?'alice':'generic-history-sender'},rotated,{...original,messageId:'unexpected-old-message'}])
+  t.mock.timers.setTime(base+90_000)
   const list=()=>h.app.tasks.store.query({kind:'source.list'})
   await eventually(async()=>(await list()).some(row=>row.messageId===original.messageId&&row.version===2),'既有补拉发现同一条旧消息编辑',t.signal)
   await h.app.tasks.whenIdle()
@@ -1866,6 +1870,7 @@ for(const direct of [false,true])test('钉钉每分钟旧区间补拉只接纳�
   assert.equal(latest.filter(row=>row.messageId===photo.messageId).length,1,'mediaId 变化不是真实编辑')
   assert.ok(!latest.some(row=>row.messageId==='unexpected-old-message'),'仅为编辑扩的范围不重放旧交办')
   assert.equal(h.detailReads.filter(id=>id==='aged-edit').length,1)
+  assert.equal(h.exactReads.filter(id=>id==='aged-edit').length,1,'历史缺少可信作者，按同一原消息核对')
   assert.ok(!h.detailReads.includes(photo.messageId),'不重读仅变化附件引用的旧原图')
   assert.equal(h.sent.length,0)
  }finally{t.mock.timers.reset();h.release();await h.f.close()}
