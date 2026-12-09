@@ -1,3 +1,4 @@
+import {isRouterPreexecutionFailure} from '../src/runtime/router-preexecution-proof.js'
 import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {routerSessionView,taskSessionView,globalRouterSessionView} from '../packages/web-console/server/session-view.js'
@@ -2697,13 +2698,13 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
  const event={id:'live-gap',kind:'router.self-check',taskId:'a',state:'pending',
    selfCheck:{taskIds:['a'],taskStateGap:{taskId:'a',reason:'incomplete-follow-up',bindingGap:'missing-assistance-receipt'}}}
- const invoked=[];let oldEffectHeld=true
+ const invoked=[];let oldEffectHeld=true,denial
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
    query:async (kind,args)=>kind==='router.get'?{generation:1,phase:'active'}
      :kind==='router.batch-events'?[event]:kind==='task.get'?{taskId:args.taskId,sourceRefs:['prior']}
      :kind==='router.rotations'?(oldEffectHeld?[{id:'old',recovery:{unknownTaskIds:['a','b'],unknownSourceIds:['prior']}}]:[])
      :kind==='router.held-review.released'?[]:null,
-   command:async (kind,args)=>{invoked.push({kind,args});return {result:{status:'closed'}}},
+   command:async (kind,args)=>{if(denial)throw Object.assign(Error(denial),{code:denial});invoked.push({kind,args});return {result:{status:'closed'}}},
  })
  const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[event.id]}}
  const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
@@ -2720,6 +2721,13 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  await close('a','saved-receipt-outside-the-round')
  assert.equal(invoked.length,2)
  assert.equal(invoked[1].args.eventId,'saved-receipt-outside-the-round')
+ for(const code of ['ROUTER_TASK_CLOSE_STALE','ROUTER_TASK_RESUME_NOT_QUIESCENT']){
+  denial=code
+  await assert.rejects(close('a','same-task-review'),error=>error.code===code&&isRouterPreexecutionFailure(error))
+ }
+ assert.equal(invoked.length,2)
+ denial='ETIMEDOUT'
+ await assert.rejects(close('a','same-task-review'),error=>error.code==='ETIMEDOUT'&&!isRouterPreexecutionFailure(error))
 })
 
 test('a new local follow-up is not a replay of an unresolved Router action',async()=>{

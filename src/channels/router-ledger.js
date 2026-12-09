@@ -4018,7 +4018,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     if(q.kind==='router.schedule-tasks'){
       const event=read('router_inbox',required(q.eventId),true)
-      if(event?.schedule?.targetTaskId){
+      if(!event||event.conversationId!==q.conversationId)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      if(event.kind!=='router.schedule'||!event.schedule)return {status:'not-schedule-event',tasks:[],nextCursor:null,
+        reason:'这个 ID 不是定时触发事件。查原任务请用 resident_task_query 和 taskId；查排期请用实际定时触发事件 ID。'}
+      if(event.sharedHold||event.deliveryHold)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      if(event.schedule.targetTaskId){
         if(q.cursor!==undefined)fail('ROUTER_SCHEDULE_CURSOR_INVALID')
         const task=boundScheduleTask(event,q.conversationId,true)
         const {taskId,title,status,control,drained,updatedAt,requirementRevision,controlRevision,completion,lastDecision}=task
@@ -4027,8 +4031,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           delivered:taskGoalDelivered(task),...result?{result:completionResultView(result)}:{}}],nextCursor:null,
           continuations:event.continuations??{count:0,lastAccepted:null}}
       }
-      if(q.conversationId!==GLOBAL_ROUTER_SCOPE||event?.conversationId!==q.conversationId
-        ||event.kind!=='router.schedule'||event.state!=='pending'||!event.schedule)fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
+      if(q.conversationId!==GLOBAL_ROUTER_SCOPE||!['pending','consumed'].includes(event.state))fail('ROUTER_SCHEDULE_EVENT_REQUIRED')
       const limit=q.limit??20,cursor=q.cursor
       bounded(limit,50)
       if(cursor!==undefined&&(!cursor||cursor.eventId!==event.id||!Number.isFinite(cursor.occurrence)

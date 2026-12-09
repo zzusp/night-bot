@@ -496,8 +496,18 @@ test('schedule task pages retain older active work and exclude current, archived
       archiveDb.prepare('INSERT INTO dynamic_archived_tasks(id,body,sequence) SELECT id,body,? FROM dynamic_tasks WHERE id=?').run(sequence,id)
       archiveDb.prepare('DELETE FROM dynamic_tasks WHERE id=?').run(id)
     }
+    // A completed occurrence is still a valid read-only page anchor.
+    archiveDb.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(current.id)
+    archiveDb.prepare('INSERT INTO dynamic_router_inbox(id,body) VALUES (?,?)').run('fixture-outcome',JSON.stringify({
+      id:'fixture-outcome',kind:'task.completed',conversationId:GLOBAL_ROUTER_SCOPE,state:'pending',
+      sharedHold:{code:'fixture-held'}
+    }))
     archiveDb.exec('COMMIT')
   }finally{archiveDb.close()}
+  const notSchedule=await store.query({kind:'router.schedule-tasks',conversationId:GLOBAL_ROUTER_SCOPE,eventId:'fixture-outcome'})
+  assert.equal(notSchedule.status,'not-schedule-event')
+  assert.deepEqual(notSchedule.tasks,[])
+  await assert.rejects(store.query({kind:'router.schedule-tasks',conversationId:'unrelated',eventId:'fixture-outcome'}),/ROUTER_SCHEDULE_EVENT_REQUIRED/)
   const second=await query(first.nextCursor),third=await query(second.nextCursor)
   assert.deepEqual(second.tasks.map(task=>task.taskId),Array.from({length:5},(_,i)=>'completed-'+(i+15)))
   assert.deepEqual(third.tasks.map(task=>[task.taskId,task.status]),[['old-active','active']])
