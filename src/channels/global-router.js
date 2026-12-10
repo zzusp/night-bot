@@ -1,6 +1,7 @@
 import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
+import {setImmediate as yieldToHost} from 'node:timers/promises'
 import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
 import {pendingBusinessInputs} from '../runtime/pi-business-inputs.js'
@@ -46,6 +47,10 @@ export function freshRouterPacket(packet,status){
 }
 function matchesRouterPacket(owner,views,packet){
   return views.some(view=>sameRouterPacket(freshRouterPacket(view,id=>owner.agent.admission.status(id)),packet))
+}
+function latestRouterInput(manager){
+  for(let entry=manager.getLeafEntry();entry;entry=entry.parentId?manager.getEntry(entry.parentId):undefined)
+    if(entry.customType==='night.business-input')return entry
 }
 
 /** A single native Pi transcript; each inference only sees turns from its
@@ -394,17 +399,21 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   }
 
   async function resumeInterrupted(owner,epoch){
-    const branch=owner.session.sessionManager.getBranch()
-    const input=branch.findLast(entry=>entry.customType==='night.business-input')
+    const manager=owner.session.sessionManager,leaf=manager.getLeafEntry()
+    let last,tail,input
+    for(let entry=leaf;entry;entry=entry.parentId?manager.getEntry(entry.parentId):undefined){
+      if(entry.type!=='model_change'&&entry.type!=='thinking_level_change'&&
+        !(entry.type==='custom'&&entry.customType==='night.commit'))last??=entry
+      if(entry.type==='message'||entry.customType==='night.business-input')tail??=entry
+      if(entry.customType==='night.business-input'){input=entry;break}
+      if(tail?.type==='message'&&tail.message.stopReason!=='aborted'&&last?.customType!=='night.router-resume-claim')return false
+    }
     const packet=owner.agent.admission.lookupPacket(input?.details?.packetId)
     // Pi can append model settings at startup before the claimed turn begins.
     // Skip only setting/commit records; tools, audit and newer inputs are not settings.
-    const last=branch.findLast(entry=>entry.type!=='model_change'&&entry.type!=='thinking_level_change'
-      &&!(entry.type==='custom'&&entry.customType==='night.commit'))
     const resumeClaim=last?.type==='custom_message'&&last.customType==='night.router-resume-claim'
-      &&branch.at(-1)?.type==='custom'&&branch.at(-1).customType==='night.commit'
+      &&leaf?.type==='custom'&&leaf.customType==='night.commit'
       &&last.details?.packetId===packet?.id?last.details:undefined
-    const tail=branch.findLast(entry=>entry.type==='message'||entry.customType==='night.business-input')
     if(!packet||packet.source.kind!=='conversation-router'||owner.agent.admission.status(packet.id)!=='admitted'
       ||!tail||!resumeClaim&&tail.id!==input.id&&tail.message?.stopReason!=='aborted')return false
     const conversationId=packet.source.conversationId
@@ -510,13 +519,13 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   }
 
   async function reconcileAssessedOutcome(row,event){
-    if(!outcomeAssessment)return false
+    if(!outcomeAssessment||event.assessmentNeedsDisposition)return false
     const effectId=event.assessmentNotificationId??event.assessmentActionReceipt
     if(!effectId)return false
     // The committed outbox or task action is enough to settle the exact item.
     // Recovery does not rerun the model, dispatch work, or send a message.
     const receipt=await command('router.assessment.reconcile',{conversationId:row.id,generation:row.generation,
-      sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,effectId},'router-assessment-reconcile:'+hash([event.id,effectId,row.generation]))
+      sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,effectId},'router-assessment-reconcile-v2:'+hash([event.id,effectId,row.generation]))
     return receipt.result.settled
   }
 
@@ -621,8 +630,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
-      const latest=owner.session.sessionManager.getBranch().findLast(entry=>entry.customType==='night.business-input')
       const candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
+      const latest=!pending&&candidate?.row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION
+        ?latestRouterInput(owner.session.sessionManager):undefined
       // Leave the current exact checkpoint available for explicit continuation.
       // Once any fresh batch advances Pi, use evidence scoped to the held event.
       if(!pending&&candidate?.row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION&&latest?.details?.source?.kind==='conversation-router'
@@ -633,14 +643,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(await reviewHeld(row,owner,candidate,pending))return true
       }
     }
-    const branch=owner.session.sessionManager.getEntries()
-    const packetOf=new Map()
-    for(const entry of branch)if(entry.type==='custom_message'&&entry.customType==='night.business-input'
-      &&entry.details?.source?.conversationId===conversationId&&entry.details.source.kind==='conversation-router'){
-      for(const id of entry.details.source.eventIds??[])packetOf.set(id,entry.details.packetId)
-    }
+    let packetIndex
     let handledAdmitted=false
     async function excludeAdmitted(events){
+      if(!events.length)return events
+      if(!packetIndex){
+        packetIndex=new Map()
+        for(const entry of owner.session.sessionManager.getEntries())if(entry.type==='custom_message'&&entry.customType==='night.business-input'
+          &&entry.details?.source?.conversationId===conversationId&&entry.details.source.kind==='conversation-router'){
+          for(const id of entry.details.source.eventIds??[])packetIndex.set(id,entry.details.packetId)
+        }
+      }
+      const packetOf=packetIndex
       const eligible=[]
       for(const event of events){
         if(await settleFinishedDependency(row,event)){handledAdmitted=true;continue}
@@ -827,6 +841,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     runner=(async()=>{
       const checkedHeads=new Map()
       while(requests.size&&!closed){
+        await yieldToHost()
         let id=resumeNext,acceptFreshBatch,deferred=false
         resumeNext=undefined
         if(!requests.has(id)){
