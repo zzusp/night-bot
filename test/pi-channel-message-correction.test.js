@@ -14,7 +14,7 @@ for(const mode of ['edit','recall','recall-and-resend','unknown-recall','other-a
   const toolArgs={sourceId:source.sourceId,messageVersion:source.version}
   const correction=source.messageId==='fix'
   if(correction&&mode==='recall'&&body.messages.at(-1)?.role!=='tool')return {tool:'resident_lookup',args:{reply:{keyword:'旧数字是 9'}}}
-  if(correction&&mode==='recall'&&last?.name==='resident_lookup'){
+  if(correction&&mode==='recall'&&last?.name==='resident_delegate'&&last.args?.kind==='lookup'&&last.args.lookup?.reply){
    const [reply]=last.result.value.result.reply.replies
    assert.equal(reply.notificationId,oldId)
    attempts++
@@ -83,7 +83,7 @@ test('Router finds its reply by content in another connected group for the same 
    if(id==='original')return {tool:'resident_router_reply',args:{...identity,operationId:'old-cross-recall',text:'旧方案需要补蓝色样本，请不要再用。'}}
    return {tool:'resident_lookup',args:{reply:{connectedRecall:{...identity,keyword:'补蓝色样本'}}}}
   }
-  if(result?.name==='resident_lookup'){
+  if(result?.name==='resident_delegate'&&result.args?.kind==='lookup'&&result.args.lookup?.reply){
    const rows=result.result.value.result.reply.rows
    queries.push({id,rows})
    if(rows.length===1)return {tool:'resident_router_correct_message',args:{...identity,notificationId:rows[0].notificationId,action:'recall'}}

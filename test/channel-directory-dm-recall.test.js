@@ -137,7 +137,7 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
    if(!fix)return {tool:'resident_channel_send',args:{eventId:event.id,destination:'person',destinationType:'chat',destinationBy:'id',text:'private initial catalog'}}
    return {tool:'resident_lookup',args:{reply:{directoryDirect:{...identity,keyword:'catalog'}}}}
   }
-  if(last.name==='resident_lookup'&&last.result.value?.result.reply.rows?.length===1&&source.messageId!=='sending-owner-probe')
+  if(last.name==='resident_delegate'&&last.args?.kind==='lookup'&&last.args.lookup?.reply&&last.result.value?.result.reply.rows?.length===1&&source.messageId!=='sending-owner-probe')
    return {tool:'resident_router_correct_message',args:{...identity,notificationId:last.result.value.result.reply.rows[0].notificationId,action:'recall'}}
   return {tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:source.text,outcome:fix?'context-only':'handled-inline',reason:'Finished the requested action.'}]}}
  },{config:{globalRouter:true},correctionTransport:{
