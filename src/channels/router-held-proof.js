@@ -1,6 +1,7 @@
 import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
 import {isGlobalRouter} from './router-identity.js'
+import {classifyPiFailure} from '../pi-provider-events.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
 function committedRouterTurn(native,{conversationId,generation,eventId,packetId}){
@@ -19,6 +20,16 @@ function committedRouterTurn(native,{conversationId,generation,eventId,packetId}
   const end=suffix.findIndex(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input')
   return {id,eventIds:input.details.source.eventIds,entries:end<0?suffix:suffix.slice(0,end)}
 }
+export function routerModelUnavailable(message){
+  return message?.role==='assistant'&&message.stopReason==='error'
+    &&(/\bmodel_unavailable\b/i.test(message.errorMessage??'')||classifyPiFailure(message)?.code==='CONTEXT_WINDOW_EXCEEDED')
+}
+
+export function failedRouterPacket(native,scope){
+  const terminal=committedRouterTurn(native,scope)?.entries.findLast(entry=>entry.type==='message'&&entry.message.role!=='system')
+  return routerModelUnavailable(terminal?.message)
+}
+
 export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireInterrupted=false}={}){
   const turn=committedRouterTurn(native,scope)
   if(!turn)return
