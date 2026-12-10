@@ -147,7 +147,7 @@ export function redactHistoricalRouterLookups(messages,isCurrent){
       current=isCurrent(message.details.packetId,message.details.source)
       if(!current)return mapRouterPacketLookups(message,event=>lookupMetadata(event.lookupResult,'historical'))
     }
-    if(!current&&message.role==='toolResult'&&['resident_inbox_query','resident_inbox_link_task'].includes(message.toolName))
+    if(!current&&message.role==='toolResult'&&['resident_inbox_query','resident_inbox_link_task','resident_lookup'].includes(message.toolName))
       return {...message,content:[{type:'text',text:'历史收件查询结果已省略；需要时按当前来源重新核对。'}]}
     return message
   })

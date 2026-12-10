@@ -3708,6 +3708,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
    }
    throw Error(kind)
   },
+  discussLookup:async(_scope,args,readers)=>({result:{inbox:await readers.inbox(args.inbox)}}),
   command:async()=>assert.fail('reading must not issue ledger commands'),
   applyTaskAction:async()=>assert.fail('reading must not change a task')
  })
@@ -3721,7 +3722,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
  events=[{...message,kind:'operator.message'}]
  const requireNoEffect=code=>error=>error.code===code&&reportedToolEffect(error)==='not-executed'
  await assert.rejects(read('full'),requireNoEffect('ROUTER_TASK_FORBIDDEN'))
- await assert.rejects(toolsByName.get('resident_inbox_query').execute({requestSourceId:'missing',requestMessageVersion:1},exec),
+ await assert.rejects(toolsByName.get('resident_lookup').execute({inbox:{requestSourceId:'missing',requestMessageVersion:1}},exec),
    requireNoEffect('ROUTER_SOURCE_FORBIDDEN'))
  events=[message];stale=true
  await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)

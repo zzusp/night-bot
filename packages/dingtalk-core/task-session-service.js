@@ -1759,8 +1759,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
     query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),readLookup,
-    discussLookup:(conversationId,args)=>discussLookup('router:'+conversationId,args,async({taskId,sourceId,keyword})=>{
+    discussLookup:(conversationId,args,readers)=>discussLookup('router:'+conversationId,args,async({taskId,sourceId,keyword,inbox,reply})=>{
       const records={}
+      if(inbox)records.inbox=await readers.inbox(inbox)
+      if(reply)records.reply=await readers.reply(reply)
       if(taskId){
         const target=await query('task.get',{taskId})
         if(target&&await workScope(target)===conversationId&&!target.archiveRestoreHold&&!target.archiveRestore?.reviewRequired)records.task=lookupTaskView(target)
