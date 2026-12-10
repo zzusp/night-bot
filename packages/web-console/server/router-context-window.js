@@ -41,14 +41,15 @@ const unavailable={status:'unavailable'}
 function requestContextWindow(session,windowFor,basis) {
  const sample=routerRequestUsage(session)
  if (!sample) return nativeContextWindow(session,windowFor)
- const {model,estimatedInputTokens,counts,at,measured,result,lastOverflow}=sample
+ const {model,estimatedInputTokens,counts,at,measured,result,lastOverflow,providerCount}=sample
  let budget
  try{budget=windowFor(model)}catch{return unavailable}
  const providerInput=measured?{tokens:measured.inputTokens,at:measured.at,sameRequest:measured.requestId===sample.requestId}:undefined
  const overflow=result?.upstreamInputTokens>0&&result?.upstreamInputLimit>0
   ?{tokens:result.upstreamInputTokens,limit:result.upstreamInputLimit}:undefined
- return {status:'ready',basis,tokens:estimatedInputTokens,contextWindow:budget,modelWindow:model.contextWindow,
-  categories:classifiedRows(counts,estimatedInputTokens),requestAt:at,providerInput,overflow,...lastOverflow?{lastOverflow}:{}}
+ const tokens=providerCount?.tokens??estimatedInputTokens
+ return {status:'ready',basis,tokens,contextWindow:budget,modelWindow:model.contextWindow,
+  categories:classifiedRows(counts,tokens),requestAt:at,providerInput,providerCount,overflow,...lastOverflow?{lastOverflow}:{}}
 }
 
 const globalRequestContextWindow=session=>requestContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens,'router-request-estimate')

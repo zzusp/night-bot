@@ -7,7 +7,7 @@ const unavailableDetails = {
   'not-loaded': '当前进程尚未加载此 Router；加载完成后会自动更新。',
   'awaiting-model-usage': '上下文刚压缩，等待下一次有效的模型响应。',
 };
-export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; modelWindow?: number; requestAt?: string; providerInput?: {tokens: number; at: string; sameRequest: boolean}; overflow?: {tokens: number; limit: number}; lastOverflow?: {tokens: number; limit: number; estimatedInputTokens: number; at: string}; categories?: {key: string; tokens: number}[]};
+export type ContextWindowSnapshot = {status: string; basis?: string; windowBasis?: string; reason?: keyof typeof unavailableDetails; tokens?: number; contextWindow?: number; modelWindow?: number; requestAt?: string; providerCount?: {tokens: number; at: string}; providerInput?: {tokens: number; at: string; sameRequest: boolean}; overflow?: {tokens: number; limit: number}; lastOverflow?: {tokens: number; limit: number; estimatedInputTokens: number; at: string}; categories?: {key: string; tokens: number}[]};
 const compact = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
 
 export function ContextWindow({snapshot, loading, task = false}: {snapshot?: ContextWindowSnapshot; loading: boolean; task?: boolean}) {
@@ -31,7 +31,7 @@ export function ContextWindow({snapshot, loading, task = false}: {snapshot?: Con
   // the chart beyond its frame. Text retains the actual over-window estimate.
   const available = valid && hasWindow ? Math.max(0, window! - total!) : 0;
   const exact = valid ? [
-    `${request ? '最近请求估算' : '当前会话'} ${total!.toLocaleString('zh-CN')} tokens`,
+    `${snapshot.providerCount ? '本次供应商预检' : request ? '最近请求估算' : '当前会话'} ${total!.toLocaleString('zh-CN')} tokens`,
     hasWindow && `窗口上限 ${window!.toLocaleString('zh-CN')} tokens`,
     hasWindow && snapshot.modelWindow && snapshot.modelWindow > window! && `模型窗口 ${snapshot.modelWindow.toLocaleString('zh-CN')} tokens`,
   ].filter(Boolean).join('；') : undefined;
@@ -42,7 +42,7 @@ export function ContextWindow({snapshot, loading, task = false}: {snapshot?: Con
     </div>
     {valid && !task && !request && <small className="context-window-estimate">会话估算 · 等待请求统计</small>}
     {valid && request && <div className="context-window-measurements">
-      {snapshot.requestAt && <small className="context-window-estimate">最近请求估算 · {clock(snapshot.requestAt)}</small>}
+      {snapshot.requestAt && <small className="context-window-estimate">{snapshot.providerCount ? '本次供应商预检' : '本次发送估算'} · {clock(snapshot.providerCount?.at ?? snapshot.requestAt)}</small>}
       {provider && <small className="context-window-estimate" title={`${provider.tokens.toLocaleString('zh-CN')} tokens`}>{provider.sameRequest ? '本次供应商实际输入' : '上一成功请求实际输入'}：{compact(provider.tokens)} · {clock(provider.at)}</small>}
       {!snapshot.overflow && snapshot.lastOverflow && <small className="context-window-estimate" title={`${snapshot.lastOverflow.estimatedInputTokens.toLocaleString('zh-CN')} / ${snapshot.lastOverflow.tokens.toLocaleString('zh-CN')} / ${snapshot.lastOverflow.limit.toLocaleString('zh-CN')} tokens`}>上次供应商拒绝：当次估算 {compact(snapshot.lastOverflow.estimatedInputTokens)}，实报 {compact(snapshot.lastOverflow.tokens)} / {compact(snapshot.lastOverflow.limit)} · {clock(snapshot.lastOverflow.at)}</small>}
       {snapshot.overflow && <small className="context-window-estimate" title={`${snapshot.overflow.tokens.toLocaleString('zh-CN')} / ${snapshot.overflow.limit.toLocaleString('zh-CN')} tokens`}>供应商拒绝：{compact(snapshot.overflow.tokens)} / {compact(snapshot.overflow.limit)}</small>}
