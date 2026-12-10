@@ -215,7 +215,7 @@ test('a message arriving after successful settlement starts a new writable Route
  await h.receive(channelMessage('settled-before-arrival'));await first.promise
  const sdk=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).piSession.agent
  const unsubscribe=sdk.subscribe(async e=>{
-   if(e.type==='tool_execution_end'&&e.toolName==='resident_router_settle'&&!firstSettled){
+   if(e.type==='tool_execution_end'&&e.toolName==='resident_delegate'&&!firstSettled){
      firstSettled=true;settleEnded.resolve()
      // Reproduce a busy SDK after the prior business turn already closed.
      await finishSdkTurn.promise

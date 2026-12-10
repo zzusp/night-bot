@@ -11,7 +11,8 @@ import {committedCommunicationGuidance, coreToolInput, coreToolOutput, hasCoreTo
 import {specializedToolInput, specializedToolOutput} from './specialized-tool-activity.js'
 import {residentTaskToolInput, residentTaskToolOutput} from './resident-task-activity.js'
 import {residentMemoryToolInput, residentMemoryToolOutput} from './resident-memory-tool-activity.js'
-import {isResidentRouterActivity, residentRouterActivityInput, residentRouterActivityOutput, residentRouterSettleDetails, safeRouterSettlementEvent} from './resident-router-tool-activity.js'
+import {residentInboxDecision,residentActionArgs} from '../../../src/channels/router-identity.js'
+import {inboxDecisionToolName,isResidentRouterActivity, residentRouterActivityInput, residentRouterActivityOutput, residentRouterSettleDetails, safeRouterSettlementEvent} from './resident-router-tool-activity.js'
 import {isResourceTool, resourceReadCandidate} from './resource-tool-content.js'
 import {parsePiEditDiff} from '../src/edit-diff.ts'
 
@@ -262,7 +263,7 @@ function committedEditDiff(message, entry, expectedText, secrets) {
 function toolOutput(call, message, identity, entry) {
   if (message.isError === true) {
     const failure = toolFailure(call, message)
-    return {toolName: message.toolName, text: failure.reason + (failure.code ? '\n错误码：' + failure.code : ''), redacted: true, failure}
+    return {toolName: call?.activityName??message.toolName, text: failure.reason + (failure.code ? '\n错误码：' + failure.code : ''), redacted: true, failure}
   }
   const hidden = {toolName: message.toolName, text: '此结果没有唯一配对的工具调用，正文未展示。', redacted: true, detailState:'not-recorded'}
   // 孤立、重复 ID 或名称冲突的结果保留事件，但不借 result.toolName 猜测公开权限。
@@ -287,18 +288,19 @@ function toolOutput(call, message, identity, entry) {
     const specialized=specializedToolOutput(name,raw,identity,call.backgroundLookup)
     if(specialized)return specialized
   }
-  if (isResidentRouterActivity(name)) {
+  const activityName=call.activityName??name
+  if (isResidentRouterActivity(activityName)) {
     let raw
     if (text.length <= 1048576 && !state.hidden) try {raw = JSON.parse(text)} catch {}
     let input
     if (call.publicInput) try {input=JSON.parse(call.publicInput)} catch {}
-    const activity = residentRouterActivityOutput(name,raw,identity,input,call.settlementEvents)
+    const activity = residentRouterActivityOutput(activityName,raw,identity,input,call.settlementEvents)
     if (activity) return activity
     // Old journals can lack a full payload. Retain the historical reply event,
     // without treating it as fresh notification state or leaking a raw ID.
     if (!identity.taskId && name==='resident_router_reply' && raw?.notification?.payload===undefined
       && typeof raw?.notification?.id==='string') return {toolName:name,text:'{"accepted":true}',redacted:true}
-    return {toolName:name,text:'此结果缺少可核对的回执；未展示私有内容。',redacted:true}
+    return {toolName:activityName,text:'此结果缺少可核对的回执；未展示私有内容。',redacted:true}
   }
   if (name === 'resident_web_attachment' && Array.isArray(content) && content.length >= 1 && content.length <= 2
     && content[0]?.type === 'text' && typeof content[0].text === 'string' && content[0].text.length <= 1048576
@@ -564,9 +566,11 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
           if (block.type !== 'toolCall' || typeof block.name !== 'string') continue
           const callId = opaque(entry.id, index, blockIndex)
           // 厂商 ID 可跨轮重用；未配对的重复 ID 不能猜测归属。
-          const selected = toolInput(block.name, block.arguments, scope)
+          const settlementArgs=residentInboxDecision(block.name,block.arguments)?residentActionArgs(block.name,block.arguments):undefined
+          const activityName=settlementArgs&&block.name==='resident_delegate'?inboxDecisionToolName:undefined
+          const selected = toolInput(activityName??block.name, settlementArgs??block.arguments, scope)
           const resultText = businessResultText(block.name, selected.text)
-          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(block.name==='resident_lookup'&&block.arguments?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(block.name==='resident_router_settle'?{publicInput:selected.text,settlementEvents:residentRouterSettleDetails(block.arguments,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
+          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(block.name==='resident_lookup'&&block.arguments?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(settlementArgs?{activityName,publicInput:selected.text,settlementEvents:residentRouterSettleDetails(settlementArgs,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
           add(entry, 'call-' + index + '-' + blockIndex, 'tool', selected.text, {kind: 'tool-call', toolName: selected.toolName, ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), callId, status: 'result-unrecorded'}, message)
           const args = block.arguments
           if (editReceipts && block.name === 'edit' && entry.type === 'message' && entry.message?.role === 'assistant'

@@ -4,14 +4,16 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createHost} from '../../src/host.js'
 import {randomUUID} from 'node:crypto'
-export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',background=false,portable=true,dingtalkProfileRunner,hostConfig={},inheritedEnvironment={},strictModelDecisions=false}={}){
+export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',background=false,portable=true,dingtalkProfileRunner,hostConfig={},inheritedEnvironment={},strictModelDecisions=false,rawInboxDecision=false}={}){
   const root=await mkdtemp(join(tmpdir(),'night-memory-wire-')),requests=[],errors=[];let host
   const server=createServer(async(req,res)=>{
     req.setEncoding('utf8')
     let raw='';for await(const chunk of req)raw+=chunk
     const body=JSON.parse(raw);requests.push(body)
+    const inbox=body.tools?.find(tool=>tool.function.name==='resident_delegate')?.function.parameters?.properties?.inboxDecision
+    const fixtureBody=inbox&&!rawInboxDecision?legacyInboxScriptBody(body,inbox):body
     const selection=JSON.stringify(body.messages).includes('NIGHT_BOT_REFLECTION_SELECT')
-    let decision=scriptedAdmissionDecisions(body,selection?scriptedAdmissionSelection(body):await decide(body)??scriptedSkillGeneration(body))
+    let decision=scriptedAdmissionDecisions(body,selection?scriptedAdmissionSelection(body):await decide(fixtureBody)??scriptedSkillGeneration(body))
     // Normal legacy scripted models used bare settle for no further action.
     // Supply only the explicit new direct-source disposition; negative Host
     // contract cases opt out. No production result or scope is rewritten.
@@ -22,6 +24,10 @@ export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',backgro
       const provided=decision.args.noTaskDispositions??[]
       const direct=events.filter(event=>event.directRouter&&event.source&&decision.args.eventIds?.includes(event.id)&&!provided.some(item=>item.eventId===event.id))
       if(direct.length)decision={...decision,args:{...decision.args,noTaskDispositions:[...provided,...direct.map(event=>({eventId:event.id,outcome:'context-only',sourceQuote:event.source.text,reason:'Synthetic model explicitly finishes this background source without further action'}))]}}
+    }
+    if(inbox&&!rawInboxDecision&&decision){
+      const forward=call=>call.tool==='resident_router_settle'?{...call,tool:'resident_delegate',args:{kind:'inbox-decision',inboxDecision:call.args}}:call
+      decision=decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(forward)}:forward(decision)
     }
     if(decision?.error){res.writeHead(decision.errorStatus??400,{'content-type':'application/json',...decision.headers});res.end(JSON.stringify({error:{message:decision.error,type:'invalid_request_error'}}));return}
     res.writeHead(200,{'content-type':'text/event-stream',...decision?.headers})
@@ -68,6 +74,20 @@ export function scriptedSkillGeneration(body){
  return {text:JSON.stringify({description:input.candidate.applicability,body:input.candidate.body??input.candidate.guidance??input.candidate.steps.join(String.fromCharCode(10))})}
 }
 
+
+// Older fixture scripts use a semantic label for the inbox operation. The
+// recorded HTTP request, journal, and tool results remain unmodified.
+function legacyInboxScriptBody(body,inbox){
+ const messages=body.messages.map(message=>{
+  if(!message.tool_calls)return message
+  return {...message,tool_calls:message.tool_calls.map(call=>{
+   if(call.function.name!=='resident_delegate')return call
+   const args=JSON.parse(call.function.arguments)
+   return args.kind==='inbox-decision'?{...call,function:{...call.function,name:'resident_router_settle',arguments:JSON.stringify(args.inboxDecision)}}:call
+  })}
+ })
+ return {...body,messages,tools:[...body.tools,{type:'function',function:{name:'resident_router_settle',parameters:inbox}}]}
+}
 
 // Explicit scripted-model support for legacy test lesson fixtures. Production
 // never supplies admission decisions or treats these fixture judgments as proof.
