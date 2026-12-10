@@ -297,7 +297,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  }
  return {
   read:(kind,args)=>runRead(()=>query(kind,args)),
-  settleTask:(scope,args,act)=>conversations.turn(scope,args,()=>act()),
+  applyTaskDecision:(scope,args,act)=>conversations.turn(scope,args,()=>act()),
   dispatch:(scope,args,prepared,act)=>conversations.turn(scope,args,({sessionId})=>{
    const taskId=prepared.taskId??control.target(sessionId)
    if(!taskId)fail('CONTROL_SESSION_UNAVAILABLE')

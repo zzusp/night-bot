@@ -135,3 +135,11 @@ test('foreground preemption can defer a read-only reminder with an undispatched 
    assert.equal(noEffectRouterPacket(native(...entries),scope),undefined)
  }
 })
+
+test('only receipted Control dispositions may yield a self-check turn',()=>{
+ for(const kind of ['close','delivered','follow-up','dependency','note']){
+  const call={...tool('control','resident_delegate'),arguments:{taskId:'task',kind}}
+  assert.equal(settledSelfCheckPacket(native(ask(call)),scope),undefined)
+  assert.equal(settledSelfCheckPacket(native(ask(call),result(call.id,call.name)),scope),kind==='note'?undefined:'packet')
+ }
+})

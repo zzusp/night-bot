@@ -1,6 +1,6 @@
 import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
-import {isGlobalRouter} from './router-identity.js'
+import {isGlobalRouter,residentActionName} from './router-identity.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
@@ -93,7 +93,7 @@ function receiptedRouterTurn(native,scope){
       // Pi never dispatches calls from terminal aborted generation.
       if(entry===lastMessage&&message.stopReason==='aborted')continue
       for(const call of message.content.filter(block=>block.type==='toolCall')){
-        if(seen.has(call.id)||!readOnly.has(call.name)&&!selfCheckActionReceipts.has(call.name))return
+        if(seen.has(call.id)||!readOnly.has(call.name)&&!selfCheckActionReceipts.has(residentActionName(call.name,call.arguments)))return
         seen.add(call.id)
         calls.set(call.id,call)
       }
@@ -101,7 +101,7 @@ function receiptedRouterTurn(native,scope){
       const call=calls.get(message.toolCallId),name=call?.name
       if(!name||name!==message.toolName||message.isError&&!readOnly.has(name))return
       calls.delete(message.toolCallId)
-      if(selfCheckActionReceipts.has(name))effects.push({call,message})
+      if(selfCheckActionReceipts.has(residentActionName(name,call.arguments)))effects.push({call,message})
     }else if(message.role==='user')return
   }
   // Complete native tool receipts prove the turn may yield. They don't say

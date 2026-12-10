@@ -1,8 +1,8 @@
 import {reportToolEffect} from '../runtime/tool-effect-feedback.js'
 import {sourceHistoryParameters,currentSourceParameters} from './source-history.js'
 import {readRouterInbox} from './router-inbox-history.js'
-import {GLOBAL_ROUTER_SCOPE,residentOperationId} from './router-identity.js'
-import {externalProgressTools,nextStepParameters} from './router-external-progress.js'
+import {GLOBAL_ROUTER_SCOPE,residentOperationId,residentActionName} from './router-identity.js'
+import {externalProgressTools,nextStepParameters,controlFollowUpParameters,registerProgressFollowUp} from './router-external-progress.js'
 import {lookupConversationParameters,lookupConversationDescription} from './lookup-conversation.js'
 import {routerSelfCheckTools,selfCheckEvent,selfCheckReviewAvailability,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {milestoneParameters} from '../tasks/milestone-notification.js'
@@ -55,7 +55,7 @@ const outcomeBlockerRecall='接受阻塞前，先按当前验收范围核对具�
 const outcomeFollowUpRule='按原目标处置本轮结果：确已达标且应发内容已送达就登记交付；无对外交付且内部结果已接收、没有剩余工作就关闭；当前授权内有可执行的一步就立刻交回原 Work。确实依赖外部条件才等待：明确缺什么、谁能补，由你负责跟进，排好下次核查；等条件具备就把原目标交回原 Work。若本轮没有已核对的当前计划，按需用 resident_task_query 查 timing.nextStep 和任务当前版本。计划缺失、过期或等待条件已变时，用 resident_progress_follow_up 按当前 taskVersion 登记具体动作 action、可由证据确定的处理人 owner、复查时间 expectedAt，确认写入再结清本轮；仍有效就沿用，不重复查或写。没有已核实的人不编造，先安排定位负责人，不能等材料凭空出现。只有下一步确实是 Bot 自己做的内部复核，或无需向人请求的可观察外部进展，才可以记 Router；人负责回复或补材料时，不能把 Router 的复查当作对方的下一步。外部效果未知时只登记可执行的原回执核对，不重放，不把未知当作可以关闭。'
 const selfCheckOwnership='你是任务负责人，负责推进任务直到交付。自检不是查状态或给建议。有可执行的下一步，就当轮用工具安排：该开发的派开发，该测试的派测试，该验收的按标准验收，达到交付条件的登记已交付并按原要求反馈或交付产物。能在当前授权内自己验证、补证或完成的，先用现有工具处理；需要耗时调查就异步交给 Work，不把检查或实现细节抛给用户或同事。先复用现有执行会话或协作成员，缺能力才补派。确实需要同事协助时，核实谁能解决，按用户自定义提示词和适用的 Skill 选择通知方式，直接通知对应人员，说清请对方做什么、需要回什么；不要只在原群丢一个问题，不猜收件人。需要跨会话协调时，使用已配置且适用的通知 Skill，不把自检回执当成内置跨会话发送工具的来源。确实联系不到对应人员（找不到有效联系方式、没有适用 Skill 或发送失败）时，才在任务原渠道说明需要谁协助、具体需要什么，作为兜底，不把原渠道回复当成已通知到人。没有原渠道时记录具体卡点，不猜目标。取得确认已发出的回执才记为已通知；发出不等于对方已读或已答复。记下等谁回什么、何时跟进；继续推进不依赖该答复的工作。收到答复就续办；需等待时按两类规则处理。找了人不算推进完。不发例行状态，用户主动问到、约定的阶段通知到点、原目标已交付，或确有需要对方处理的阻塞，才对外回复。内部检查的结果交给负责原目标的工作线，不发阶段状态。不固定阶段，不扩大原目标；长活异步交给执行会话，不等它完成。已有动作回执只证明启动过，不证明仍在正常推进。对反复回到同一结论或明显偏离原排期的任务，按续办规则核对最后的实质进展，不因显示执行中就当成正常。结清的是这一轮自检，不是任务。'+taskWaitAndClosureRule
 
-export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,readLookup=query,discussLookup,dispatchTemporaryWork,settleTemporaryTask,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
+export function registerResidentRouterTools(agentCtx,binding,{query,command,responsibilityFor,applyTaskAction,linkInbox,submitMaterials,prepareReply:freezeReply,correctMessage,platformQuery,routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress,platformSchedule,platformScheduleList,platformScheduleUpdate,platformScheduleDelete,platformConfig,startLookup,readLookup=query,discussLookup,dispatchTemporaryWork,runControlTaskAction,startSelfCheck,continueStandaloneSelfCheck,followUpGrantActive=()=>false}){
   const {conversationId,generation}=binding
   const prepareReply=async(args,exec)=>{
     const backgroundSelfCheck=binding.global&&(await currentEvents(exec.agent)).some(selfCheckEvent)
@@ -514,6 +514,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return routerTaskReceipt(await command('router.task-delivered',{conversationId,generation,...args,
         operationId:residentOperationId(conversationId,'goal-delivered:'+args.eventId+':'+args.taskId)}))
   }
+  const evaluateDependency=args=>command('router.evaluate',{conversationId,generation,...args,useCurrentTask:true,operationId:residentOperationId(conversationId,args.operationId)})
   const tools=[
     communicationGuidanceReadTool(),
     ...(binding.global?[{name:'resident_task_review_batch',
@@ -560,11 +561,21 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const receipt=await dispatchTemporaryWork({conversationId,generation,lookupSessionId,instruction:text,
         operationId:residentOperationId(conversationId,JSON.stringify(['control-peer',lookupSessionId,messageId]))})
       return {...receipt,controlSessionId:receipt.lookupSessionId,result:routerTaskReceipt(receipt.result,{continuation:true})}
-    }},{name:'resident_delegate',description:'Delegate a next action for an existing task to the temporary execution conversation. Resume keeps the original Work. A note goes into the original Work session. Use close with eventId and reason; use delivered with the original result or confirmation eventId. A Work handoff receipt is admission, not completion. A disposition receipt records the task decision, not a channel send. Reuse lookupSessionId to continue the same temporary conversation.',parameters:{type:'object',additionalProperties:false,required:['kind','taskId'],properties:{kind:{enum:['resume','note',...settleTemporaryTask?['close','delivered']:[]]},taskId:string,lookupSessionId:lookupConversationParameters.properties.lookupSessionId,instruction:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},eventId:string,reason:{...string,maxLength:1024},completionCommandId:string}},execute:async({kind,taskId,lookupSessionId,instruction,eventId,reason,completionCommandId},exec)=>{
+    }},{name:'resident_delegate',description:'Delegate a next action for an existing task to the temporary execution conversation. Resume keeps the original Work. A note goes into the original Work session. Use close with eventId and reason; use delivered with the original result or confirmation eventId. Use follow-up with the followUp object to write the next step and its real evidence on the task. An assistance receipt must come from the channel, not this tool. For a dependency, use the dependent taskId and give dependencyDecision based on the original completion evidence. A Work handoff receipt is admission, not completion. A disposition receipt records the task decision, not a channel send. Reuse lookupSessionId to continue the same temporary conversation.',parameters:{type:'object',additionalProperties:false,required:['kind','taskId'],properties:{kind:{enum:['resume','note',...runControlTaskAction?['close','delivered','follow-up','dependency']:[]]},taskId:string,lookupSessionId:lookupConversationParameters.properties.lookupSessionId,instruction:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH},eventId:string,reason:{...string,maxLength:1024},completionCommandId:string,followUp:controlFollowUpParameters,dependencyDecision:{type:'object',additionalProperties:false,required:['operationId','dependencyId','completionEventId','decision','evidence'],properties:{operationId:string,dependencyId:string,completionEventId:string,decision:{enum:['satisfied','continue','wait']},evidence:strings}}}},execute:async({kind,taskId,lookupSessionId,instruction,eventId,reason,completionCommandId,followUp,dependencyDecision},exec)=>{
       await current(exec)
+      if(kind==='dependency'){
+        if(!dependencyDecision)fail('ROUTER_ARGUMENT_INVALID')
+        const edge=(await query('router.dependencies',{conversationId,taskId})).find(row=>row.id===dependencyDecision.dependencyId)
+        if(edge?.taskId!==taskId)fail('ROUTER_DEPENDENCY_SCOPE')
+        return runControlTaskAction({conversationId,lookupSessionId,taskId},()=>evaluateDependency(dependencyDecision))
+      }
+      if(kind==='follow-up'){
+        if(!followUp)fail('ROUTER_ARGUMENT_INVALID')
+        return runControlTaskAction({conversationId,lookupSessionId,taskId},()=>registerProgressFollowUp(command,{conversationId,generation},{...followUp,taskId}))
+      }
       if(kind==='close'||kind==='delivered'){
         const apply=kind==='close'?()=>closeTask({taskId,eventId,reason}):()=>deliverTask({taskId,eventId,...completionCommandId===undefined?{}:{completionCommandId}})
-        return settleTemporaryTask({conversationId,lookupSessionId,taskId},apply)
+        return runControlTaskAction({conversationId,lookupSessionId,taskId},apply)
       }
       const packets=(await exec.agent.admission.current())?.messages??[]
       if(kind==='note'&&!instruction)fail('ROUTER_HANDOFF_REQUIRED')
@@ -881,7 +892,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       await current(exec)
       return deliverTask(args)
     }},
-    {name:'resident_dependency_evaluate',description:'核对前置结果与实际验收条件后评估依赖。只有satisfied且当前权限/版本有效才释放后续；continue/wait保持阻塞。参数从当前前置任务的 resident_task_query(detail=full) 回执读取，不要猜。遇到过期或引用无效时回查当前回执，不换写法盲试。',parameters:{type:'object',additionalProperties:false,required:['operationId','dependencyId','completionEventId','decision','evidence'],properties:{operationId:string,dependencyId:string,completionEventId:{...string,description:'原样使用 dependencyCompletion.completionEventId，不用入箱事件 ID、命令 ID 或产物 ID。'},prerequisiteRequirementRevision:integer,requirementRevision:integer,controlRevision:integer,arrangementRevision:integer,decision:{enum:['satisfied','continue','wait']},evidence:{...strings,description:'satisfied 时从 dependencyCompletion.evidenceRefs 选取能支持实际条件的条目，逐条原样复制，包括整句文字。不能改写或混入单列的产物路径、产物 ID、完成事件 ID；它们只有已在 evidenceRefs 中时才是有效引用。'}}},execute:({prerequisiteRequirementRevision,requirementRevision,controlRevision,arrangementRevision,...args})=>command('router.evaluate',{conversationId,generation,...args,useCurrentTask:true,operationId:residentOperationId(conversationId,args.operationId)})},
+    {name:'resident_dependency_evaluate',description:'核对前置结果与实际验收条件后评估依赖。只有satisfied且当前权限/版本有效才释放后续；continue/wait保持阻塞。参数从当前前置任务的 resident_task_query(detail=full) 回执读取，不要猜。遇到过期或引用无效时回查当前回执，不换写法盲试。',parameters:{type:'object',additionalProperties:false,required:['operationId','dependencyId','completionEventId','decision','evidence'],properties:{operationId:string,dependencyId:string,completionEventId:{...string,description:'原样使用 dependencyCompletion.completionEventId，不用入箱事件 ID、命令 ID 或产物 ID。'},prerequisiteRequirementRevision:integer,requirementRevision:integer,controlRevision:integer,arrangementRevision:integer,decision:{enum:['satisfied','continue','wait']},evidence:{...strings,description:'satisfied 时从 dependencyCompletion.evidenceRefs 选取能支持实际条件的条目，逐条原样复制，包括整句文字。不能改写或混入单列的产物路径、产物 ID、完成事件 ID；它们只有已在 evidenceRefs 中时才是有效引用。'}}},execute:({prerequisiteRequirementRevision,requirementRevision,controlRevision,arrangementRevision,...args})=>evaluateDependency(args)},
     {name:'resident_memory_remember',description:'主动更新已有记忆：按 topic/key 和 expectedRevision，填稳定 operationId；content 含 summary、why、howToApply，可选 clues，或仅填 title/indexSummary 改索引。不传人工来源，保留原适用对象。保存有人工来源的记忆用 memory 与 sourceId/messageVersion/sourceQuote（该消息的有效版本和完整原文；evidence 逐字引用，appliesTo 区分个人与情景）。同一会话的有效原消息不必在本轮；不要用已被更正的历史内容覆盖当前约定。持续偏好也走同一入口，保留原话证据与适用范围。只有 persisted=true 才能确认。',parameters:{type:'object',additionalProperties:false,required:['topic','key'],properties:{...identity,topic:string,key:string,title:{...string,maxLength:120},indexSummary:{...string,maxLength:240},content:{type:'object',additionalProperties:false,required:['summary','why','howToApply'],properties:{summary:string,why:string,howToApply:string,clues:string}},memory:routerMemoryParameters,sourceQuote:string,expiresAt:string,expectedRevision:{type:'integer',minimum:0}}},execute:maintenance((actor,proof,args,validate)=>{
       if(args.memory!==undefined||args.expiresAt!==undefined)fail('MEMORY_OPERATION_INVALID')
       return agentCtx.get('memory').maintainRouterMemory(actor,proof,{...args,decision:'update'},validate)
@@ -1000,6 +1011,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   for(const tool of tools){const execute=tool.execute;agentCtx.get('tools').register({...tool,output:tool.output??output,execute:async(args,exec)=>{
     await current(exec)
     if(tool.name==='read')return execute(args,exec)
+    const actionName=residentActionName(tool.name,args)
     const admitted=await exec.agent.admission.current(),packets=(admitted?.messages??[])
     if(packets.some(packet=>packet.source.dependencyRecheckOnly===true)){
       const [packet]=packets
@@ -1015,9 +1027,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(tool.name==='resident_task_query'){
         if(args.detail==='index'||![event.taskId,edge.prerequisiteTaskId].includes(args.taskId))fail('ROUTER_DEPENDENCY_RECHECK_SCOPE')
         if(event.initialAssessment)return query('router.dependency-recheck.task',{conversationId,eventId:event.id,taskId:args.taskId})
-      }else if(tool.name==='resident_dependency_evaluate'){
-        if(args.dependencyId!==edge.dependencyId||args.completionEventId!==edge.completionEventId)fail('ROUTER_DEPENDENCY_RECHECK_SCOPE')
-        args={...args,recheckEventId:event.id,operationId:'evaluate:'+event.id}
+      }else if(actionName==='resident_dependency_evaluate'){
+        const decision=args.dependencyDecision??args
+        if(decision.dependencyId!==edge.dependencyId||decision.completionEventId!==edge.completionEventId)fail('ROUTER_DEPENDENCY_RECHECK_SCOPE')
+        const bound={...decision,recheckEventId:event.id,operationId:'evaluate:'+event.id}
+        args=args.dependencyDecision?{...args,dependencyDecision:bound}:bound
       }else fail('ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
     }
     if(packets.some(packet=>packet.source.intakeEvidenceOnly===true)){
@@ -1185,7 +1199,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const patrolMutations=['resident_delegate','platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate']
     const admittedHumanSource=admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
     let pendingOrdinarySource=false
-    if(inspection&&(['resident_task_plan','resident_router_reply'].includes(tool.name)||!admittedHumanSource&&patrolMutations.includes(tool.name))
+    if(inspection&&(['resident_task_plan','resident_router_reply'].includes(tool.name)||!admittedHumanSource&&patrolMutations.includes(actionName))
       &&args.sourceId!==undefined&&args.messageVersion!==undefined){
       const matches=event=>event?.kind==='source.message'&&(!event.conversationId||event.conversationId===conversationId)
         &&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
@@ -1214,7 +1228,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&(!inspection||pendingOrdinarySource)
     if(inspection&&!ordinarySourceOperation){
       if(!pendingOrdinarySource&&!admittedHumanSource
-        &&patrolMutations.includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
+        &&patrolMutations.includes(actionName))fail('ROUTER_SELF_CHECK_READ_SCOPE')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})
@@ -1256,11 +1270,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       // 普通调度继续使用事务和执行层校验；独立的新依赖安排须核对当前明确来源。
       const scheduling=tool.name==='resident_task_action'&&args.kind!=='arrange'
       // These event-scoped ledger decisions do not replay Work or a channel send.
-      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record'].includes(tool.name)
-        ||tool.name==='resident_task_close'&&admittedEvents.some(event=>event.id===args.eventId
+      const lifecycleRecord=['resident_task_delivered','resident_historical_review_record'].includes(actionName)
+        ||actionName==='resident_task_close'&&admittedEvents.some(event=>event.id===args.eventId
           &&!event.selfCheck?.historicalReview&&(event.taskId===taskId||event.selfCheck?.taskIds?.includes(taskId)
             ||event.lookupResult?.snapshots?.some(item=>item.taskId===taskId)||event.schedule?.targetTaskId===taskId))
-      const localFollowUp=tool.name==='resident_progress_follow_up'
+      const localFollowUp=actionName==='resident_progress_follow_up'
       if(taskId&&!scheduling&&!materialFetch&&!lifecycleRecord&&!localFollowUp){
         const task=await query('task.get',{taskId})
         if(heldTasks.has(taskId)||task?.sourceRefs?.some(id=>held.has(id))){
@@ -1282,7 +1296,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           }
         }
       }
-      if(args.dependencyId){const dependency=(await query('router.dependencies',{conversationId})).find(row=>row.id===args.dependencyId);if(dependency&&[dependency.taskId,dependency.prerequisiteTaskId].some(id=>heldTasks.has(id)))refuse()}
+      const dependencyId=args.dependencyId??args.dependencyDecision?.dependencyId
+      if(dependencyId){const dependency=(await query('router.dependencies',{conversationId})).find(row=>row.id===dependencyId);if(dependency&&[dependency.taskId,dependency.prerequisiteTaskId].some(id=>heldTasks.has(id)))refuse()}
       // The current fresh call is not historical. Unresolved original operations
       // remain no-replay even if the model invents a new operationId.
       const unknown=unresolvedRouterCalls(history.slice(0,history.findLastIndex(message=>message.role==='assistant')))
@@ -1295,8 +1310,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const distinctAuthenticatedAction=tool.name==='resident_task_action'&&args.sourceId!==undefined&&args.messageVersion!==undefined
       const sameUnresolvedAction=({name,arguments:prior})=>{
         if(sameMaintenanceTarget(name,prior))return true
-        if(name!==tool.name)return false
-        if(args.operationId!==undefined&&prior.operationId===args.operationId)return true
+        if(residentActionName(name,prior)!==actionName)return false
+        const operationId=args.operationId??args.followUp?.operationId??args.dependencyDecision?.operationId
+        if(operationId!==undefined&&(prior.operationId??prior.followUp?.operationId??prior.dependencyDecision?.operationId)===operationId)return true
         if(localFollowUp)return false
         if(lifecycleRecord)return prior.eventId===args.eventId&&prior.taskId===args.taskId
         if(materialFetch)return (prior.requestSourceId??prior.sourceId)===args.requestSourceId
@@ -1384,7 +1400,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const isReview=exec.agent.admission.current()?.messages.some(packet=>packet.source.kind==='conversation-router-held-review')
     if(isReview)return exec.name==='resident_review_held_source'&&binding.reviewHeld?undefined:'ROUTER_HELD_REVIEW_READ_ONLY'
     if(exec.agent.admission.current()?.messages.some(packet=>packet.source.dependencyRecheckOnly===true)
-      &&!['resident_task_query','resident_dependency_evaluate','resident_router_settle'].includes(exec.name))return 'ROUTER_DEPENDENCY_RECHECK_READ_ONLY'
+      &&!['resident_task_query','resident_dependency_evaluate','resident_router_settle'].includes(residentActionName(exec.name,exec.arguments)))return 'ROUTER_DEPENDENCY_RECHECK_READ_ONLY'
     return names.includes(exec.name)?undefined:'ROUTER_TOOL_FORBIDDEN'
   })
   agentCtx.get('systemPrompt').section({name:'resident-router-existing-materials',order:150,text:'用户要已有任务文件时，这是交付，不是进度查询。按真实引用、同会话任务和实际文件名核对；当前冻结文件用 taskDelivery.artifactIds，后续发送同一任务已登记 work/ 原件用当前版本和 taskDelivery.reportedFiles。不要重做或重开任务。已保留的项目背景、名单和经验从记忆按需查阅；历史事实与外发授权不同。'})

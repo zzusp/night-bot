@@ -697,7 +697,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
 })
-test('a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
+for(const control of [false,true])test((control?'Control records follow-up: ':'')+'a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
  const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
  let source,sessionId,rounds=0,notificationApplied=false,followed=false,wrongRecipientRejected=false,h
@@ -734,10 +734,14 @@ test('a task notification reaches original Work before Router sends assistance a
   assert.equal(notificationApplied,true)
   const reply=(operationId,replyPurpose,text,recipientActorId=source.actorId)=>({tool:'resident_router_reply',args:{
    operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[recipientActorId]}})
-  const plan=notificationId=>({tool:'resident_progress_follow_up',args:{taskId,operationId:'follow-up:'+notificationId,
+  const followUpTool=control?'resident_delegate':'resident_progress_follow_up'
+  const plan=notificationId=>{
+   const followUp={operationId:'follow-up:'+notificationId,
    collaborators:[{actorId:source.actorId,name:'Release owner',responsibility:'Provide the sample'}],
    nextStep:{action:'Check the supplied release sample',owner:'Release owner',expectedAt:new Date(Date.now()+7200000).toISOString(),estimated:true,
-     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
+     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}
+   return {tool:followUpTool,args:control?{kind:'follow-up',taskId,followUp}:{taskId,...followUp}}
+  }
   if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
   if(last==='resident_router_reply'){
    if(JSON.stringify(body.messages.at(-1).content).includes('group_reply_recipient_not_in_topic')){
@@ -750,7 +754,7 @@ test('a task notification reaches original Work before Router sends assistance a
    await eventually(async()=>(await h.query('notification.get',{notificationId:notice.id}))?.state==='delivered','fixture transport acknowledgment')
    return plan(notice.id)
   }
-  if(last==='resident_progress_follow_up'){
+  if(last===followUpTool){
    const value=JSON.stringify(body.messages.at(-1).content)
    if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
      return reply('wrong-help','assistance-request','Please provide the release sample.','unrelated-participant')
