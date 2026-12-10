@@ -1148,8 +1148,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     const inspections=admittedEvents.filter(selfCheckEvent)
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
-    if(inspection&&tool.name==='resident_task_plan'&&!args.selfCheck&&args.sourceId!==undefined)await taskMessage(args,exec)
-    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&args.sourceId===undefined)){
+    let pendingOrdinarySource=false
+    if(inspection&&['resident_task_plan','resident_router_reply'].includes(tool.name)&&args.sourceId!==undefined&&args.messageVersion!==undefined){
+      const matches=event=>event?.kind==='source.message'&&(!event.conversationId||event.conversationId===conversationId)
+        &&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
+          &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion
+      pendingOrdinarySource=admittedEvents.some(matches)
+        ||matches((await query('router.source-status',{sourceId:args.sourceId,conversationId}))?.event)
+      if(pendingOrdinarySource)await taskMessage(args,exec)
+    }
+    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&!pendingOrdinarySource)){
       if(!inspection||args.selfCheck?.eventId!==inspection.id||!inspection.selfCheck.taskIds.includes(args.selfCheck.taskId))
         throw routerPreexecutionFailure('ROUTER_SELF_CHECK_PLAN_SCOPE')
       const [requested]=args.tasks
@@ -1166,7 +1174,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&args.selfCheckEventId===undefined&&args.externalProgressEventId===undefined&&args.continuationOutcomeId===undefined&&args.watchId===undefined
       ||tool.name==='resident_router_reply'&&args.replyPurpose==='direct-answer'
       &&args.selfCheckEventId===undefined&&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.teamReview)
-      &&args.sourceId!==undefined&&args.messageVersion!==undefined
+      &&(!inspection||pendingOrdinarySource)
     if(inspection&&!ordinarySourceOperation){
       if(!admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
         &&['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
