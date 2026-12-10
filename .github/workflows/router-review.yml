@@ -9,6 +9,11 @@ on:
       - 'src/pi-official-agent-factory.js'
       - 'src/pi-session-names.js'
       - 'src/runtime/pi-native-store.js'
+      - 'src/runtime/pi-journal.js'
+      - 'src/pi-session-persistence.js'
+      - 'packages/web-console/server/plugin.js'
+      - 'packages/web-console/server/session-view.js'
+      - 'packages/web-console/test/server.test.js'
       - 'test/pi-native-store.test.js'
       - 'test/pi-session-names.test.js'
       - 'src/memory/**'
@@ -64,7 +69,7 @@ jobs:
       - run: node --test test/observer-pagination.test.js
       - run: node --test test/pi-router-ab-result-recovery.test.js
       - run: node --experimental-test-module-mocks --test test/pi-resource-temperature.test.js test/memory-body-timestamp-repair.test.js
-      - run: node --test --test-name-pattern 'task view exposes only the current follow-up fields|task list HTTP defaults to ten rows' packages/web-console/test/server.test.js
+      - run: node --test --test-name-pattern 'task view exposes only the current follow-up fields|task list HTTP defaults to ten rows|unified Router indexes committed rows' packages/web-console/test/server.test.js
       - run: node --test packages/web-console/test/resident-router-tool-activity.test.js packages/web-console/test/resident-activity-presentation.test.js
       - run: pnpm --dir packages/web-console install --frozen-lockfile
       - run: pnpm --dir packages/web-console build

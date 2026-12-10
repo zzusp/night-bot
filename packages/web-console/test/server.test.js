@@ -1783,10 +1783,6 @@ test('unified Router indexes committed rows without reading the full file for pa
   const path='/api/router/session?stream=1&limit=200'
   assert.equal(persistence.routerHistoryIndexToken(),undefined)
   await assert.rejects(persistence.readRouterJournal(),{code:'PI_ROUTER_HISTORY_INDEX_INACTIVE'})
-  await f.restart();await f.login()
-  const initial=await f.fetchApi(path)
-  assert.equal(initial.body.status,'ready')
-  assert.equal(initial.body.total,511)
   const nativeRead=fs.readFile,nativeOpen=fs.open
   let physicalBytes=0
   const stat=await fs.stat(file)
@@ -1797,14 +1793,27 @@ test('unified Router indexes committed rows without reading the full file for pa
   })
   t.mock.method(fs,'open',async (path,...args)=>{
     const handle=await nativeOpen(path,...args)
-    if(path===file&&args[0]==='r'){
+    if(path===file){
       const readAll=handle.readFile.bind(handle)
       handle.readFile=async (...args)=>{const data=await readAll(...args);physicalBytes+=Buffer.byteLength(data);return data}
+      const stream=handle.createReadStream.bind(handle)
+      handle.createReadStream=(...args)=>{
+        const reader=stream(...args)
+        reader.once('end',()=>{physicalBytes+=reader.bytesRead})
+        return reader
+      }
     }
     return handle
   })
   syncBuiltinESMExports()
   try{
+    await f.restart();await f.login()
+    assert.equal(physicalBytes,0,'starting Web Console must not read Router history')
+    const initial=await f.fetchApi(path)
+    assert.equal(initial.body.status,'ready')
+    assert.equal(initial.body.total,511)
+    assert.equal(physicalBytes,stat.size,'first history request verifies the cold journal once')
+    physicalBytes=0
     const get=async url=>{const result=await f.fetchApi(url);assert.equal(result.status,200,JSON.stringify(result.body));assert.equal(result.body.status,'ready');return result}
     const {body:first}=await get(path)
     assert.equal(first.items.length,200);assert.equal(first.total,511)
