@@ -4180,8 +4180,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const id=required(q.eventId),scope=required(q.conversationId),task=read('tasks',required(q.taskId),true)
       if(!task||selfScope(task)!==scope)return null
       const row=read('router_inbox',id,true)??inboxByEvent(scope,id)
-      if(row?.conversationId!==scope||row.taskId!==task.taskId||!['task.completed','task.blocked'].includes(row.kind)
-        ||row.sharedHold||row.deliveryHold)return null
+      if(row?.conversationId!==scope||row.taskId!==task.taskId||!['task.completed','task.blocked'].includes(row.kind))return null
+      if(row.sharedHold||row.deliveryHold)return q.reportUnavailable===true
+        ?{unavailable:row.sharedHold?'shared-review':'delivery-review'}:null
       return inboxEvent(row)
     }
     if(q.kind==='router.batch-events'){
