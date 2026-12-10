@@ -63,8 +63,8 @@ test('live channel status check delegates to an isolated lookup without suppleme
   assert.equal(before.drained,false)
   await h.receive(channelMessage('ask',{text:'这个对接还能继续吗？'}))
   await eventually(()=>h.sent.some(row=>row.text===answer),'Router channels the read-only answer',t.signal)
-  assert.match(progressPrompt,/(?:resident_lookup 的 taskSearch|resident_task_lookup_context) 读本会话成功回执或分页搜索/u)
-  assert.match(progressPrompt,/带准确 taskIds 调用 +resident_lookup\(background\)/u)
+  assert.match(progressPrompt,/(?:resident_delegate\(kind=lookup, lookup\.taskSearch\)|resident_task_lookup_context) 读本会话成功回执或分页搜索/u)
+  assert.match(progressPrompt,/带准确 taskIds 调用 +resident_delegate\(kind=lookup, lookup\.background\)/u)
   assert.doesNotMatch(progressPrompt,/只调用resident_task_lookup_async|不亲自查询或查目录/u)
   assert.ok(progressPrompt.includes('答原任务进展、实际卡点和能否继续'))
   assert.ok(progressPrompt.includes('成功回执和适用 Skill'))
@@ -168,7 +168,7 @@ test('unlinked continuation can find and reopen the original Work, while indepen
     const context=JSON.parse(texts.flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
     assert.deepEqual(context.taskMatches,[{...binding,status:'unmatched',taskIds:[]}])
     assert.match(texts.join('\n'),/unmatched 只表示没有精确来源绑定，不表示没有原任务/u)
-    assert.match(texts.join('\n'),/像接续已有工作.*(?:resident_lookup 的 taskSearch|resident_task_lookup_context)/u)
+    assert.match(texts.join('\n'),/像接续已有工作.*(?:resident_delegate\(kind=lookup, lookup\.taskSearch\)|resident_task_lookup_context)/u)
     return {tool:'resident_task_lookup_context',args:{kind:'search',keywords:['Atlas 对接验收','发版准备']}}
    }
    const result=JSON.parse(body.messages.at(-1).content)

@@ -47,7 +47,7 @@ test('global Router handles ordinary task status and personal memory through the
  assert.equal(h.results.find(row=>row.name==='resident_task_plan').result.isError,false)
  await h.receive(channelMessage('native-progress',{text:'What is the status of Existing status?'}))
  await eventually(()=>h.sent.some(row=>row.text==='Existing status checked.'),'direct task status reply')
- assert.ok(!h.results.some(row=>row.name==='resident_lookup'&&!!row.args?.background))
+ assert.ok(!h.results.some(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup'&&!!row.args.lookup?.background))
  await h.service.whenIdle()
  await h.receive(channelMessage('native-pref',{text}))
  await eventually(()=>h.results.some(row=>row.name==='write'&&!row.result.isError),'native personal memory write')

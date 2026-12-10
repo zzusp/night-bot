@@ -409,7 +409,7 @@ test('the shared Router chooses existing file delivery for a current participant
  const legacyMessage=message('send-legacy-file','交付一份原件并保留旧来源键的回执。')
  const legacy=await deliver(legacyMessage,'delivered')
  await receive(message('legacy-receipt-lookup','核对原回执，不重复发送。'))
- const receipt=h.results.findLast(row=>row.name==='resident_lookup').result.value.result.reply.replies
+ const receipt=h.results.findLast(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup'&&row.args.lookup?.reply).result.value.result.reply.replies
  const oldParent=legacy.find(row=>!row.payload.artifact)
  const oldFile=legacy.find(row=>row.payload.artifact)
  assert.ok(receipt.some(row=>row.notificationId===oldParent.id&&row.state==='delivered'))

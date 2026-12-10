@@ -153,14 +153,14 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
  const [old]=await h.query('notification.list')
  assert.equal(old.state,'delivered');assert.equal(old.receipt.conversationId,'native-dm')
  await h.receive(channelMessage('foreign',{senderId:'different-person',text:'Recall the last catalog message'}));await h.service.whenIdle()
- assert.deepEqual(h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply,{rows:[]})
+ assert.deepEqual(h.results.filter(r=>r.name==='resident_delegate'&&r.args?.kind==='lookup'&&r.args.lookup?.reply).at(-1)?.result.value.result.reply,{rows:[]})
  assert.equal(recalled.length,0)
  await h.receive(channelMessage('sending-owner-probe',{senderId:'test-bot',text:'Find the catalog that I sent to the other person'}));await h.service.whenIdle()
- const own=h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply.rows
+ const own=h.results.filter(r=>r.name==='resident_delegate'&&r.args?.kind==='lookup'&&r.args.lookup?.reply).at(-1)?.result.value.result.reply.rows
  assert.equal(own?.[0]?.notificationId,old.id)
  assert.equal(recalled.length,0)
  await h.receive(channelMessage('authorized',{senderId:'person',text:'Recall the last catalog message'}));await h.service.whenIdle()
- const rows=h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply.rows
+ const rows=h.results.filter(r=>r.name==='resident_delegate'&&r.args?.kind==='lookup'&&r.args.lookup?.reply).at(-1)?.result.value.result.reply.rows
  assert.equal(rows.length,1)
  assert.equal(rows[0].notificationId,old.id)
  assert.equal(rows[0].messageId,'visible-1')
