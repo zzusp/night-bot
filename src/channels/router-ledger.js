@@ -3031,13 +3031,23 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const source=sourceOf(standalone?{...a,conversationId:undefined}:a,!check)
       if(source.routeReceipt?.kind==='router')sourceOf(a)
       if (!Array.isArray(a.tasks) || !a.tasks.length || !Array.isArray(a.dependencies ?? [])) fail('ROUTER_PLAN_INVALID')
-      let selfCheckParent,reassessmentDeadline
+      let selfCheckParent,reassessmentDeadline,independentEvidence,independentRun
       if(check){
         const event=read('router_inbox',required(check.eventId),true)
         const task=read('tasks',required(check.taskId),true),member=a.tasks[0]
+        const stopped=event?.selfCheck?.taskStateGap
+        if(stopped?.reason==='technical-stop'&&member?.internalReview===true){
+          const current=technicalStopGap(task,Date.now())
+          if(!current||current.taskId!==stopped.taskId||current.lease!==stopped.lease||current.run!==stopped.run
+            ||current.technicalCode!==stopped.technicalCode||!current.version.every((part,i)=>part===stopped.version?.[i])
+            ||member.workRole!=='investigation'||member.reportsFinal!==false||check.progressReassessment
+            ||member.deliveryAt!==undefined||member.followUpAt!==undefined||member.nextStep!==undefined)fail('ROUTER_SELF_CHECK_PLAN_SCOPE')
+          independentRun=current.run
+          independentEvidence='只读核对原任务 '+task.taskId+' 已存在的提交、CI 状态和已取得的验收证据，列出已核实的结果和仍缺的普通验收项。只使用现成的、已经授权的记录；没有证据则明确缺项。不要打开或回放旧执行会话、被拒请求、工具输出或测试作业；不重新执行计算、测试、构建或部署，不改文件、环境或任务，不外发。结果交回 Router，仍归原任务。'
+        }
         if(!selfCheckEvent(event)||event.conversationId!==a.conversationId||event.state!=='pending'||event.sharedHold||event.deliveryHold
           ||!event.selfCheck.taskIds.includes(check.taskId)||selfScope(task)!==a.conversationId||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired
-          ||task.control!=='active'||!selfCheckReviewCandidate(task)
+          ||task.control!=='active'&&!independentEvidence||!selfCheckReviewCandidate(task)
           ||a.useCurrentTask!==true&&(task.requirementRevision!==check.expectedRequirementRevision||task.controlRevision!==check.expectedControlRevision)
           ||outcomeOriginId(task)!==source.sourceId||!task.sourceRefs.includes(source.sourceId)||task.ownerActorId!==source.actorId
           ||source.retracted||source.channel==='internal'||standalone&&source.channel!=='web'
@@ -3059,7 +3069,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const duplicate=!check.progressReassessment&&rows('tasks').some(candidate=>{
           const prior=candidate.metadata?.selfCheckParent
           return prior?.taskId===task.taskId&&prior.requirementRevision===task.requirementRevision&&prior.controlRevision===task.controlRevision
-            &&goal(candidate.objective)===goal(member.objective)&&(prior.eventId===event.id||peerAvailable(candidate))
+            &&goal(candidate.objective)===goal(independentEvidence??member.objective)&&(independentEvidence?prior.independentRun===independentRun:prior.eventId===event.id||peerAvailable(candidate))
         })
         if(duplicate)fail('ROUTER_SELF_CHECK_PEER_EXISTS')
         selfCheckParent=task
@@ -3099,7 +3109,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         saveTask(selfCheckParent)
       }
       let previousReporter
-      for (const input of a.tasks) {
+      for (const proposed of a.tasks) {
+        const input=independentEvidence?{taskId:proposed.taskId,title:'核对原任务已有证据',objective:independentEvidence,requirements:[],handoff:independentEvidence,workRole:'investigation',reportsFinal:false,internalReview:true}:proposed
         for(const id of input.sourceRefs??[]){if(id!==source.sourceId){const context=read('sources',id);if(context.channel==='internal')fail('ROUTER_SOURCE_FORBIDDEN');sourceOf({sourceId:id,messageVersion:context.version,conversationId:source.groupId})}}
         const handoff=input.handoff===undefined?undefined:normalizeRouterHandoff(input.handoff)
         if(handoff!==undefined){if(!standalone)sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')}
@@ -3127,7 +3138,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           delete metadata.channelType;delete metadata.memoryGroupId
           metadata.routerOwned=true
         }
-        const result=reduce('task.create',{...taskInput,metadata:{...metadata,work,...check?{selfCheckParent:{eventId:check.eventId,taskId:check.taskId,requirementRevision:selfCheckParent.requirementRevision,controlRevision:selfCheckParent.controlRevision}}:{}},...handoff===undefined?{}:{request:handoff},groupId:standalone||routerOwned?undefined:source.groupId,ownerActorId:source.actorId,sourceRefs:[...new Set([...(input.sourceRefs ?? []),source.sourceId])],operationId:a.operationId},`${commandId}:${input.taskId}`)
+        const result=reduce('task.create',{...taskInput,metadata:{...metadata,work,...check?{selfCheckParent:{eventId:check.eventId,taskId:check.taskId,requirementRevision:selfCheckParent.requirementRevision,controlRevision:selfCheckParent.controlRevision,...independentEvidence?{independentRun}:{}}}:{}},...handoff===undefined?{}:{request:handoff},groupId:standalone||routerOwned?undefined:source.groupId,ownerActorId:source.actorId,sourceRefs:[...new Set([...(input.sourceRefs ?? []),source.sourceId])],operationId:a.operationId},`${commandId}:${input.taskId}`)
         const task=result.result.task
         if(deliveryAt!==undefined||followUpAt!==undefined||nextStep!==undefined)externalProgress.setDelivery(task,a.conversationId,{deliveryAt,deliveryAtEstimated,followUpAt,nextStep})
         if(routerOwned)write('router_work_routes',{id:task.taskId,conversationId:conversation.id})
