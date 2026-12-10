@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {piJournalFilename} from '../src/runtime/pi-journal.js'
 import {backupTask,validateTaskArchive} from '../src/tasks/archive.js'
 import {ledgerDigest,validateTaskLedger} from '../src/tasks/ledger-archive.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName,routerCallName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {taskNotificationRecovery} from '../packages/dingtalk-core/notification-delivery.js'
 import {blockUnsupportedAttachment,withoutAttachmentPromise} from '../packages/dingtalk-core/group-notification.js'
@@ -15,7 +15,7 @@ import {blockUnsupportedAttachment,withoutAttachmentPromise} from '../packages/d
 const contents='# 现场核对草稿\n合成测试内容。\n'
 const reply='核对已完成，见附件。'
 const call=(tool,args)=>({tool,args})
-const result=(body,name)=>body.messages.at(-1)?.role==='tool'&&body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name===name
+const result=(body,name)=>body.messages.at(-1)?.role==='tool'&&routerCallName(body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function)===name
 
 test('attachment preflight never replaces a claimed send or an existing receipt',()=>{
  assert.equal(withoutAttachmentPromise(reply),'核对已完成。\n\n文件已保留，当前会话不支持发送附件。')

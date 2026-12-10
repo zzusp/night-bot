@@ -7,7 +7,7 @@ import {pathToFileURL,fileURLToPath} from 'node:url'
 import {execFile,spawn} from 'node:child_process'
 import {promisify} from 'node:util'
 import {once} from 'node:events'
-import {residentRouterHost,channelMessage,requestTools,requestEnvelope,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestTools,requestEnvelope,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {piJournalFilename} from '../src/runtime/pi-journal.js'
 
@@ -121,7 +121,7 @@ for(const [label,legacy,scheduleFailure,settlementFailure] of [
  assert.deepEqual(replacementIds.slice(0,6),ids.slice(20));assert.equal(replacementIds.length,7);assert.equal(new Set(replacementIds).size,7)
  assert.equal(await h.query('router.inbox-count',{conversationId}),0);assert.equal((await h.query('task.list')).length,1);assert.equal((await h.query('execution.list',{taskId:'old-task'})).length,0)
  assert.equal((await h.query('task.get',{taskId:'old-task'})).control,'paused')
- assert.ok(h.results.some(r=>r.name==='resident_task_action'&&r.result.isError&&JSON.stringify(r.result).includes('ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN')))
+ assert.ok(h.results.some(r=>routerResultName(r)==='resident_task_action'&&r.result.isError&&JSON.stringify(r.result).includes('ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN')))
  assert.equal(h.sent.length,1);assert.equal(h.sent[0].text,'The existing task is paused; no execution has been started.')
  assert.deepEqual(await readFile(file),prefix,'old journal is retained byte-for-byte, without replay or fabricated results')
  const rotations=await h.query('router.rotations',{conversationId});const actual=rotations.find(r=>r.recovery?.reason===(legacy||scheduleFailure?'ROUTER_BATCH_ISOLATED':'ROUTER_BATCH_PARTIALLY_SETTLED'))
@@ -171,7 +171,7 @@ for(const directlyHeld of [false,true])test(`fresh Router scheduling survives a 
  heldSource=original.sourceRefs[0]
  assert.ok(heldSource)
  await h.receive(channelMessage('new-instruction',{text:'继续原任务核对实际结果'}));await h.service.whenIdle()
- const actions=h.results.filter(r=>r.name==='resident_task_action')
+ const actions=h.results.filter(r=>routerResultName(r)==='resident_task_action')
  assert.equal(actions.length,5)
  for(const [i,code] of ['ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN','ROUTER_SOURCE_FORBIDDEN'].entries()){
   assert.equal(actions[i].result.isError,true)
@@ -580,9 +580,9 @@ test('Router resumes the current task by ID without a model-supplied round', {ti
   await h.receive(channelMessage(message,{text:'Continue the same current task: '+message}));await h.service.whenIdle()
   const task=await h.query('task.get',{taskId})
   assert.equal(task?.status,'completed')
-  assert.equal(task?.runSequence,i+1,JSON.stringify(h.results.filter(x=>x.name==='resident_task_action').map(x=>({error:x.result.isError,content:x.result.content?.[0]?.text?.slice(0,420)}))))
+  assert.equal(task?.runSequence,i+1,JSON.stringify(h.results.filter(x=>routerResultName(x)==='resident_task_action').map(x=>({error:x.result.isError,content:x.result.content?.[0]?.text?.slice(0,420)}))))
  }
- const actions=h.results.filter(x=>x.name==='resident_task_action')
+ const actions=h.results.filter(x=>routerResultName(x)==='resident_task_action')
  assert.equal(actions.length,2)
  assert.ok(actions.every(x=>!x.result.isError),JSON.stringify(actions.map(x=>x.result.details?.nativeResult?.code)))
  assert.equal(run,3)
