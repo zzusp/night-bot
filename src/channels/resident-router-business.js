@@ -787,7 +787,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const explicitResult=args.continuationOutcomeId??args.eventId
       const admittedResult=packet.find(event=>['task.completed','task.blocked'].includes(event.kind)&&event.taskId===task.taskId
         &&!event.sharedHold&&!event.deliveryHold&&(event.id===explicitResult||event.taskEventId===explicitResult))
-      const storedResult=admittedResult??(explicitResult&&binding.global?await query('router.task-outcome-event',{conversationId,taskId:task.taskId,eventId:explicitResult}):null)
+      const outcomeRead=admittedResult??(explicitResult&&binding.global?await query('router.task-outcome-event',{conversationId,taskId:task.taskId,eventId:explicitResult,reportUnavailable:true}):null)
+      const storedResult=outcomeRead?.unavailable?null:outcomeRead
       if(storedResult&&!packet.some(event=>event.id===storedResult.id))packet.push(storedResult)
       if(storedResult&&args.continuationOutcomeId!==undefined&&args.eventId===undefined)
         args={...args,continuationOutcomeId:storedResult.id}
@@ -836,7 +837,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const byOutcome=args.continuationOutcomeId!==undefined,byReminder=args.selfCheckEventId!==undefined
       const byExternal=args.externalProgressEventId!==undefined||args.watchId!==undefined
       const reject=(code,guidance)=>{throw routerPreexecutionFailure(code,guidance)}
-      if(Number(byOutcome)+Number(byReminder)+Number(byExternal)>1)reject('ROUTER_CONTINUATION_SOURCE_CONFLICT','未续办。一次只引用一条已经核对、与原任务相关的依据；如果只是继续原目标，传 taskId 和 continuation，不带事件 ID。')
+      if(Number(byOutcome)+Number(byReminder)+Number(byExternal)>1)reject('ROUTER_CONTINUATION_SOURCE_CONFLICT','未续办。同一次调用混用了多种依据：'+[byOutcome?'Work 结果':null,byReminder?'复查':null,byExternal?'外部进展':null].filter(Boolean).join('、')+'。普通同目标续办不要求事件 ID；按证据续办时只引用实际使用的依据。')
       if(byExternal){
         const event=admitted.find(item=>item.id===args.externalProgressEventId&&item.kind==='router.external-progress.completed')
         const progress=event?.externalProgress
@@ -878,12 +879,18 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       let outcomeContinuation
       if(byOutcome){
         const picked=storedResult?.id===args.continuationOutcomeId?storedResult:outcomes.find(event=>event.id===args.continuationOutcomeId)
-        if(!picked||!['resume','reopen'].includes(kind)||args.kind==='reopen'&&args.sameGoal===false
+        if(!picked)reject('ROUTER_OUTCOME_CONTINUATION_SCOPE','未续办。'+(outcomeRead?.unavailable==='shared-review'
+          ?'引用是同一任务的结果，仍在待复核批次，当前不能用作本次依据。'
+          :outcomeRead?.unavailable==='delivery-review'?'引用是同一任务的结果，当前暂停投递，不能用作本次依据。'
+            :'没有找到符合本操作的同任务结果。')+' 普通同目标续办可按 taskId 给出 continuation，不要求结果 ID。')
+        if(!['resume','reopen'].includes(kind)||args.kind==='reopen'&&args.sameGoal===false
           ||args.sourceId!==undefined||args.handoff!==undefined||[args.objective,args.title,args.requirements,args.request,args.milestone,args.replaceActiveGoalQuote,args.humanRequestId,args.dependencies].some(value=>value!==undefined))
-          reject('ROUTER_OUTCOME_CONTINUATION_SCOPE','未续办。引用的结果不能用于本次动作。若下一步依赖该结果，先查同一 taskId 的最新可用结果；若下一步已有独立依据，直接按 taskId 续办，保留 continuation，不换 ID 试。')
+          reject('ROUTER_OUTCOME_CONTINUATION_SCOPE','未续办。按原结果续办只接收同目标的执行说明；本次传入了其他动作或新来源、目标、计划字段。')
         outcomeContinuation={eventId:picked.id,text:args.continuation}
       }else if(args.eventId!==undefined){
-        reject('ROUTER_TASK_INPUT_SCOPE','Use an event associated with the original task, or continue by taskId alone.')
+        reject('ROUTER_TASK_INPUT_SCOPE',outcomeRead?.unavailable==='shared-review'?'未续办。该任务结果仍在待复核批次。'
+          :outcomeRead?.unavailable==='delivery-review'?'未续办。该任务结果当前暂停投递。'
+            :'未续办。没有找到可用于这个动作的同任务事件。普通同目标续办不要求事件 ID。')
       }
       if((args.sourceId===undefined)!==(args.messageVersion===undefined))fail('ROUTER_ARGUMENT_INVALID')
       const original=args.sourceId===undefined?await query('source.get',{sourceId:outcomeOriginId(task)}):await taskMessage(args,exec)
