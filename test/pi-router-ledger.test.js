@@ -712,6 +712,36 @@ test('a delegated assessment cannot settle an unchanged incomplete goal without 
  assert.equal((await query('router.batch-events',{conversationId,eventIds:[reviewEventId]}))[0].workDisposition.kind,'following-up')
 })
 
+test('a recorded assessment effect does not settle incomplete Work or spin on an old partial receipt',async t=>{
+ const {GLOBAL_ROUTER_SESSION}=await import('../src/channels/router-identity.js')
+ const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation}=f,scope={conversationId,generation}
+ await f.plan({dependencies:[]})
+ await command('router.shared.adopt',{...scope,sessionId:GLOBAL_ROUTER_SESSION,expectedId:'router-generation-one',expectedGeneration:generation,eventIds:[]})
+ const {event}=await f.complete('a',{result:{action:'blocked',workConclusion:'not-achieved',summary:'First half verified',evidence:['proof:a'],limitations:[]}})
+ const pending=(await query('router.inbox',{conversationId})).find(row=>row.taskEventId===event.id)
+ const effectId='saved-assessment-notification',binding={eventId:pending.id,taskId:'a',taskEventId:event.id,conversationId}
+ const db=new DatabaseSync(f.dbPath)
+ try{
+  db.prepare('INSERT INTO dynamic_notifications(id,body) VALUES(?,?)').run(effectId,JSON.stringify({id:effectId,state:'delivered',assessmentDelivery:binding}))
+  db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.assessmentNotificationId',?) WHERE id=?").run(effectId,pending.id)
+ }finally{db.close()}
+ const eventRow=async()=>(await query('router.batch-events',{conversationId,eventIds:[pending.id]}))[0]
+ const args={...scope,sessionId:GLOBAL_ROUTER_SESSION,eventId:pending.id,effectId}
+ const oldId='reconcile-assessment:'+createHash('sha256').update(JSON.stringify([pending.id,effectId])).digest('hex')
+ await command('router.settle',{...scope,operationId:oldId,eventIds:[pending.id]})
+ assert.equal((await command('router.assessment.reconcile',args)).result.settled,false)
+ assert.equal((await eventRow()).assessmentNeedsDisposition,true)
+ assert.equal((await eventRow()).state,'pending')
+ const task=await query('task.get',{taskId:'a'})
+ await command('router.external-progress.follow-up',{...scope,taskId:'a',taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+  nextStep:{action:'Check the missing sample',owner:'Router',expectedAt:new Date(Date.now()+60000).toISOString(),estimated:true}})
+ assert.equal((await eventRow()).assessmentNeedsDisposition,undefined)
+ assert.equal((await command('router.assessment.reconcile',args)).result.settled,true)
+ assert.equal((await eventRow()).state,'consumed')
+ assert.equal((await command('router.assessment.reconcile',args)).result.settled,false)
+ assert.equal((await query('task.get',{taskId:'a'})).completion.goalDeliveredAt,undefined)
+})
+
 test('B cancellation notifies Router without unlocking or closing A; independent A can be rearranged',async t=>{
  const f=await fixture(t,{channel:'im'}),{command,query,conversationId,generation,sourceId}=f,scope={conversationId,generation}
  await f.plan()

@@ -10,7 +10,9 @@ const inputs=s=>s.entries.filter(e=>e.type==='custom_message'&&e.customType==='n
 test('official durable input stays pending across cold Host reopen and exact duplicate cannot change source or body',async t=>{
  const f=await memoryHost(t),h=await f.agent('topic-pending');await h.enqueue(packet)
  assert.equal(h.actor.session,undefined);assert.equal(h.actor.inbox,undefined)
+ const projection=t.mock.method(h.actor.piSession.sessionManager,'buildSessionProjection',()=>assert.fail('Reading the durable queue must not build model context'))
  assert.deepEqual(pendingBusinessInputs(h.actor),[packet])
+ projection.mock.restore()
  await h.dispose();await f.close();await f.boot();const next=await reopen(f,'topic-pending')
  assert.deepEqual(pendingBusinessInputs(next.actor),[packet])
  assert.equal((await next.enqueue(packet)).duplicate,true)

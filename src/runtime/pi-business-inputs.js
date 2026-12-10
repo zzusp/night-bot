@@ -7,13 +7,17 @@ const fail=code=>Object.assign(new Error(code),{code})
 
 /** Read official context; application source authority is separately bound to
  * exact actor identity and the application's durable admission records. */
-export function officialBusinessProjection(actor){
+function officialBusinessManager(actor){
  if(!(actor?.piSession instanceof AgentSession)||actor.id!==actor.piSession.sessionId)throw fail('BUSINESS_PI_ACTOR_REQUIRED')
- return actor.piSession.sessionManager.buildSessionProjection()
+ return actor.piSession.sessionManager
+}
+
+export function officialBusinessProjection(actor){
+ return officialBusinessManager(actor).buildSessionProjection()
 }
 
 export function bindBusinessInputAuthority(actor,port){
- officialBusinessProjection(actor)
+ officialBusinessManager(actor)
  if(typeof port?.lookupPacket!=='function'||typeof port.isLive!=='function')throw new TypeError('Durable admission lookup and live actor capability required')
  const previous=bindings.get(actor)
  if(previous){if(previous.port!==port)throw fail('BUSINESS_INPUT_AUTHORITY_ALREADY_BOUND');return()=>{}}
@@ -65,7 +69,7 @@ export function retireBusinessInputs(actor,matches){
 /** Queued Night business packets are not Pi transcript messages. Read only
  * the exact live factory-bound admission port, never a model-supplied queue. */
 export function pendingBusinessInputs(actor){
- officialBusinessProjection(actor)
+ officialBusinessManager(actor)
  const bound=bindings.get(actor)
  if(!bound||bound.isLive(actor)!==true)throw fail('BUSINESS_INPUT_ACTOR_NOT_LIVE')
  if(typeof bound.pending!=='function')throw fail('BUSINESS_INPUT_PENDING_AUTHORITY_REQUIRED')

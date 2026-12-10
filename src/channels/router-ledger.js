@@ -687,6 +687,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const occurrences=taskEvent?.scheduleOccurrences
     const schedule=row.schedule??occurrences?.[0]??(['task.completed','task.blocked'].includes(row.kind)?scheduledSource(read('tasks',row.taskId,true)):null)
     const assessmentActionReceipt=row.state==='pending'?assessedOperation(row):null
+    const assessmentNeedsDisposition=row.state==='pending'&&(assessmentActionReceipt||row.assessmentNotificationId)
+      &&workRoundDisposition(row,taskEvent)?.kind==='required'
     let materialsResult=row.materialsResult,materialsRequest
     if(materialsResult){
       const {resources,reason,...ref}=materialsResult
@@ -697,7 +699,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
     }
     const dependencyReviewState=row.initialAssessment&&row.state==='pending'?initialReview(row).state:undefined
-    return {...row,source,...row.externalProgress?{externalProgress:externalEvidence(row)}:{},...row.lookupResult?{lookupResult:projectedLookup(row)}:{},...dependencyReviewState?{dependencyReviewState}:{},...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent,...occurrences?.length>1?{scheduleOccurrences:occurrences}:{},...conclusion?{triageConclusion:conclusion}:{}}
+    return {...row,source,...row.externalProgress?{externalProgress:externalEvidence(row)}:{},...row.lookupResult?{lookupResult:projectedLookup(row)}:{},...dependencyReviewState?{dependencyReviewState}:{},...materialsResult?{materialsResult,materialsRequest}:{},...assessmentActionReceipt?{assessmentActionReceipt}:{},...assessmentNeedsDisposition?{assessmentNeedsDisposition}: {},...schedule?{schedule}:{},triageReply:row.triageReplyId?read('notifications',row.triageReplyId):undefined,taskEvent,...occurrences?.length>1?{scheduleOccurrences:occurrences}:{},...conclusion?{triageConclusion:conclusion}:{}}
   }
   function dependencyRecheckTarget(a){
     const conversation=conversationOf(a)
@@ -2929,9 +2931,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||row.sourceId||!row.trackOutcome||row.sharedHold||row.deliveryHold)return changed({settled:false})
       const effect=assessmentNotice(row)?.id??assessedOperation(row)
       if(!effect||effect!==a.effectId)return changed({settled:false})
+      if(workRoundDisposition(row,row.taskEventId&&readEvent(row.taskEventId))?.kind==='required')
+        return changed({settled:false})
       const settled=command('router.settle',{conversationId:row.conversationId,generation:conversation.generation,eventIds:[row.id],
-        operationId:'reconcile-assessment:'+hash([row.id,effect])},commandId)
-      return changed({...settled.result,settled:true})
+        operationId:'reconcile-assessment-v2:'+hash([row.id,effect])},commandId)
+      return changed({...settled.result,settled:read('router_inbox',row.id).state==='consumed'})
     }
     if(kind==='router.assessment.retry'){
       const conversation=conversationOf(a),row=read('router_inbox',required(a.eventId),true)
