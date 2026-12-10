@@ -1165,7 +1165,14 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       &&task.ownerActorId===source.actorId&&task.sourceRefs.includes(source.sourceId))
       return {taskId,requirementRevision:task.requirementRevision}
   }
-  async function prepareDirectReply(args,exec){
+  async function prepareDirectReply(args,exec,{control=false}={}){
+    const record=()=>registerDirectReply(args,exec)
+    const receipt=control?(await readonlyLookups.applyTaskDecision('router:'+args.conversationId,
+      {taskId:args.taskDelivery?.taskId??args.completionBinding?.taskId??args.blockedBinding?.taskId??args.assistanceTaskId},record)).result:await record()
+    void deliverNotifications()
+    return receipt
+  }
+  async function registerDirectReply(args,exec){
     const measure=(phase,run)=>exec?.agent.measurePhase?exec.agent.measurePhase(phase,run):run()
     const source=args.source,selection=args.taskDelivery,kind=selection?'status':args.kind??'router-reply',notificationId=args.outboundId
     const audience=notificationAudience(args)
@@ -1229,7 +1236,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         :p.replyRequest??{kind:previous.kind,sourceId:p.sourceId,sourceVersion:p.sourceVersion,text:p.text,taskDelivery:p.taskDelivery,
           replyToMessageId:p.sourceMessageId,replyToActorId:notificationAudience(p).replyToActorId??p.actorId,recipientActorIds:notificationAudience(p).recipientActorIds??[],...(p.atAll?{atAll:true}:{}),artifactFiles:p.artifactFiles??[]})
       if(previous.kind!==kind||hash(canonicalReplyRequest(request))!==hash(saved))fail('DYNAMIC_COMMAND_ID_CONFLICT')
-      void deliverNotifications();return {notification:{...previous,payload:{...canonicalReplyRequest(p),...p.replyRequest?{replyRequest:canonicalReplyRequest(p.replyRequest)}:{}}}}
+      return {notification:{...previous,payload:{...canonicalReplyRequest(p),...p.replyRequest?{replyRequest:canonicalReplyRequest(p.replyRequest)}:{}}}}
     }
     // Frozen historical requests returned above retain their original receipt.
     if(selection&&args.completionBinding&&selection.taskId!==args.completionBinding.taskId)fail('TASK_DELIVERY_COMPLETION_MISMATCH')
@@ -1285,7 +1292,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         sourceRef:{messageId:source.messageId,messageVersion:source.version,actorId:source.actorId},replyToMessageId,replyToActorId,
         recipientActorIds:recipients,...(args.atAll?{atAll:true}:{}),replyKind:'substantive',taskIds:selection?[selection.taskId]:[],topicRefs:[],replyRequest:request,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
         ...(selection?{taskDelivery:selection}:{}),...(artifactFiles.length?{artifactFiles,deliveryId:notificationId}:{})}},'prepare-notification:'+notificationId))
-    void deliverNotifications();return receipt.result
+    return receipt.result
   }
   async function notifyTaskMilestone(binding,{text},signal){
     if(!await currentTask(binding))fail('TASK_SESSION_STALE')
@@ -1791,7 +1798,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       return records
     }),
     ...binding.global?{startSelfCheck:args=>readonlyLookups.submit({...args,operationId:'self-check-review:'+hash([args.selfCheckEventId,[...args.taskIds].sort()])}),continueStandaloneSelfCheck}:{},
-    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:prepareDirectReply,
+    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:(args,exec)=>prepareDirectReply(args,exec,{control:binding.global}),
     platformQuery:async(groupId,args)=>platformTaskPage(await readPlatformTasks(groupId),args,{groupId,timezone:lookupTimezone(groupId)}),
     platformConfig:groupId=>({responsibility:responsibilityFor(groupId),timezone:lookupTimezone(groupId),model:roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,maxConcurrentTasks:taskLimit()??null}),
     platformScheduleList:groupId=>platformSchedules.list(groupId),
