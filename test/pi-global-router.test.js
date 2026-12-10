@@ -401,7 +401,7 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
   assert.equal(done.state,'consumed');assert.equal(done.followUpDisposition.decision,'waiting')
  }
  if(mode==='close-verified-internal-handoff'){
-  const [closed]=h.results.filter(row=>row.name==='resident_delegate')
+  const [closed]=h.results.filter(row=>routerResultName(row)==='resident_task_close')
   assert.equal(closed?.result.isError,false)
   const current=await h.query('task.get',{taskId})
   assert.equal(current.status,'closed')

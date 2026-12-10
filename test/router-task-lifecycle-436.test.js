@@ -351,7 +351,7 @@ test('Control applies Router decisions: Router closes an internal investigation 
  await h.service.whenIdle()
  assert.ok((await h.query('task.get',{taskId:'explicit'})).completion.goalDeliveredAt)
  {
-  const calls=h.results.filter(row=>row.name==='resident_delegate')
+  const calls=h.results.filter(row=>row.name==='resident_delegate'&&['close','delivered'].includes(row.args.kind))
   assert.equal(calls.length,4)
   assert.equal(calls.filter(row=>row.result.isError).length,1)
   assert.match(JSON.stringify(calls.find(row=>row.result.isError).result),/ROUTER_TASK_DELIVERY_STALE/)
