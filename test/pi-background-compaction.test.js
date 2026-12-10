@@ -3,21 +3,38 @@ import assert from 'node:assert/strict'
 import {setTimeout as delay} from 'node:timers/promises'
 import {SettingsManager} from '@earendil-works/pi-coding-agent'
 import {createBackgroundCompaction} from '../src/runtime/pi-background-compaction.js'
+import {scopedRouterMessages} from '../src/channels/global-router.js'
 const deferred=()=>Promise.withResolvers()
 async function eventually(predicate){for(let i=0;i<100;i++){if(predicate())return;await delay(2)}assert.ok(predicate(),'condition did not settle')}
-function fixture(t,{tokens=300000,compact,commit,outputReserveTokens,isHealthy,isInputHealthy}={}){
+function fixture(t,{tokens=300000,compact,commit,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext}={}){
  const listeners=new Set(),calls=[],appends=[],errors=[],phases=[],adopted=[]
  const state={leaf:'leaf',revision:1,entries:[{id:'leaf'}],tokens,paused:false,inputs:[],refreshes:0,commits:0,projection:[],settings:{},foreground:0}
  const signal=new AbortController()
  const session={model:{provider:'fixture',id:'model',contextWindow:1000000},settingsManager:{getSettings:()=>state.settings,getCompactionSettings:model=>SettingsManager.inMemory(state.settings).getCompactionSettings(model),applyOverrides:overrides=>{const manager=SettingsManager.inMemory(state.settings);manager.applyOverrides(overrides);state.settings=manager.getSettings()}},thinkingLevel:'low',systemPrompt:'prompt',isIdle:true,pendingMessageCount:0,isRetrying:false,getActiveToolNames:()=>['read'],getContextUsage:()=>({tokens:state.tokens}),subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener)},refreshContext(){state.refreshes++}}
  const store={snapshot:()=>({revision:state.revision}),manager:{getLeafId:()=>state.leaf,getEntryCount:()=>state.entries.length,getEntry:id=>state.entries.find(entry=>entry.id===id),getBranch:()=>state.entries,appendCompaction(...args){appends.push(args);state.leaf='compacted';state.entries.push({id:state.leaf});state.revision++;return state.leaf}}}
  session.sessionManager={buildSessionProjection:()=>({messages:state.projection})};session.compact=async()=>{state.foreground++;state.tokens=10;state.projection=[]}
- const worker=createBackgroundCompaction({session,store,outputReserveTokens,isHealthy,isInputHealthy,signal:signal.signal,admission:{get paused(){return state.paused},pending:()=>state.inputs},compact:args=>{calls.push(args);return compact?compact(args):Promise.resolve(result())},commit:async()=>{state.commits++;await commit?.()},onError:error=>errors.push(error),onAdopted:(id,elapsedMs)=>adopted.push({id,elapsedMs}),measurePhase:async(name,run)=>{phases.push(name);return run()}})
+ const worker=createBackgroundCompaction({session,store,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext,signal:signal.signal,admission:{get paused(){return state.paused},pending:()=>state.inputs},compact:args=>{calls.push(args);return compact?compact(args):Promise.resolve(result())},commit:async()=>{state.commits++;await commit?.()},onError:error=>errors.push(error),onAdopted:(id,elapsedMs)=>adopted.push({id,elapsedMs}),measurePhase:async(name,run)=>{phases.push(name);return run()}})
  const emit=type=>{for(const listener of listeners)listener({type})}
  t.after(()=>worker.close())
  return {worker,session,store,state,calls,appends,adopted,errors,phases,emit,signal,listeners}
 }
 const result=()=>({summary:'Native summary',firstKeptEntryId:'leaf',tokensBefore:300000,details:{readFiles:[]}})
+test('Router preflight counts the next request scope, not other history or a previous request',async t=>{
+ const scopePreflightContext=(messages,packet)=>scopedRouterMessages(messages,packet.source.conversationId,false,packet.id)
+ const f=fixture(t,{tokens:420000,scopePreflightContext})
+ const input=(conversationId,id,content)=>({role:'custom',customType:'night.business-input',details:{packetId:id,source:{kind:'conversation-router',conversationId}},content,timestamp:1})
+ const old=input('other-room','other','x'.repeat(1600000)), tiny=input('current-room','tiny','short history')
+ const packet={id:'incoming',source:{conversationId:'current-room'},content:'new request'}
+ f.state.projection=[old,tiny]
+ await f.worker.beforeInput(packet)
+ assert.equal(f.state.foreground,0)
+ assert.deepEqual(f.state.projection,[old,tiny])
+ await f.worker.beforeInput([{content:'resume body'}],packet)
+ assert.equal(f.state.foreground,0)
+ f.state.projection=[old,input('current-room','large','x'.repeat(1600000))]
+ await f.worker.beforeInput(packet)
+ assert.equal(f.state.foreground,1)
+})
 test('only idle settled round at soft threshold creates and commits candidate',async t=>{
  const f=fixture(t,{tokens:283199});f.worker.settled();await delay(10);assert.equal(f.calls.length,0)
  f.state.tokens=283200;f.emit('agent_settled');await eventually(()=>f.state.refreshes===1)

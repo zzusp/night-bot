@@ -149,6 +149,8 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       }
       const options={agentOptions:typeof models==='function'?models():models,
         requestBusinessInput:()=>current?.inputs?activeBusinessInput(current):undefined,
+        scopePreflightContext:(messages,packet)=>scopedRouterMessages(messages,packet.source.conversationId,
+          packet.source.webOnly===true,packet.id,packet.source.intakeEvidenceOnly===true),
         filterContext:async(messages,signal)=>{
           const turn=current
           if(!turn)throw fail('ROUTER_SCOPE_REQUIRED')
