@@ -387,6 +387,9 @@ test('global Router exposes Control only for task read and result-backed continu
   assert.equal(row?.result.isError,false,JSON.stringify(row?.result))
  }
  assert.equal(turns,2)
+ const router=h.host.ctx.agents.get('router-global-v1').piSession
+ const registered=router.getAllTools().map(tool=>tool.name)
+ for(const name of retired)assert.ok(!registered.includes(name),name+' is not available for Pi tool discovery')
  const task=await h.query('task.get',{taskId})
  assert.equal(task.sessionId,originalSession)
  assert.equal(task.requirementRevision,2)
