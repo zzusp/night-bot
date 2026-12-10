@@ -31,7 +31,7 @@ const gapHint = '没有可确认的交付、关闭或跟进记录，需要核对
 export function taskPresentation(task: Task): TaskPresentation {
   if (['closed', 'cancelled', 'canceled'].includes(task.state) || task.controlState === 'cancelled') return {state: 'closed'};
   if (task.state === 'delivered') return {state: 'delivered'};
-  if (task.state === 'paused' || task.controlState === 'paused') return {detail: '已暂停'};
+  if (task.state === 'paused' || task.controlState === 'paused') return {ledgerGap: true};
   const plan = task.followUpPlan;
   if (task.pendingFollowUp === true && typeof plan?.action === 'string' && plan.action.trim()
     && typeof plan.owner === 'string' && plan.owner.trim()

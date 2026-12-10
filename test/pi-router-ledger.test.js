@@ -4472,3 +4472,44 @@ test('Host reports a stopped original task with unread peer input and Router res
  assert.equal(claimed.filter(row=>row.kind==='task.peer.message'&&(row.id===messageId||row.payload?.messageId===messageId)).length,1)
  assert.ok(claimed.some(row=>row.payload?.routerContinuation?.text===continuation))
 })
+
+
+test('technical stop is audited on the original task and a repeat is identified',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ await f.plan()
+ const scope={conversationId:f.conversationId,generation:f.generation}
+ const now=Date.now()+120000
+ const update=async (run,lease,code)=> {
+  const task=await f.query('task.get',{taskId:'a'})
+  const at=new Date(now-90000).toISOString()
+  task.control='paused'
+  task.drained=true
+  task.updatedAt=at
+  task.runSequence=run
+  task.leaseEpoch=lease
+  task.interruption={at,leaseEpoch:lease,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}
+  task.lastDecision={at,technicalFailure:{code:'TASK_PI_PROVIDER_ERROR',providerReason:code}}
+  const db=new DatabaseSync(f.dbPath)
+  try{db.prepare('UPDATE dynamic_tasks SET body=? WHERE id=?').run(JSON.stringify(task),task.taskId)}
+  finally{db.close()}
+ }
+ const get=async offset=>{
+  await f.command('router.self-check.tick',{now:now+offset})
+  return (await f.query('router.inbox',{conversationId:f.conversationId})).filter(row=>row.selfCheck?.taskStateGap)
+ }
+ await update(1,1,'POLICY_REFUSAL')
+ const [first]=await get(0)
+ assert.equal(first.taskId,'a')
+ assert.equal(first.selfCheck.taskStateGap.reason,'technical-stop')
+ assert.equal(first.selfCheck.taskStateGap.technicalCode,'POLICY_REFUSAL')
+ assert.equal(first.selfCheck.taskStateGap.repeated,undefined)
+ const db=new DatabaseSync(f.dbPath)
+ try{db.prepare("UPDATE dynamic_router_inbox SET body=json_set(body,'$.state','consumed') WHERE id=?").run(first.id)}
+ finally{db.close()}
+ await f.reopen()
+ await update(2,2,'POLICY_REFUSAL')
+ const [repeat]=await get(60000)
+ assert.notEqual(repeat.id,first.id)
+ assert.equal(repeat.selfCheck.taskStateGap.repeated,true)
+ assert.equal((await f.query('task.get',{taskId:'a'})).control,'paused')
+})

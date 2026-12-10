@@ -1569,7 +1569,29 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       &&Object.keys(wake.payload??{}).length===1&&Number.isSafeInteger(wake.payload?.arrangementRevision)
       &&wake.createdAt>=task.completion.at
   }
+  function technicalStopGap(task,now){
+    const decision=task?.lastDecision, failure=decision?.technicalFailure, stop=task?.interruption
+    if(!failure?.providerReason||!stop||task.status!=='active'||!['active','paused'].includes(task.control)
+      ||task.drained!==true||task.recovering||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired
+      ||stop.leaseEpoch!==task.leaseEpoch||stop.requirementRevision!==task.requirementRevision
+      ||stop.contextRevision!==(task.contextRevision??0)||stop.at!==decision.at
+      ||Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
+    const scope=selfScope(task)
+    if(!scope||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope)||internalReviewWork(task))return
+    const follow=externalProgress.followUp(task,scope),step=reminderStep(task,follow)
+    if(step&&!waitBindingGap(task,follow,now))return
+    if(pendingTaskOutcome(task,scope).some(row=>!row.sharedHold&&!row.deliveryHold))return
+    const code=failure.providerReason, run=task.runSequence??0
+    const repeated=!!db.prepare(`SELECT 1 FROM dynamic_router_inbox WHERE json_extract(body,'$.taskId')=?
+      AND json_extract(body,'$.selfCheck.taskStateGap.technicalCode')=? AND json_extract(body,'$.state')='consumed'
+      AND json_extract(body,'$.selfCheck.taskStateGap.version[0]')=?
+      AND json_extract(body,'$.selfCheck.taskStateGap.run')=? LIMIT 1`).get(task.taskId,code,task.requirementRevision,run-1)
+    return {taskId:task.taskId,version:reminderVersion(task),run,lease:task.leaseEpoch??0,
+      reason:'technical-stop',technicalCode:code,...repeated?{repeated:true}:{}}
+  }
   function taskStateGap(task,now,{interrupted=false}={}){
+    const technical=technicalStopGap(task,now)
+    if(technical)return technical
     if(!stoppedOpenTask(task)||task.milestoneDeliveryPending||Date.parse(task.lastDecision?.decision?.until)>now)return
     const scope=selfScope(task)
     if(!scope)return
@@ -1637,14 +1659,15 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return false
   }
   function emitTaskStateGap(now,interruptedTask){
-    const candidates=db.prepare(`SELECT body FROM dynamic_tasks WHERE json_extract(body,'$.control')='active'
+    const candidates=db.prepare(`SELECT body FROM dynamic_tasks WHERE (json_extract(body,'$.control')='active'
+        OR (json_extract(body,'$.control')='paused' AND json_type(body,'$.lastDecision.technicalFailure')='object'))
       AND json_extract(body,'$.drained')=1 AND json_extract(body,'$.status') IN ('active','completed')
       AND json_extract(body,'$.archivedAt') IS NULL ORDER BY json_extract(body,'$.updatedAt'),id`)
     const latestRecheck=db.prepare("SELECT body FROM dynamic_router_inbox WHERE json_extract(body,'$.selfCheck.taskStateGap.rootReminderId')=? ORDER BY rowid DESC LIMIT 1")
     function* stoppedTasks(){for(const {body} of candidates.iterate())yield JSON.parse(body)}
     for(const task of interruptedTask?[interruptedTask]:stoppedTasks()){
       const gap=taskStateGap(task,now,{interrupted:!!interruptedTask})
-      if(!gap||interruptedTask&&gap.reason!=='missing-task-disposition')continue
+      if(!gap||interruptedTask&&!['missing-task-disposition','technical-stop'].includes(gap.reason))continue
       const scope=selfScope(task),key=taskStateGapKey(gap),root=inboxByEvent(scope,key)
       const found=root&&latestRecheck.get(root.id)
       const prior=found?JSON.parse(found.body):root

@@ -216,23 +216,23 @@ test('任务列表筛选、分页、详情与执行记录', async ({page}) => {
   await screenshot(page, 'execution-context')
 })
 
-test('旧任务筛选链接仍能访问，列表与详情一致展示排队、暂停和中断', async ({page}) => {
+test('旧任务筛选链接仍能访问，列表与详情一致展示排队和账本断点', async ({page}) => {
   await login(page)
   const filters = page.getByRole('navigation', {name:'历史任务筛选'})
   for (const [filter, tab, title, detail] of [
     ['queued','历史筛选','准备资料目录复核','排队'],
-    ['not-running','历史筛选','准备下周的会议安排','中断待核实'],
-    ['not-running','历史筛选','整理暂停的参考资料','已暂停'],
-    ['not-running','历史筛选','归类待处理的样例索引','缺少处置记录'],
+    ['not-running','历史筛选','准备下周的会议安排','账本断点'],
+    ['not-running','历史筛选','整理暂停的参考资料','账本断点'],
   ]) {
     await page.goto('/#/tasks?state=' + filter)
     await expect(filters.getByRole('link', {name:tab, exact:true})).toHaveAttribute('aria-current','page')
     const link = page.locator('.task-table').getByRole('link', {name:title, exact:true})
     const row = page.getByRole('row').filter({hasText:title})
-    await expect(row.locator('.task-lifecycle-detail')).toHaveText(detail)
+    const indicator=detail==='账本断点'?'.task-ledger-gap':'.task-lifecycle-detail'
+    await expect(row.locator(indicator)).toHaveText(detail)
     await link.click()
-    await expect(page.locator('.task-summary-status .task-lifecycle-detail')).toHaveText(detail)
-    if (detail === '已暂停') await expect(page.locator('.task-facts')).toContainText('等待人工恢复')
+    await expect(page.locator('.task-summary-status '+indicator)).toHaveText(detail)
+    await expect(page.locator('.task-summary-status')).not.toContainText('已暂停')
   }
 })
 
