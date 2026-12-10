@@ -27,14 +27,46 @@ export function* piJournalLines(bytes) {
  * physical file to be committed. Neither mode repairs or discards evidence.
  */
 export function decodePiJournal(bytes, id, {codec, requireComplete = false} = {}) {
+  const decoder=piJournalDecoder(id,{codec,requireComplete})
+  for(const line of piJournalLines(bytes)) decoder.push(line)
+  return decoder.finish(bytes.length)
+}
+
+export async function decodePiJournalStream(chunks,id,options={}) {
+  const journal=piJournalDecoder(id,options)
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
+  function decode(line) {
+    try {return decoder.decode(line)}
+    catch {throw failure('PI_SESSION_JOURNAL_CORRUPT')}
+  }
+  let bytes=0, parts=[], size=0
+  for await(const chunk of chunks) {
+    let start=0
+    for(let end;(end=chunk.indexOf(10,start))!==-1;start=end+1) {
+      const tail=chunk.subarray(start,end)
+      const line=parts.length?Buffer.concat([...parts,tail],size+tail.length):tail
+      journal.push({raw:decode(line),offset:bytes+end+1})
+      parts=[];size=0
+    }
+    if(start<chunk.length) {
+      const tail=chunk.subarray(start)
+      parts.push(tail);size+=tail.length
+    }
+    bytes+=chunk.length
+  }
+  if(size)decode(Buffer.concat(parts,size))
+  return journal.finish(bytes)
+}
+
+function piJournalDecoder(id,{codec,requireComplete=false}) {
   let committedBytes=0, committedCount=0, header, previousCommit=null, batch=[], auditCount=0
   const entries=[], seen=new Set()
-  for (const {raw,offset} of piJournalLines(bytes)) {
+  function push({raw,offset}) {
     let entry
     try { entry=JSON.parse(raw) } catch { throw failure('PI_SESSION_JOURNAL_CORRUPT') }
     if (!header) {
       if (entry?.type!=='session'||entry.version!==3||entry.id!==id) throw failure('PI_SESSION_FORMAT_UNSUPPORTED')
-      header=entry;continue
+      header=entry;return
     }
     validatePiJournalEntry(entry,seen,entries.length===0)
     if(entry.type==='custom'&&entry.customType==='night.audit')auditCount++
@@ -46,18 +78,20 @@ export function decodePiJournal(bytes, id, {codec, requireComplete = false} = {}
       committedCount=entries.length;committedBytes=offset;previousCommit=entry.id;batch=[]
     } else batch.push(entry)
   }
-  if (!header||!committedCount) throw failure('PI_SESSION_COMMIT_REQUIRED')
-  if (requireComplete&&committedBytes!==bytes.length) throw failure('PI_SESSION_UNCOMMITTED_TAIL')
-  // Keep one verified prefix instead of copying it at every commit marker.
-  entries.length=committedCount
-  const headers=entries.filter(e=>e.type==='custom'&&e.customType==='night.header')
-  const metadata=headers[0]?.data
-  if (headers.length!==1||metadata?.header?.id!==id) throw failure('PI_SESSION_IDENTITY_MISMATCH')
-  if (metadata.importedFrom!==undefined) throw failure('PI_SESSION_IMPORT_UNSUPPORTED')
-  const logicalHeader=codec?.readHeader(metadata.header)??metadata.header
-  const audit=entries.filter(e=>e.type==='custom'&&e.customType==='night.audit').map(e=>codec?.readAuditReceipt?.(e.data,{sourceHeader:metadata.header,logicalHeader})??e.data)
-  return {format:'pi-native-v1',header:logicalHeader,audit,entries,piHeader:header,committedBytes,totalBytes:bytes.length}
-
+  function finish(totalBytes){
+    if (!header||!committedCount) throw failure('PI_SESSION_COMMIT_REQUIRED')
+    if (requireComplete&&committedBytes!==totalBytes) throw failure('PI_SESSION_UNCOMMITTED_TAIL')
+    // Keep one verified prefix instead of copying it at every commit marker.
+    entries.length=committedCount
+    const headers=entries.filter(e=>e.type==='custom'&&e.customType==='night.header')
+    const metadata=headers[0]?.data
+    if (headers.length!==1||metadata?.header?.id!==id) throw failure('PI_SESSION_IDENTITY_MISMATCH')
+    if (metadata.importedFrom!==undefined) throw failure('PI_SESSION_IMPORT_UNSUPPORTED')
+    const logicalHeader=codec?.readHeader(metadata.header)??metadata.header
+    const audit=entries.filter(e=>e.type==='custom'&&e.customType==='night.audit').map(e=>codec?.readAuditReceipt?.(e.data,{sourceHeader:metadata.header,logicalHeader})??e.data)
+    return {format:'pi-native-v1',header:logicalHeader,audit,entries,piHeader:header,committedBytes,totalBytes}
+  }
+  return {push,finish}
 }
 
 export function validatePiJournalEntry(entry,seen,first) {
