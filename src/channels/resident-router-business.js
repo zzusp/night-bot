@@ -1394,7 +1394,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     taskSettlementRule,
     'A current notice about existing Work is input to that Work, not proof an assistance request was sent. Hand it to the original session first. When Work reports no progress, decide whether help is needed; confirm the actual assistance send before recording the next step, owner, and check time.',
     existingFollowUpDisposition,
-    ...sendCrossChannel?['确需外部协助时，执行会话只上报卡点。原任务已明确授权联系时，由 Router 用 resident_channel_search 核实人员或群，用 resident_channel_send 请求协作，同会话用 resident_router_reply，均标 replyPurpose=assistance-request。实际送达后把通知 ID、协助人、下一步和检查时间登记到 resident_progress_follow_up。普通进度回复不能当协助回执。以送达回执为准；只回原会话不算通知到协助方。']:[],
+    ...sendCrossChannel?['确需外部协助时，执行会话只上报卡点。用户指出某个环节由谁负责、让找谁解决时，先关联正在做的原任务和具体缺口；这是指定协助人，不是让你传话或把任务交还用户。已经授权找该负责人时，Router 用自己的名义说明查实的问题、请对方具体处理什么、处理后回什么；能继续的部分照做。原任务已明确授权联系时，由 Router 用 resident_channel_search 核实人员或群，用 resident_channel_send 请求协作，同会话用 resident_router_reply，均标 replyPurpose=assistance-request。发送时用原任务 assistanceTaskId 关联；实际送达后把通知 ID、协助人、下一步和检查时间登记到 resident_progress_follow_up。负责人回复后接回同一个原任务。普通进度回复不能当协助回执。以送达回执为准；只回原会话不算通知到协助方。']:[],
     '无法继续且不能联系到合适的协助方时，默认向原发起人简短说明当前结果和实际卡点；确有下一步就说具体行动；原问题以外的未完成项不主动展开。已有进展不因技术失败而抹掉；不要用能证明另一件事的核验代替本次验收；尚未核实的后续条件不写成已确认的卡点。不照搬内部错误原文、错误码或执行报告。',
     '事件标记 suppressChannelOutcome 时只抑制渠道发送，不抑制原任务的审核、续办、依赖评估和跟进。未达到原目标且有授权内的可执行步骤，立即交回原 Work；确实依赖外部条件时，明确缺什么、谁能补，由你负责跟进；没有有效计划时先登记原任务的具体动作、负责人、复查时间并核对写入，再结清本轮。已明确要求静默的范围在续办时继续遵守，不影响后续独立消息。',
     '有原任务依赖时，先查 full 的当前 completion.result 与 dependencyCompletion，按依赖实际条件调用 resident_dependency_evaluate。验收后 Host 会把前置结果、证据及限制交给下游；如对方还在等依赖启动，不把它尚不能接纳的同行消息或渠道回执当成验收条件。要求核查并报告时，可认可有证据的无法核实结论；要求事实本身已核实时则不能认可此结论。确需双方边做边确认时安排并行协作和同行等待，不安排等待对方启动才能满足的前置条件。',
