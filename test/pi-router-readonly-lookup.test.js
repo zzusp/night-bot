@@ -1149,7 +1149,8 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
    if(releaseFact)assert.ok([system(body),...requestText(body)].some(text=>text.includes('拿到结果再给最终答复')), 'a verifiable release fact must go back to evidence when the snapshot is incomplete')
    if(e.lookupResult.state==='completed')lookupResult=e.lookupResult
    assert.ok(!body.tools.some(tool=>tool.function.name==='resident_task_lookup_async'))
-   const spec=body.tools.find(tool=>tool.function.name==='resident_delegate').function.parameters.properties.lookup.properties.background
+   const delegate=body.tools.find(tool=>tool.function.name==='resident_delegate')?.function.parameters.properties.lookup
+   const spec=(delegate??body.tools.find(tool=>tool.function.name==='resident_lookup').function.parameters).properties.background
    if(spec.properties.historyEventId)assert.match(spec.properties.historyEventId.description,/日期安排.*不续查执行证据/);
    assert.equal(e.lookupResult.olderEvidenceTaskIds,undefined,'continuation targets stay out of the model input')
    if(insufficient&&!releaseFact&&e.lookupResult.state==='completed')assert.equal(e.lookupResult.historyNotExhausted,true)
