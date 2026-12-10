@@ -203,7 +203,7 @@ export function createNativeDwsObserver({ operations, residentStore, notificatio
     finish(operationId) { pending.get(operationId)?.resolve(); pending.delete(operationId) },
     notificationChanged(notification) {
       const key = `notification:${notification.id}`
-      const scope = notification.state === 'starting' && !notification.ack && !notification.receipt && notification.payload.audience !== 'operator' ? resolveNotificationScope(notification) : undefined
+      const scope = notification.state === 'starting' && !notificationIdentityKnown(notification) && notification.payload.audience !== 'operator' ? resolveNotificationScope(notification) : undefined
       if (scope) {
         if (!pending.has(key)) pending.set(key, { groupId: notification.payload.conversationId, notification: true, scope, ...Promise.withResolvers() })
       } else { pending.get(key)?.resolve(); pending.delete(key) }
