@@ -1759,6 +1759,18 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
     query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),readLookup,
+    dispatchTemporaryWork:({conversationId,generation,taskId,lookupSessionId,operationId,instruction})=>
+      hostScheduler(()=>readonlyLookups.dispatch('router:'+conversationId,{taskId,lookupSessionId},async()=>{
+        const task=await requireTask(taskId)
+        if(await workScope(task)!==conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+        const source=await query('source.get',{sourceId:outcomeOriginId(task)})
+        if(!source||source.actorId!==task.ownerActorId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+        if(task.completion?.goalDeliveredAt||task.status==='closed'||task.control==='cancelled')fail('ROUTER_TASK_INPUT_STOPPED')
+        const kind=task.status==='completed'?'reopen':'resume'
+        return applyDirectTaskAction({kind,taskId,conversationId,generation,source,useCurrentTask:true,
+          operationId,...kind==='reopen'?{sameGoal:true}:{},
+          ...instruction===undefined?{}:{text:instruction,continuation:instruction}})
+      })),
     discussLookup:(conversationId,args,readers)=>discussLookup('router:'+conversationId,args,async({taskId,sourceId,keyword,inbox,reply})=>{
       const records={}
       if(inbox)records.inbox=await readers.inbox(inbox)

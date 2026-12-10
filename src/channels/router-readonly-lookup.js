@@ -295,6 +295,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  }
  return {
   read:(kind,args)=>runRead(()=>query(kind,args)),
+  dispatch:(scope,args,act)=>conversations.turn(scope,args,({selection})=>act(selection)),
   discuss:(scope,args,read)=>conversations.turn(scope,args,({selection,focus,earlierFocus})=>runRead(async signal=>{
    const records=await read(selection)
    if(!focus)return records

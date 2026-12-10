@@ -450,3 +450,66 @@ for(const relation of ['reference','supplement'])test(`Router links a verified s
  assert.equal(workRuns,relation==='reference'?1:2)
  assert.equal(h.sent.length,0)
 })
+
+for(const live of [false,true])test('temporary conversation delegates to the same '+(live?'running':'stopped')+' Work',{timeout:nativeTestTimeout(65000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const workId='temporary-delegate-work',note='Use verified fixture record R-7'
+ let workSession,workRuns=0,lookup
+ const h=await residentRouterHost(t,async body=>{
+   const names=requestTools(body),last=lastTool(body)
+   if(names.includes('task_result')){
+     if(last==='task_result')return {text:'Result recorded.'}
+     const input=requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(x=>x?.task?.taskId===workId)
+     assert.ok(input)
+     workSession??=input.task.sessionId
+     assert.equal(input.task.sessionId,workSession)
+     if(++workRuns===1){
+       if(!live)return call('task_result',{decision:{action:'blocked',summary:'Original evidence absent',evidence:[],limitations:[]}})
+       entered.resolve();await release.promise
+       return call('read',{path:'work/missing-fixture.txt'})
+     }
+     assert.ok(requestText(body).some(text=>text.includes(note)))
+     return call('task_result',{decision:{action:'complete',summary:'Original Work consumed R-7',evidence:[],limitations:[]}})
+   }
+   const batch=requestEnvelope(body,'Router 请求：')
+   if(!batch||last==='resident_router_settle')return {text:'Done.'}
+   const source=batch.events.find(e=>e.source)?.source
+   if(!source)return settle(batch,{noReplyOutcomeEventIds:batch.events.filter(e=>e.trackOutcome).map(e=>e.id)})
+   if(source.messageId==='temporary-delegate-start'){
+     if(last==='resident_task_plan')return settle(batch)
+     return call('resident_task_plan',{operationId:'temporarily-delegate-start',sourceId:source.sourceId,messageVersion:source.version,
+       tasks:[{taskId:workId,title:'Verify a fixture record',objective:'Verify R-7',requirements:[],handoff:'Check the existing evidence.'}],dependencies:[]})
+   }
+   if(last==='resident_lookup'||last==='resident_delegate')return settle(batch)
+   if(source.messageId==='temporary-delegate-read')return call('resident_lookup',{lookupSessionId:lookup})
+   return call('resident_delegate',{taskId:workId,kind:live?'note':'resume',instruction:note})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const room={conversationId:'temporary-delegate-room'}
+ await h.receive(channelMessage('temporary-delegate-start',room))
+ if(live)await entered.promise
+ else await h.service.whenIdle()
+ const before=await h.query('task.get',{taskId:workId})
+ await h.receive(channelMessage('temporary-delegate-next',room))
+ const result=await eventually(()=>h.results.find(row=>row.name==='resident_delegate')?.result,'temporary conversation accepted the original task command')
+ assert.equal(result.isError,false,JSON.stringify(result))
+ const receipt=result.value??JSON.parse(result.content[0].text)
+ assert.equal(receipt.result.result.task.taskId,workId)
+ lookup=receipt.lookupSessionId
+ if(live)release.resolve()
+ await h.service.whenIdle()
+ await h.receive(channelMessage('temporary-delegate-read',room))
+ await h.service.whenIdle()
+ const after=await h.query('task.get',{taskId:workId})
+ assert.equal(after.sessionId,before.sessionId)
+ assert.equal(after.completion.summary,'Original Work consumed R-7')
+ assert.equal(workRuns,2)
+ const read=h.results.find(row=>row.name==='resident_lookup')?.result
+ assert.equal(read?.isError,false,JSON.stringify(read))
+ const answer=read.value??JSON.parse(read.content[0].text)
+ assert.equal(answer.lookupSessionId,lookup)
+ assert.equal(answer.result.task.taskId,workId)
+ assert.equal(h.results.filter(row=>row.name==='resident_delegate').length,1)
+ assert.equal(h.sent.length,0)
+ if(live)assert.equal(after.leaseEpoch,before.leaseEpoch)
+})
