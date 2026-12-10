@@ -46,7 +46,6 @@ export function TaskOverview({ task }: { task: Task }) {
           <div><dt>跟进人</dt><dd>{followUp.owner}</dd></div>
           <div><dt>检查时间</dt><dd><TaskFollowUpTime plan={followUp} /></dd></div>
         </>}
-        {!followUp && presentation.detail === '已暂停' && <div><dt>等待条件</dt><dd>{task.waitingReason || '等待人工恢复'}</dd></div>}
         {!followUp && task.recoveryCheckAt && <div><dt>检查时间</dt><dd><TaskFollowUpTime plan={{expectedAt:task.recoveryCheckAt}} /></dd></div>}
         {notice && <div><dt>阶段通知</dt><dd>{waiting ? '等待通知送达' : notice.state === 'delivered' ? '已送达' : notice.state === 'not-reached' ? '未触发' : notice.state === 'failed' ? '发送失败' : notice.state === 'superseded' ? '通知已失效' : '送达未确认'}</dd></div>}
         {notice?.text && notice.state !== 'delivered' && <div><dt>阶段结果</dt><dd>{notice.text}</dd></div>}
