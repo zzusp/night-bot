@@ -95,7 +95,7 @@ jobs:
           test/pi-global-router.test.js
       - run: >-
           node --experimental-test-module-mocks --test
-          --test-name-pattern 'scheduled self-check continues|mixed Router batch|bot coordination in a private channel|shared Router can recover a no-effect message|Router sends directly while rejecting a draft'
+          --test-name-pattern 'historical outcome recovery does not wait|after restart, Router gets the exact held result|scheduled self-check continues|mixed Router batch|bot coordination in a private channel|shared Router can recover a no-effect message|Router sends directly while rejecting a draft'
           test/pi-global-router.test.js test/pi-resident-router.test.js
       - run: >-
           node --experimental-test-module-mocks --test

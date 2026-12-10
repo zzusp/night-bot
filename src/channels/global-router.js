@@ -290,6 +290,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }
   }
 
+  function readRouterProof(){
+    if(persistence.routerHistoryIndexToken?.()&&persistence.readRouterJournal)
+      return persistence.readRouterJournal()
+    return persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
+  }
+
   async function settleSteered(turn,owner,error){
     const interrupted=[]
     for(let i=0;i<turn.inputs.length;i++){
@@ -305,7 +311,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       for(const event of unresolved){
         if(await settleFinishedDependency(row,event)||await settleDelegatedReview(row,event)||await recoverAssessedOutcome(row,event,packet.id))continue
         if(laterAdmitted){
-          native??=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>false)
+          native??=await readRouterProof().catch(()=>false)
           if(native&&noEffectRouterPacket(native,{conversationId:row.id,generation:row.generation,eventId:event.id,packetId:packet.id})===packet.id){
             await command('router.shared.defer-steered',{conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId:packet.id})
             void schedule(row.id).catch(cause=>errors.set(row.id,cause))
@@ -345,7 +351,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
   async function retireStaleAdmittedReminder(row,event,packetId){
     if(!event.selfCheck?.taskReminderStale||event.sharedHold||event.deliveryHold||!packetId)return false
-    const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
+    const native=await readRouterProof().catch(()=>null)
     const scope={conversationId:row.id,generation:row.generation,packetId,eventId:event.id}
     const admitted=new Set([packetId,...event.reviewedPacketIds??[]])
     if(!native||[...admitted].some(id=>noEffectRouterPacket(native,{...scope,packetId:id},
@@ -358,7 +364,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     for(const event of events)if(event.state==='pending'&&!await settleDelegatedReview(row,event)&&!await retireStaleAdmittedReminder(row,event,packet.id))pending.push(event)
     if(!pending.length)return
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,packetId:packet.id}
-    const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
+    const native=await readRouterProof().catch(()=>null)
     const proofScope={...scope,eventId:pending[0].id}
     const verified=native&&(noEffectRouterPacket(native,proofScope)===packet.id
       ||settledSelfCheckPacket(native,proofScope)===packet.id)
@@ -524,7 +530,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   async function deferUnreadOutcome(row,event,packetId,{requireInterrupted=false}={}){
     if(!packetId||!event.trackOutcome||!['task.completed','task.blocked'].includes(event.kind)||
       event.state!=='pending'||event.deliveryHold||event.sharedHold||event.reviewedPacketIds?.length)return false
-    const native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true}).catch(()=>null)
+    const native=await readRouterProof().catch(()=>null)
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId}
     if(!native)return false
     if(event.kind==='task.completed'&&await deferReceiptedOutcome(scope,event.taskId,native))return true
@@ -549,7 +555,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       const held=await query('router.held-review.next',{outcomeOnly:true})
       if(closed||!held?.length){heldOutcomesChecked=true;return}
       let native
-      try{native=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})}
+      try{native=await readRouterProof()}
       catch(error){
         if(!closed&&transientOutcomeReadErrors.has(error.code)){
           heldOutcomeRetry=setTimeout(()=>{heldOutcomeRetry=undefined;recoverHeldOutcomes()},heldOutcomeDelay)
