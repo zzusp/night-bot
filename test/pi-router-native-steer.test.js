@@ -59,7 +59,7 @@ test('Router offers each waiting message after native admission without waiting 
  assert.equal(h.sent.length,1)
 })
 
-for(const length of [16,20,21,31])test(`backlog (${length}) delivers each queued message separately in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
+for(const length of [16,20,21,31])test(`backlog (${length}) drains 15-message windows in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
  const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
  const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
  const groups=names.map(id=>[id])
@@ -88,7 +88,12 @@ for(const length of [16,20,21,31])test(`backlog (${length}) delivers each queued
  for(const [i,group]of groups.entries()){
   const gate=gates.get(group[0])
   assert.deepEqual(await gate.received.promise,group)
-  try{if(i+1<groups.length)await eventually(hasQueued,'next message queued before current result')}
+  try{
+   if((i+2)%15===0){
+    await new Promise(resolve=>setTimeout(resolve,250))
+    assert.equal(Boolean(hasQueued()),false,'the next message stays in the inbox at the window boundary')
+   }else if(i+1<groups.length)await eventually(hasQueued,'next message queued before current result')
+  }
   finally{gate.release.resolve()}
  }
  await h.service.whenIdle()

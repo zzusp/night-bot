@@ -22,7 +22,7 @@ const isUserMessage=event=>event.kind==='source.message'||event.kind==='operator
 const isLookupReply=event=>event?.kind==='router.lookup.completed'
 const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
 const LOOKUP_REPLY_BATCH_SIZE=4
-const MAX_STEER_BATCH_SIZE=20
+const ROUTER_PROCESSING_WINDOW=15
 const SELF_CHECK_STEER_GRACE_MS=2500
 const transientOutcomeReadErrors=new Set(['PI_SESSION_CHANGED','PI_SESSION_UNCOMMITTED_TAIL','PI_SESSION_COMMIT_REQUIRED','EBUSY','EAGAIN','EINTR','EMFILE','ENFILE','ETIMEDOUT'])
 const aged=(at,now)=>Number.isFinite(Date.parse(at))&&now-Date.parse(at)>=ROUTER_INTERNAL_AGE_MS
@@ -696,7 +696,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         for(const event of inbox){
           if(ready.length&&batchGroup(ready[0])!==batchGroup(event))break pages
           if(!outcomeAssessment||await outcomeAssessment.ready(conversationId,event))ready.push(event)
-          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:30))break pages
+          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
         }
         if(!page?.next)break
         page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground',...page.next})
@@ -709,7 +709,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       inbox=await excludeAdmitted(background.events)
     }
     if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return handledAdmitted}
-    let batch=routerModelBatch(row,inbox)
+    let batch=routerModelBatch(row,pending?inbox:inbox.slice(0,ROUTER_PROCESSING_WINDOW))
     if(!pending&&isSelfCheck(batch[0])&&startingForeground!==foregroundEpoch)return true
     if(!pending&&acceptFreshBatch&&!acceptFreshBatch(batch[0]))return true
     let packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
@@ -770,9 +770,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
   // One unacknowledged SDK steer at a time; the durable inbox owns overflow.
   function kickSteer(turn){
-    if(!turn?.steerable||turn.finishing||turn.steering||turn.overflow||closed||!handle?.session.isStreaming||
+    if(!turn?.steerable||turn.finishing||turn.steering||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
-    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
+    const remaining=ROUTER_PROCESSING_WINDOW-turn.inputs.reduce((count,input)=>count+input.batch.length,0)
+    if(remaining<=0||turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
     const worker=handle, lastPacket=turn.inputs.at(-1).packet.id
     const epoch=inboxEpoch, foregroundAtSelection=foregroundEpoch
     if(turn.steerEpoch===epoch&&turn.steerAfterPacket===lastPacket)return
@@ -801,9 +802,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             if(!canOffer())return
             for(const event of page.events){
               if(event.kind==='router.intake-evidence'||requiresDueFollowUpDisposition(event)||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
+              if(prior.has(event.id)&&!event.reviewedPacketIds?.includes(prior.get(event.id)))continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue
               events.push(event)
-              if(events.length>MAX_STEER_BATCH_SIZE)break pages
+              if(events.length>=remaining)break pages
             }
             cursor=page.next
           }while(cursor)
@@ -811,19 +813,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         }
         if(!events.length||!canOffer())continue
 
-        const eligible=events.filter(event=>!prior.has(event.id)||event.reviewedPacketIds?.includes(prior.get(event.id)))
-        if(!eligible.length)continue
         const row=await adopt(conversationId)
         if(!canOffer())return
-        const first=eligible[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
-        const boundary=eligible.findIndex(event=>!sameLane(event))
-        const cohort=boundary<0?eligible:eligible.slice(0,boundary)
-        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:MAX_STEER_BATCH_SIZE),MAX_STEER_BATCH_SIZE)
+        const first=events[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
+        const boundary=events.findIndex(event=>!sameLane(event))
+        const cohort=boundary<0?events:events.slice(0,boundary)
+        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:remaining),remaining)
         // A foreground arrival during the ledger read must not be hidden by
         // the background packet we just selected. Re-rank with the fresh head.
         if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
         const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
-        turn.overflow=!isUserMessage(first)&&cohort.length>MAX_STEER_BATCH_SIZE
         turn.offeringSteer=true
         turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
         try{
