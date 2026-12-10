@@ -77,7 +77,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   const source=async(sourceId,messageVersion,scheduling=false)=>{
     const value=await query('source.get',{sourceId})
     if(!value||value.groupId!==conversationId||value.version!==messageVersion||value.channel==='internal')refusedRead('ROUTER_SOURCE_FORBIDDEN')
-    if(!scheduling&&!await query('router.source-latest',{conversationId,sourceId,messageVersion}))fail('ROUTER_SOURCE_STALE')
+    if(!scheduling&&!await query('router.source-latest',{conversationId,sourceId,messageVersion}))throw routerPreexecutionFailure('ROUTER_SOURCE_STALE','先回查该消息的最新版本。撤回或已失去授权的内容不要转交；有当前有效补充时按最新原文处理。')
     return value
   }
   const taskMessage=async(args,exec)=>{
@@ -94,14 +94,6 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     const pages=[]
     for(let offset=0;offset<ids.length;offset+=30)pages.push(query('router.batch-events',{conversationId,eventIds:ids.slice(offset,offset+30)}))
     return (await Promise.all(pages)).flat()
-  }
-  const learningSource=async(args,exec)=>{
-    const original=await source(args.sourceId,args.messageVersion)
-    if(original.retracted||original.authorizationRevoked||original.triageHold||original.archiveRestoreHold)fail('ROUTER_SOURCE_STALE')
-    const inbox=await packetEvents((await exec.agent.admission.current())?.messages??[])
-    if(!inbox.some(event=>event.sourceId===original.sourceId&&event.messageVersion===original.version))fail('MEMORY_CURRENT_SOURCE_REQUIRED')
-    await current(exec)
-    return original
   }
   const currentEvents=async actor=>(await packetEvents((await actor.admission.current())?.messages??[])).filter(event=>event.state==='pending'&&!event.sharedHold)
   // A context-only settlement is already silent. Let the Router explicitly
@@ -123,7 +115,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const events=await currentEvents(exec.agent)
       const [event]=events
       if(events.length!==1||event.id!==choice.eventId||event.kind!=='source.message'||!event.directRouter||event.deliveryHold)return
-      await learningSource({sourceId:event.sourceId,messageVersion:event.messageVersion},exec)
+      await taskMessage({sourceId:event.sourceId,messageVersion:event.messageVersion},exec)
       return {id:event.id,kind:event.kind,sourceId:event.sourceId,messageVersion:event.messageVersion}
     }
     try{
@@ -150,7 +142,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
   }
   const sourceArgs=args=>['sourceId','messageVersion','sourceQuote'].some(field=>args[field]!==undefined)
-  const originalMutation=(run,validateSource=learningSource)=>async(args,exec)=>{
+  const originalMutation=(run,validateSource=taskMessage)=>async(args,exec)=>{
     const validate=()=>validateSource(args,exec)
     return run(exec.agent,await validate(),args,validate)
   }
@@ -184,10 +176,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return memoryToolResult(await run(exec.agent,proof,{...args,operationId:residentOperationId(conversationId,args.operationId)},validate,exec))
     }catch(error){exec.signal.throwIfAborted();return memoryToolFailure(error,{fallback:'ROUTER_MAINTENANCE_FAILED'})}
   }
-  async function freshChannelRequest(args,exec,code='ROUTER_CURRENT_FILE_REQUEST_REQUIRED'){
-    const original=await learningSource(args,exec)
-    if(!['im','chat','chat-room'].includes(original.channel)||(await currentEvents(exec.agent)).every(event=>
-      event.kind!=='source.message'||event.state!=='pending'||event.sourceId!==original.sourceId||event.messageVersion!==original.version))fail(code)
+  async function authenticatedChannelRequest(args,exec,code='ROUTER_CURRENT_FILE_REQUEST_REQUIRED'){
+    const original=await taskMessage(args,exec)
+    if(!['im','chat','chat-room'].includes(original.channel))throw routerPreexecutionFailure(code)
     return original
   }
   const latestRouterTask=async (taskId,{selfCheck=false}={})=>{
@@ -416,7 +407,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   const scheduleTiming={at:string,every_seconds:{type:'integer',minimum:60}}
   const scheduleContent={title:{type:'string',minLength:1,maxLength:120},prompt:{type:'string',minLength:1,maxLength:8000}}
   const scheduleAuthority=async(args,exec)=>{
-    const original=await freshChannelRequest(args,exec,'ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
+    const original=await authenticatedChannelRequest(args,exec,'ROUTER_SCHEDULE_AUTHORITY_REQUIRED')
     return {conversationId,generation,actorId:original.actorId,sourceId:original.sourceId,messageVersion:original.version}
   }
   const withScheduleOperation=run=>async(args,exec)=>{
@@ -477,7 +468,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         action:{enum:['check','start','status']},sourceId:string,messageVersion:integer,digest:{type:'string',pattern:'^[a-f0-9]{64}$'},
         taskIds:{type:'array',minItems:1,maxItems:100,uniqueItems:true,items:string}}},
       execute:async(args,exec)=>{
-        const source=await freshChannelRequest(args,exec,'ROUTER_HISTORICAL_REVIEW_SOURCE_REQUIRED')
+        const source=await authenticatedChannelRequest(args,exec,'ROUTER_HISTORICAL_REVIEW_SOURCE_REQUIRED')
         const auth={conversationId,generation,sourceId:source.sourceId,messageVersion:source.version}
         if(args.action==='check')return query('router.historical-review.channel-check',{...auth,taskIds:args.taskIds})
         if(args.action==='status'&&args.digest)return query('router.historical-review.channel-status',{...auth,digest:args.digest})
@@ -503,7 +494,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       description:'目录发送的 Bot 私聊，用确切回执单独 recall，不编辑或补发。收件人或当前已验证的发送账号本人可用 resident_reply_query.directoryDirect 定位回执；发错人时，从原请求核实准确送达回执后直接撤回，不找误收的人代操作。不需要补发时用 recall 单独撤回原消息，不填 text 或收件人；工具返回 recalled 是同一笔已核验的撤回结果。按当前原作者的交办纠正 Night Bot 已送达的渠道文字。小的数字或措辞错误用 edit，保留原消息和受众，不另发；发错人、发错群或实质内容错误用 recall-and-resend，只有撤回确认后才安排重发。notificationId 用当前上下文或 resident_reply_query 找到的原回复通知编号，也可用已知的渠道 messageId，二选一；不要向用户索要内部编号，不猜 ID；重发目标是当前已认证的渠道，recipientActorIds 只用当前会话受信成员。text 填改后全文，不写 @ 占位符，渠道负责处理。返回 replacement-queued 不等于送达。不要再另发一条更正或重复撤回；确认未知时先核对原消息。',
       parameters:{type:'object',additionalProperties:false,required:['sourceId','messageVersion','action'],properties:{sourceId:string,messageVersion:integer,notificationId:string,messageId:string,action:{enum:['edit','recall','recall-and-resend']},text:replyText,recipientActorIds:strings}},
       execute:async(args,exec)=>{
-        const validate=()=>learningSource(args,exec)
+        const validate=()=>taskMessage(args,exec)
         return correctMessage({...args,generation,source:await validate()},exec,validate)
       }}]:[],
     {name:'resident_operator_reply',description:'回复当前 Web 操作者消息，只写入本 Router 的网页记录，不发送到外部渠道。eventId 必须来自当前 operator.message；每条消息仅冻结一次回复；已有回复时返回原正文，不替换。随后结清该事件。',parameters:{type:'object',additionalProperties:false,required:['eventId','text'],properties:{eventId:string,text:replyText}},execute:(args,exec)=>command('router.operator.reply',{conversationId,generation,...args},residentOperationId(conversationId,JSON.stringify(['operator-reply',generation,args.eventId,args.text])))},
@@ -528,13 +519,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         }
       }
       if(args.historyEventId!==undefined){
-        const event=(await currentEvents(exec.agent)).find(row=>row.id===args.historyEventId&&row.kind==='router.lookup.completed'
+        const event=(await query('router.batch-events',{conversationId,eventIds:[args.historyEventId]})).find(row=>row.id===args.historyEventId&&row.state==='pending'&&!row.sharedHold&&row.kind==='router.lookup.completed'
           &&row.lookupResult?.sourceId===args.sourceId&&row.lookupResult?.messageVersion===args.messageVersion)
         if(!event||args.taskIds?.length!==1||args.lookupFocus!==undefined||args.arrangement!==undefined)fail('ROUTER_LOOKUP_HISTORY_SCOPE')
         await current(exec)
         return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,JSON.stringify(['lookup-history',event.id,args.taskIds[0]]))})
       }
-      await learningSource(args,exec);if(!args.arrangement&&!args.taskIds?.length)fail('ROUTER_LOOKUP_TASK_IDS_REQUIRED')
+      await taskMessage(args,exec);if(!args.arrangement&&!args.taskIds?.length)fail('ROUTER_LOOKUP_TASK_IDS_REQUIRED')
       return startLookup({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
     }},
     {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 resident_task_lookup_async 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查原发起人的任务，包含已关闭等历史状态；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
@@ -602,7 +593,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       directoryDirect:{type:'object',additionalProperties:false,required:['sourceId','messageVersion'],properties:{sourceId:string,messageVersion:integer,notificationId:string,messageId:string,recipient:{type:'string',minLength:1,maxLength:160},offset:{type:'integer',minimum:0,maximum:10000},keyword:{type:'string',minLength:1,maxLength:160},limit:{type:'integer',minimum:1,maximum:10}}}}},execute:async(args,exec)=>{
       if(args.connectedRecall){
         if(!correctMessage?.lookupConnectedRecall||Object.keys(args).length!==1)fail('ROUTER_REPLY_QUERY_INVALID')
-        const selection=args.connectedRecall,original=await learningSource(selection,exec)
+        const selection=args.connectedRecall,original=await taskMessage(selection,exec)
         const result=await correctMessage.lookupConnectedRecall({...selection,source:original})
         await current(exec)
         return result
@@ -611,7 +602,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(!correctMessage?.lookupDirectReceipt||Object.keys(args).length!==1)fail('ROUTER_REPLY_QUERY_INVALID')
         const selection=args.directoryDirect
         if(selection.keyword!==undefined&&(selection.notificationId!==undefined||selection.messageId!==undefined))fail('ROUTER_REPLY_QUERY_INVALID')
-        const original=await learningSource(selection,exec)
+        const original=await taskMessage(selection,exec)
         const result=await correctMessage.lookupDirectReceipt({...selection,source:original})
         await current(exec)
         return result??{rows:[]}
@@ -698,7 +689,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         args={...args,sourceId:original.sourceId,messageVersion:original.version,useCurrentTask:true,selfCheck:{eventId:check.eventId,taskId:check.taskId,...check.progressReassessment===true?{progressReassessment:true}:{}}}
       }else{
         if(args.sourceId===undefined||args.messageVersion===undefined)fail('ROUTER_ARGUMENT_INVALID')
-        original=args.reusableObjective===undefined&&args.relatedSubject===undefined?await source(args.sourceId,args.messageVersion,true):await learningSource(args,exec)
+        original=args.reusableObjective===undefined&&args.relatedSubject===undefined?await source(args.sourceId,args.messageVersion,true):await taskMessage(args,exec)
       }
       if(original.routeReceipt?.kind==='router')await source(args.sourceId,args.messageVersion)
       const admittedTasks=args.tasks.map(task=>task.internalReviewOf?
@@ -715,7 +706,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const retryBoundSource=args.retryUnavailable===true&&args.saveOriginal!==true&&args.sourceId===args.requestSourceId
           &&args.messageVersion===args.requestMessageVersion
         if(retryBoundSource)await taskMessage(request,exec)
-        else await learningSource(request,exec)
+        else await taskMessage(request,exec)
         exec.signal.throwIfAborted()
         return submitMaterials({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
       }},
@@ -951,7 +942,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           const messages=(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message')
           if(messages.length!==1)fail('MEMORY_PERSONAL_SOURCE_AMBIGUOUS')
           const [event]=messages
-          return learningSource({sourceId:event.sourceId,messageVersion:event.messageVersion},exec)
+          return taskMessage({sourceId:event.sourceId,messageVersion:event.messageVersion},exec)
         }
         const original=await person(),request=explicitPersonalMemoryArgs(original,args)
         return memoryToolResult(await memory.mutateChannelSource(exec.agent,original,{...request,action:'remember'},async()=>{
@@ -1157,8 +1148,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     const inspections=admittedEvents.filter(selfCheckEvent)
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
-    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&!admittedEvents.some(event=>
-      event.kind==='source.message'&&!event.deliveryHold&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion))){
+    if(inspection&&tool.name==='resident_task_plan'&&!args.selfCheck&&args.sourceId!==undefined)await taskMessage(args,exec)
+    if(tool.name==='resident_task_plan'&&(args.selfCheck||inspection&&args.sourceId===undefined)){
       if(!inspection||args.selfCheck?.eventId!==inspection.id||!inspection.selfCheck.taskIds.includes(args.selfCheck.taskId))
         throw routerPreexecutionFailure('ROUTER_SELF_CHECK_PLAN_SCOPE')
       const [requested]=args.tasks
@@ -1175,8 +1166,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&args.selfCheckEventId===undefined&&args.externalProgressEventId===undefined&&args.continuationOutcomeId===undefined&&args.watchId===undefined
       ||tool.name==='resident_router_reply'&&args.replyPurpose==='direct-answer'
       &&args.selfCheckEventId===undefined&&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.teamReview)
-      &&admittedEvents.some(event=>event.kind==='source.message'&&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
-        &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion)
+      &&args.sourceId!==undefined&&args.messageVersion!==undefined
     if(inspection&&!ordinarySourceOperation){
       if(!admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
         &&['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
@@ -1236,11 +1226,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           // not a retry of the held request. The transaction rechecks the
           // source and all revisions before replacing anything.
           if(tool.name==='resident_task_action'&&args.kind==='arrange'&&args.sourceId!==undefined){
-            await freshChannelRequest(args,exec,'ROUTER_CURRENT_ARRANGEMENT_REQUEST_REQUIRED')
+            await authenticatedChannelRequest(args,exec,'ROUTER_CURRENT_ARRANGEMENT_REQUEST_REQUIRED')
           }else{
             const fileRequest=tool.name==='resident_router_reply'&&args.taskDelivery?.reportedFiles
             if(!fileRequest||!relevant.length||!binding.independentFileEffect)refuse()
-            await freshChannelRequest(args,exec)
+            await authenticatedChannelRequest(args,exec)
             for(const rotation of relevant){
               if(!await binding.independentFileEffect(rotation,tool.name,args,exec.signal))refuse()
             }
