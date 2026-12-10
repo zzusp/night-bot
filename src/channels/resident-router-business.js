@@ -939,6 +939,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const persistMemory=async(args,exec)=>{
         if(args.personal!==true)return persist(args,exec)
         const person=async()=>{
+          if(args.personalSource)return taskMessage(args.personalSource,exec)
           const messages=(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message')
           if(messages.length!==1)fail('MEMORY_PERSONAL_SOURCE_AMBIGUOUS')
           const [event]=messages

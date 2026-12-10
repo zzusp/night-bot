@@ -32,7 +32,7 @@ function parseBody(input){
  return {content,text:checkedMemoryContent(content)}
 }
 
-/** Caller must first resolve and revalidate one authenticated current user source. */
+/** Caller must first resolve and revalidate one authenticated user source. */
 export function explicitPersonalMemoryArgs(original,args){
  const quote=original?.text?.trim()
  if(!quote||!original.actorId||!original.sourceId||!Number.isSafeInteger(original.version)||original.version<1)throw failure('MEMORY_CHANNEL_SOURCE_INVALID')
@@ -47,13 +47,18 @@ export function explicitPersonalMemoryArgs(original,args){
 export function routerMemoryMutations(memory,persist,{sharedOnly=false}={}){
  const make=(name,factory)=>{
  const parameters=JSON.parse(JSON.stringify(factory(process.cwd()).parameters))
+ if(name==='write'&&!sharedOnly)parameters.properties.personalSource={
+  type:'object',additionalProperties:false,required:['sourceId','messageVersion'],
+  properties:{sourceId:{type:'string'},messageVersion:{type:'integer',minimum:1}},
+  description:'Exact valid source of a new personal memory. It need not be from the current turn.'
+ }
  if(name==='edit'){
   parameters.properties.indexSummary={type:'string',minLength:1,maxLength:240,description:'One-line category index summary for the linked entry. Omit edits to change only the summary.'}
   parameters.required=parameters.required.filter(key=>key!=='edits')
  }
  return {
   name,description:sharedOnly?(name==='write'?'Save verified shared experience under memory/categories/<topic>/entries/<key>.md using Summary:, **Why:** and **How to apply:**, optionally followed by **Clues:** for where to find or verify details. The index updates automatically.':'Edit the linked shared memory. To revise an existing custom index summary, supply indexSummary on the linked entry instead of editing index.md.'):name==='write'
-   ?'Write the Markdown body of a memory, preserving Summary:, **Why:** and **How to apply:**, with optional final **Clues:** for source links, identifiers or search terms. Use a linked path when updating and memory/categories/<topic>/entries/<key>.md for a new shared entry. Start a new personal entry with <!-- memory: personal --> on its own first line; it binds to the current speaker. Indexes update automatically.'
+   ?'Write the Markdown body of a memory, preserving Summary:, **Why:** and **How to apply:**, with optional final **Clues:** for source links, identifiers or search terms. Use a linked path when updating and memory/categories/<topic>/entries/<key>.md for a new shared entry. Start a new personal entry with <!-- memory: personal --> on its own first line; use personalSource to bind it to the author of an earlier valid message. Indexes update automatically.'
    :'Edit a linked memory Markdown body by exact text replacement. To revise an existing custom index summary, supply indexSummary on the linked entry instead of editing index.md. The original source is retained. To forget an entry, append <!-- memory: forget --> as its own final paragraph without changing its body.',
   parameters,
   output:{schema:{type:'object',required:['text'],properties:{text:{type:'string'}},additionalProperties:false},render:(_args,value)=>[{type:'text',text:value.text}]},
@@ -104,12 +109,12 @@ export function routerMemoryMutations(memory,persist,{sharedOnly=false}={}){
       const content=forget?undefined:parseBody(personal?markdown.slice(personalMarker.length).trimStart():markdown)
       if(forget&&indexSummary!==undefined)throw failure('MEMORY_FORGET_MARKER_INVALID')
       if(!forget&&prior?.text===content.text&&indexSummary===undefined)return
-      await save({decision:forget?'delete':'update',...content?{content:content.content}:{},...personal?{personal:true}:{},...indexSummary===undefined?{}:{indexSummary}})
+      await save({decision:forget?'delete':'update',...content?{content:content.content}:{},...personal?{personal:true,personalSource:args.personalSource}:{},...indexSummary===undefined?{}:{indexSummary}})
       changed=true;forgotten=forget
      }
     }
     let result
-    try{const {indexSummary:_indexSummary,...nativeArgs}=args;result=await factory(process.cwd(),{operations}).execute(exec.callId,{...nativeArgs,path:token},exec.signal,undefined,{cwd:process.cwd(),model:exec.agent.piSession.model})}
+    try{const {indexSummary:_indexSummary,personalSource:_personalSource,...nativeArgs}=args;result=await factory(process.cwd(),{operations}).execute(exec.callId,{...nativeArgs,path:token},exec.signal,undefined,{cwd:process.cwd(),model:exec.agent.piSession.model})}
     catch(cause){
      if(changed)throw reportToolEffect(Object.assign(failure('MEMORY_WRITE_UNCONFIRMED'),{cause,committed:true}),'confirmed')
      throw cause
