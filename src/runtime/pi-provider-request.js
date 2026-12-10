@@ -33,7 +33,25 @@ export function estimateProviderInput(context){
  return tokens
 }
 
-export function providerRequestDiagnostics(model,options,log){
+async function countAnthropicInput(model,input,init,payload,fetch){
+ try{
+  const url=new URL(input instanceof Request?input.url:input),base=new URL(model.baseUrl)
+  if(url.origin!==base.origin||url.username||url.password||!url.pathname.endsWith('/messages'))return
+  url.pathname+='/count_tokens'
+  const {model:id,messages,system,tools,tool_choice,thinking,output_config,context_management,mcp_servers}=payload
+  const headers=new Headers(init.headers)
+  headers.delete('content-length')
+  headers.delete('x-night-request-id')
+  const timeout=AbortSignal.timeout(4000),signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout
+  const response=await fetch(url,{method:'POST',headers,redirect:'error',signal,
+   body:JSON.stringify({model:id,messages,system,tools,tool_choice,thinking,output_config,context_management,mcp_servers})})
+  if(!response.ok){await response.body?.cancel();return}
+  const {input_tokens}=await response.json()
+  if(Number.isSafeInteger(input_tokens)&&input_tokens>0)return input_tokens
+ }catch{}
+}
+
+export function providerRequestDiagnostics(model,options,log,{countInput=false,inputWatermark,onCount}={}){
  const requestId=randomUUID(),started=performance.now()
  let attempts=0,status,upstreamRequestId,code,stage='provider-setup',firstOutput=false
  const capture=response=>{
@@ -43,19 +61,34 @@ export function providerRequestDiagnostics(model,options,log){
   upstreamRequestId=safeId(get('x-request-id'))??safeId(get('request-id'))
   stage='response-headers'
  }
- let requestShape
+ let requestShape,countedInputTokens,countedAt,localRejection
  const fetch=async(...args)=>{
-  attempts++;status=undefined;upstreamRequestId=undefined;code=undefined;stage='awaiting-http-response'
+  status=undefined;upstreamRequestId=undefined;code=undefined;stage='awaiting-http-response'
   requestShape=undefined
-  const body=args[1]?.body
+  const body=args[1]?.body,send=options.fetch??globalThis.fetch
   if(model.api==='anthropic-messages'&&typeof body==='string'){
    try{
-    const {messages,system,tools}=JSON.parse(body)
+    const payload=JSON.parse(body),{messages,system,tools}=payload
     const bytes=value=>value===undefined?0:Buffer.byteLength(JSON.stringify(value))
     if(Array.isArray(messages))requestShape={bodyBytes:Buffer.byteLength(body),messageCount:messages.length,messagesBytes:bytes(messages),systemBytes:bytes(system),toolsBytes:bytes(tools)}
+    if(countInput&&requestShape?.bodyBytes>=Math.max(256*1024,model.contextWindow)){
+     countedInputTokens=await countAnthropicInput(model,args[0],args[1],payload,send)
+     if(countedInputTokens){
+      countedAt=new Date().toISOString();onCount?.({countedInputTokens,countedAt})
+      const limit=inputWatermark??model.contextWindow
+      if(countedInputTokens>=limit){
+       stage='before-dispatch'
+       localRejection=Response.json({type:'error',error:{type:'invalid_request_error',message:
+        `Model context window exceeded before dispatch: counted input ${countedInputTokens} tokens, input watermark ${limit} tokens.`}}, {status:400})
+       return localRejection
+      }
+     }
+    }
    }catch{}
   }
-  try{const response=await (options.fetch??globalThis.fetch)(...args);capture(response);return response}
+  args[1]?.signal?.throwIfAborted()
+  attempts++
+  try{const response=await send(...args);capture(response);return response}
   catch(error){code=networkCode(error);throw error}
  }
  const supported=httpApis.has(model.api)
@@ -63,11 +96,12 @@ export function providerRequestDiagnostics(model,options,log){
  const details=extra=>({
   ...identifiers(),...safeId(options.sessionId)?{sessionId:options.sessionId}:{},
   provider:model.provider,model:model.id,api:model.api,stage,elapsedMs:Math.round((performance.now()-started)*10)/10,
-  ...supported?{httpAttempts:attempts}:{},...code?{transportCode:code}:{},...extra,
+  ...supported?{httpAttempts:attempts}:{},...code?{transportCode:code}:{},
+  ...countedInputTokens?{countedInputTokens,...localRejection?{inputWatermark:inputWatermark??model.contextWindow}:{}}:{},...extra,
  })
  return {
   requestId,identifiers,
-  options:{...supported?{fetch}:{},onResponse:async(response,current)=>{capture(response);return options.onResponse?.(response,current)}},
+  options:{...supported?{fetch}:{},onResponse:async(response,current)=>{if(response!==localRejection)capture(response);return options.onResponse?.(response,current)}},
   preflight(){stage='before-dispatch'},
   async *observe(source,{idleExpired,externallyAborted}){
    for await(const event of source){
@@ -91,12 +125,12 @@ export function providerRequestDiagnostics(model,options,log){
      }
      const usage=result?.usage
      const inputTokens=['input','cacheRead','cacheWrite'].reduce((sum,key)=>sum+(Number.isSafeInteger(usage?.[key])&&usage[key]>=0?usage[key]:0),0)
-     return {requestShape,...inputTokens>0?{inputTokens}:{}}
+     return {requestShape,countedInputTokens,countedAt,...inputTokens>0?{inputTokens}:{}}
     }
     const overflow=result.errorMessage?.match(/prompt is too long: (\d+) tokens > (\d+) maximum/i)
-    const record=details({firstOutput,failureCode:classifyPiFailure(result,model.contextWindow)?.code,...overflow?{requestShape,upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{},...extra})
+    const record=details({firstOutput,failureCode:classifyPiFailure(result,model.contextWindow)?.code,...localRejection?{requestShape}:{},...overflow?{requestShape,upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{},...extra})
     log?.('NIGHT_MODEL_REQUEST_FAILED '+JSON.stringify(record))
-    return {requestShape,...overflow?{upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{}}
+    return {requestShape,countedInputTokens,countedAt,...overflow?{upstreamInputTokens:Number(overflow[1]),upstreamInputLimit:Number(overflow[2])}:{}}
    }catch{}
   },
  }

@@ -92,15 +92,18 @@ export class OfficialPiModelRuntime {
   }:keyAuth?{...keyAuth,...keyAuth.check?{check:input=>keyAuth.check({...input,ctx:authContext})}:{},resolve:input=>keyAuth.resolve({...input,ctx:authContext})}:undefined
   const auth={...provider.auth,...apiKey?{apiKey:{...apiKey,...apiKey.check?{check:input=>this.#track(()=>apiKey.check({...input,signal:this.#signal(input.signal)}))}:{},resolve:input=>this.#track(()=>apiKey.resolve({...input,signal:this.#signal(input.signal)}))}}:{}}
   if(auth.oauth){const oauth=auth.oauth;auth.oauth={...oauth,refresh:(credential,signal)=>this.#track(()=>oauth.refresh(credential,this.#signal(signal))),login:(interaction,options)=>this.#track(()=>oauth.login({...interaction,signal:this.#signal(interaction.signal)},options))}}
-  const dispatch=(method,model,context,{onRequestDiagnostics,onContextMeasurement,...options}={})=>{
+  const dispatch=(method,model,context,{onRequestDiagnostics,onContextMeasurement,providerInputWatermark,...options}={})=>{
    const current=this.profiles().get(profile.provider)
    const canonical=current?.models.find(candidate=>candidate.id===model.id)
    const endpointBound=profile.apiKeyEnv!==undefined||!provider.auth.oauth
    if(current!==profile || !canonical || ['api','contextWindow','maxTokens'].some(key=>canonical[key]!==model[key]) || !isDeepStrictEqual(canonical.compat,model.compat) || !isDeepStrictEqual(canonical.thinkingLevelMap,model.thinkingLevelMap) || endpointBound&&canonical.baseUrl!==model.baseUrl)return lazyStream(model,async()=>fail('OFFICIAL_MODEL_ROUTE_CHANGED','Provider configuration changed; resolve the model again'))
    const controller=new AbortController(),signal=AbortSignal.any([this.#lifetime.signal,controller.signal,...options.signal?[options.signal]:[]])
-   const diagnostics=providerRequestDiagnostics(model,options,message=>process.stderr.write(message+'\n'))
    let timer,budget,estimatedInputTokens
    const measure=sample=>{try{onContextMeasurement?.(sample)}catch{/* Measurement cannot interrupt a request. */}}
+   const diagnostics=providerRequestDiagnostics(model,options,message=>process.stderr.write(message+'\n'),{
+    countInput:!!onContextMeasurement,inputWatermark:providerInputWatermark,
+    onCount:sample=>measure({phase:'count',requestId:diagnostics.requestId,...sample}),
+   })
    const touch=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(Object.assign(new Error('Official provider stream idle timeout'),{code:'STREAM_IDLE_TIMEOUT'})),profile.streamIdleTimeoutMs);timer.unref?.()}
    const knobs=Object.fromEntries(['thinkingBudgets','cacheRetention','transport','timeoutMs','websocketConnectTimeoutMs'].filter(key=>profile[key]!==undefined).map(key=>[key,profile[key]]))
    const headers=new Headers(profile.headers),suppressed={}

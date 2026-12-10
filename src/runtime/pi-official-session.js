@@ -76,7 +76,9 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
    // Pi clamps output to its remaining context budget before dispatch. A lower
    // application cap may reduce that value, but must never increase it again.
    const maxTokens=configured.maxTokens===undefined?options?.maxTokens:Math.min(configured.maxTokens,options?.maxTokens??configured.maxTokens)
-   return stream(model,request,{...options,...configured,...maxTokens===undefined?{}:{maxTokens},...onContextMeasurement?{onContextMeasurement}:{}})
+   const compaction=onContextMeasurement&&session.settingsManager.getCompactionSettings(model)
+   const providerInputWatermark=compaction?.enabled?model.contextWindow-compaction.reserveTokens:undefined
+   return stream(model,request,{...options,...configured,...maxTokens===undefined?{}:{maxTokens},...onContextMeasurement?{onContextMeasurement,providerInputWatermark}:{}})
   }
   durability=bindOfficialDurability({session,store,tools,measurePhase,beforeStoreClose:()=>beforeStoreClose?.(actor),beforeRequest:async(...args)=>{if(failure)throw failure;await beforeRequest?.(actor,...args);if(imageBudget?.failure)throw imageBudget.failure
     if(bridge.policyFailure)throw bridge.policyFailure}})
