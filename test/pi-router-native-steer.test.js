@@ -283,10 +283,11 @@ test('a provider outage does not re-admit an already failed Router message',{tim
  const previouslyReviewed=await h.query('router.held-review.next',{conversationId:scope,eventId:held[0].id})
  await h.store.command({kind:'router.held-review.record',id:'fixture-previous-provider-failure',args:{
    conversationId:scope,generation:held[0].sharedHold.generation,eventId:held[0].id,sourceId:previouslyReviewed.source.sourceId,
-   messageVersion:previouslyReviewed.source.version,handoffId:previouslyReviewed.handoffId,reviewCount:0,decision:'no-decision'}})
+   messageVersion:previouslyReviewed.source.version,handoffId:previouslyReviewed.handoffId,reviewCount:0,decision:'defer'}})
  healthy=true
  await h.receive(channelMessage('outage-recovered'))
  await h.service.whenIdle()
  assert.equal(await h.query('router.inbox-count',{conversationId:scope}),0)
+ assert.equal(reviews,0,'provable technical recovery does not require a model review')
  assert.deepEqual(held.map(row=>admissions(row.id)),[2,2,2])
 })

@@ -531,6 +531,29 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return true
   }
 
+  async function recoverModelFailure(row){
+    const excluded=[]
+    let native
+    for(;;){
+      const candidate=await query('router.held-review.next',{conversationId:row.id,technicalModelRecovery:true,excludeEventIds:excluded})
+      if(!candidate)return false
+      const {row:event,source,evidence,handoffId,mayRelease,reviewCount}=candidate
+      const hold=event.sharedHold
+      const scope={conversationId:row.id,generation:row.generation,eventId:event.id,packetId:hold.packetId}
+      if(hold.generation===row.generation&&mayRelease&&!evidence.tasks.length&&!evidence.replies.length){
+        native??=await readRouterProof().catch(()=>null)
+        if(!native)return false
+        if(failedRouterPacket(native,scope,{includeAborted:true})&&[scope.packetId,...event.reviewedPacketIds??[]].every(packetId=>
+          noEffectRouterPacket(native,{...scope,packetId})===packetId)){
+          const receipt=await command('router.held-review.record',{...scope,sourceId:source.sourceId,messageVersion:source.version,
+            handoffId,reviewCount,decision:'continue',noEffect:true,noEffectPacketId:scope.packetId,technicalModelRecovery:true})
+          return receipt.replayed!==true
+        }
+      }
+      excluded.push(event.id)
+    }
+  }
+
   async function reconcileAssessedOutcome(row,event){
     if(!outcomeAssessment||event.assessmentNeedsDisposition)return false
     const effectId=event.assessmentNotificationId??event.assessmentActionReceipt
@@ -641,24 +664,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground'})
       inbox=page.events
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
+    if(!pending&&!modelUnavailable&&!inbox.some(isInteractive)&&await recoverModelFailure(row))return true
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
-      let candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
-      if(!candidate&&!pending&&!modelUnavailable){
-        const excluded=[]
-        let native
-        for(;;){
-          const retry=await query('router.held-review.next',{conversationId,retryNoDecision:true,excludeEventIds:excluded})
-          if(!retry)break
-          const {id,sharedHold}=retry.row
-          native??=await readRouterProof().catch(()=>null)
-          const scope={conversationId,generation:row.generation,eventId:id,packetId:sharedHold.packetId}
-          if(!native)break
-          if(scope.packetId&&sharedHold.generation===row.generation&&retry.mayRelease&&!retry.evidence.tasks.length&&!retry.evidence.replies.length
-            &&failedRouterPacket(native,scope)&&noEffectRouterPacket(native,scope)===scope.packetId){candidate=retry;break}
-          excluded.push(id)
-        }
-      }
+      const candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
       const latest=!pending&&candidate?.row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION
         ?latestRouterInput(owner.session.sessionManager):undefined
       if(modelUnavailable&&!pending&&candidate){
