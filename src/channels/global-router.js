@@ -176,10 +176,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           if(current!==turn)throw fail('ROUTER_SCOPE_REQUIRED')
           return result
         },
-        compactedRouterRecall:async actor=>{
+        compactedRouterRecall:async (actor,{includeWork})=>{
           const turn=await assertCurrent(actor)
           const [work,contacts]=await Promise.allSettled([
-            query('router.compacted-work',{conversationId:turn.row.id,eventIds:turn.packet.source.eventIds}),
+            includeWork?query('router.compacted-work',{conversationId:turn.row.id,eventIds:turn.packet.source.eventIds}):undefined,
             routerContactFiles(ctx.get('runtimePaths')).readIndex(),
           ])
           if(current!==turn)return {}
