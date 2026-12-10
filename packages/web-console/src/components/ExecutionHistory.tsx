@@ -19,7 +19,8 @@ const HistoryMessageList = memo(MessageList);
 
 // 聊天与任务共用连续执行流、提交等待和版本冲突处理。
 export function ExecutionHistory({ endpoint, router = false, sessionKind, commitStatusTarget, status, taskTitle, taskState, controlsTarget, conclusion, conclusionDuration, tokenTarget, taskError, taskRetry, refreshAfterInput, inputPreviews, onInputsRecorded }: { refreshAfterInput?: string; inputPreviews?: Message[]; onInputsRecorded?: (requestIds: Set<string>) => void; tokenTarget?: HTMLElement | null; taskError?: Error | null; taskRetry?: () => void; conclusionDuration?: string | null; conclusion?: string | null; taskTitle?: string; taskState?: string; endpoint: string; router?: boolean; sessionKind?: 'router'; commitStatusTarget?: HTMLElement | null; status?: string; controlsTarget?: HTMLElement | null }) {
-  const query = useExecutionStream(endpoint);
+  const routerPage = sessionKind === 'router';
+  const query = useExecutionStream(endpoint, routerPage ? 30 : undefined);
   const [focusRecord, setFocusRecord] = useState<{id: string; version: number; scope: string}>();
   const forbidden = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const [denied, setDenied] = useState(false);
@@ -87,8 +88,8 @@ export function ExecutionHistory({ endpoint, router = false, sessionKind, commit
   const revision = query.data?.revision;
   const history = useMemo(() => revision ? {endpoint, revision, onRecover: recoverBody} : undefined, [endpoint, revision, recoverBody]);
   const hasEarlier = !!query.data?.before, hasError = !!query.error;
-  const older = useMemo(() => ({hasMore:hasEarlier, loading:query.loadingOlder, error:query.olderError, disabled:hasError, onLoad:query.loadOlder}),
-    [hasEarlier, query.loadingOlder, query.olderError, hasError, query.loadOlder]);
+  const older = useMemo(() => ({hasMore:hasEarlier, loading:query.loadingOlder, error:query.olderError, disabled:hasError, onLoad:query.loadOlder, manual:routerPage}),
+    [hasEarlier, query.loadingOlder, query.olderError, hasError, query.loadOlder, routerPage]);
   const footerVersion = !hasError && !query.committing && !query.data?.live?.active ? conclusion : null;
   const hasConclusion = !!footerVersion && !localInputs.length && query.data?.status === 'ready';
   // Result messages already carry each committed conclusion, including long paged bodies.

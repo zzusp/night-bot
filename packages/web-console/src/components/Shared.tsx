@@ -410,7 +410,7 @@ function ToolActivityGroup({ tools, history, compact = false, anchorId, disclosu
     <div className="execution-tool-group-items">{tools.map(item => <ToolActivity key={item.id} item={item} history={history} compact={compact} disclosures={disclosures} onRecordUnavailable={onRecordUnavailable} />)}</div>
   </details>;
 }
-type OlderHistory = {hasMore: boolean; loading: boolean; error: Error | null; disabled: boolean; onLoad: () => void};
+type OlderHistory = {hasMore: boolean; loading: boolean; error: Error | null; disabled: boolean; onLoad: () => void; manual?: boolean};
 function LiveElapsed({startedAt, label}: {startedAt?: string; label?: string}) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { if (!startedAt) return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [startedAt]);
@@ -504,6 +504,7 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
   const compact = presentation === 'execution';
   const ref = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const previousScroll = useRef(0);
   const [showLatest, setShowLatest] = useState(false);
   const items = useMemo(() => compact ? [] : executionItems(messages), [messages, compact]);
   const turnKeys = useRef(new Map<string, string>());
@@ -604,8 +605,8 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
     const element = ref.current;
     // Collapsed tool runs can turn 200 records into only a few lines. Fill the
     // viewport with older history rather than leaving a nearly empty reader.
-    if (element && element.scrollHeight <= element.clientHeight + 120) loadOlder();
-  }, [signature, older?.loading, older?.hasMore, older?.disabled]);
+    if (!older?.manual && element && element.scrollHeight <= element.clientHeight + 120) loadOlder();
+  }, [signature, older?.loading, older?.hasMore, older?.disabled, older?.manual]);
   useEffect(() => {
     const element = ref.current;
     if (!compact || !element) return;
@@ -635,11 +636,11 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
     const changed = () => {
       following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
       setShowLatest(!following.current); captureAnchor();
-      if (element.scrollHeight <= element.clientHeight + 120) loadOlder();
+      if (!older?.manual && element.scrollHeight <= element.clientHeight + 120) loadOlder();
     };
     element.addEventListener('toggle', changed, true);
     return () => element.removeEventListener('toggle', changed, true);
-  }, [compact, older?.loading, older?.hasMore, older?.error, older?.disabled]);
+  }, [compact, older?.loading, older?.hasMore, older?.error, older?.disabled, older?.manual]);
   useLayoutEffect(() => {
     if (!focusRecord || !ref.current) return;
     const list = ref.current;
@@ -685,13 +686,18 @@ export function MessageList({ messages, pending, empty, footer, footerVersion, u
   };
   const hasDisplayMessages = messages.some(message => message.kind !== 'router-packet-boundary');
   return <div className={`transcript-wrap${compact ? ' execution-transcript' : ''}`}><div className="transcript" ref={ref} onWheel={cancelRestore} onTouchStart={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onScroll={() => {
+    const el = ref.current!;
+    const movedUp = el.scrollTop < previousScroll.current;
+    previousScroll.current = el.scrollTop;
     if (restoring.current) return;
-    const el = ref.current!; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < (compact ? 60 : 90); setShowLatest(!following.current);
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < (compact ? 60 : 90); setShowLatest(!following.current);
     captureAnchor();
-    if (el.scrollTop < 160) loadOlder();
+    if (el.scrollTop < 160 && (!older?.manual || movedUp)) loadOlder();
   }} role="region" aria-label="消息记录" tabIndex={0}>
     <div className={`message-column${hasDisplayMessages || live?.active || footer ? '' : ' is-empty'}`}>
-      {older && hasDisplayMessages && <div className="execution-history-start" role="status">{older.error ? <Notice error={older.error} onRetry={older.onLoad} /> : older.loading ? '正在载入更早记录…' : older.hasMore ? '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
+      {older && hasDisplayMessages && <div className="execution-history-start" role="status">{older.error ? <Notice error={older.error} onRetry={older.onLoad} /> : older.loading ? '正在载入更早记录…' : older.hasMore ? older.manual
+        ? <Button variant="ghost" disabled={older.disabled} onClick={() => {following.current = false; captureAnchor(); loadOlder();}}>加载更早记录</Button>
+        : '向上滚动载入更早记录' : '已到当前上下文的开始'}</div>}
       {!hasDisplayMessages ? (live?.active || live?.notice ? null : empty ?? <EmptyState title="暂无消息" />) : (compact ? turns.map(turn => turn.kind === 'standalone'
         ? renderItem(turn.row, turn.row.kind === 'message' ? turn.row.message.id : turn.row.id)
         : <TurnProcess key={`process:${turn.id}`} turn={turn} focusId={focusRecord?.id}>{() => turn.rows.map(row => renderItem(row, row.kind === 'message' ? row.message.id : row.id))}</TurnProcess>)
