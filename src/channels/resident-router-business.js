@@ -939,6 +939,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const persistMemory=async(args,exec)=>{
         if(args.personal!==true)return persist(args,exec)
         const person=async()=>{
+          if(args.personalSource)return taskMessage(args.personalSource,exec)
           const messages=(await currentEvents(exec.agent)).filter(event=>event.kind==='source.message')
           if(messages.length!==1)fail('MEMORY_PERSONAL_SOURCE_AMBIGUOUS')
           const [event]=messages
@@ -1148,8 +1149,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     }
     const inspections=admittedEvents.filter(selfCheckEvent)
     const inspection=inspections.find(event=>event.id===(args.selfCheck?.eventId??args.selfCheckEventId))??inspections[0]
+    const patrolMutations=['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate']
+    const admittedHumanSource=admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
     let pendingOrdinarySource=false
-    if(inspection&&['resident_task_plan','resident_router_reply'].includes(tool.name)&&args.sourceId!==undefined&&args.messageVersion!==undefined){
+    if(inspection&&(['resident_task_plan','resident_router_reply'].includes(tool.name)||!admittedHumanSource&&patrolMutations.includes(tool.name))
+      &&args.sourceId!==undefined&&args.messageVersion!==undefined){
       const matches=event=>event?.kind==='source.message'&&(!event.conversationId||event.conversationId===conversationId)
         &&event.state==='pending'&&!event.deliveryHold&&!event.sharedHold
           &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion
@@ -1176,8 +1180,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       &&args.selfCheckEventId===undefined&&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.teamReview)
       &&(!inspection||pendingOrdinarySource)
     if(inspection&&!ordinarySourceOperation){
-      if(!admittedEvents.some(event=>event.kind==='source.message'&&!event.deliveryHold)
-        &&['platform_schedule_submit','platform_schedule_update','platform_schedule_delete','resident_memory_remember','resident_memory_forget','resident_skill_mutate'].includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
+      if(!pendingOrdinarySource&&!admittedHumanSource
+        &&patrolMutations.includes(tool.name))fail('ROUTER_SELF_CHECK_READ_SCOPE')
       if(tool.name==='resident_router_reply'){
         if((inspections.length>1||args.selfCheckEventId!==undefined)&&args.selfCheckEventId!==inspection.id)throw routerPreexecutionFailure('ROUTER_SELF_CHECK_SCOPE','Use the admitted input for this operation; an unrelated self-check is not a task or reply source.')
         const owner=await query('source.get',{sourceId:args.sourceId})
