@@ -4274,17 +4274,23 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       })
     }
     if(q.kind==='router.held-review.next'){
-      const conversation=conversationOf(q)
-      const candidates=q.eventId===undefined?pendingInbox(conversation.id,false):[read('router_inbox',q.eventId,true)]
+      const globalRecovery=q.technicalModelRecovery===true&&q.conversationId===undefined
+      const scope=globalRecovery?null:conversationOf(q)
+      if(globalRecovery)return rows('router_inbox').filter(row=>row.state==='pending'&&technicalModelRecovery(row))
+        .sort((a,b)=>b.createdAt.localeCompare(a.createdAt))
+        .map(({id,conversationId,sharedHold,reviewedPacketIds})=>({id,conversationId,generation:sharedHold.generation,
+          packetId:sharedHold.packetId,previousPacketIds:reviewedPacketIds}))
+      const candidates=q.eventId===undefined?pendingInbox(scope.id,false):[read('router_inbox',q.eventId,true)]
       for(const row of candidates){
-        if(row?.conversationId!==conversation.id||q.excludeEventIds?.includes(row.id))continue
+        if(row?.conversationId!==scope.id||q.excludeEventIds?.includes(row.id))continue
+        const conversation=scope
         const source=heldSource(row)
         if(!source)continue
         const reviews=row.heldReviews?.filter(review=>review.generation===conversation.generation&&review.handoffId===reviewHoldId(row))??[]
         if(q.technicalModelRecovery===true){
           if(!technicalModelRecovery(row))continue
         }else if(!q.includeReviewed&&reviews.length)continue
-        return {row,source,handoffId:reviewHoldId(row),reviewCount:row.heldReviews?.length??0,evidence:heldEvidence(row),mayRelease:mayReleaseHold(row)}
+        return {row,source,generation:conversation.generation,handoffId:reviewHoldId(row),reviewCount:row.heldReviews?.length??0,evidence:heldEvidence(row),mayRelease:mayReleaseHold(row)}
       }
       return null
     }

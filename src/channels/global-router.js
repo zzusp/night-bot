@@ -128,7 +128,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
   let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,foregroundEpoch=0,inboxEpoch=0,closed=false
-  let modelUnavailable=false
+  let modelUnavailable=false,modelRecoveryDue=false
   let heldOutcomeScan,heldOutcomeRetry,heldOutcomesChecked=false,heldOutcomeDelay=1000
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
@@ -275,7 +275,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const stop=owner.session.subscribe(event=>{
       if(event.type==='message_end'&&event.message?.role==='assistant'){
         if(routerModelUnavailable(event.message)){modelUnavailable=true;turn.steerable=false}
-        else if(['stop','toolUse'].includes(event.message.stopReason)&&event.message.content.length)modelUnavailable=false
+        else if(['stop','toolUse'].includes(event.message.stopReason)&&event.message.content.length){
+          if(modelUnavailable)modelRecoveryDue=true
+          modelUnavailable=false
+        }
       }
       if(event.type==='tool_execution_start')turn.inference=false
       if(event.type==='message_start'&&event.message?.role==='assistant')kickSteer(turn)
@@ -531,26 +534,30 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return true
   }
 
-  async function recoverModelFailure(row){
-    const excluded=[]
-    let native
-    for(;;){
-      const candidate=await query('router.held-review.next',{conversationId:row.id,technicalModelRecovery:true,excludeEventIds:excluded})
-      if(!candidate)return false
+  async function recoverModelFailures(){
+    const choices=await query('router.held-review.next',{technicalModelRecovery:true})
+    if(!choices.length)return
+    const native=await readRouterProof().catch(()=>null)
+    if(!native)return
+    let recovered=0
+    for(const {id,conversationId,generation,packetId,previousPacketIds} of choices){
+      if(recovered===ROUTER_PROCESSING_WINDOW||closed)break
+      const scope={conversationId,generation,eventId:id,packetId}
+      const packets=[packetId,...previousPacketIds??[]]
+      if(!failedRouterPacket(native,scope,{includeAborted:true})
+        ||!packets.some(packetId=>failedRouterPacket(native,{...scope,packetId}))
+        ||!packets.every(packetId=>noEffectRouterPacket(native,{...scope,packetId})===packetId))continue
+      try{ctx.get('channels').assertGroupTarget(conversationId)}catch{continue}
+      const candidate=await query('router.held-review.next',{conversationId,eventId:id,technicalModelRecovery:true})
+      if(!candidate)continue
       const {row:event,source,evidence,handoffId,mayRelease,reviewCount}=candidate
-      const hold=event.sharedHold
-      const scope={conversationId:row.id,generation:row.generation,eventId:event.id,packetId:hold.packetId}
-      if(hold.generation===row.generation&&mayRelease&&!evidence.tasks.length&&!evidence.replies.length){
-        native??=await readRouterProof().catch(()=>null)
-        if(!native)return false
-        if(failedRouterPacket(native,scope,{includeAborted:true})&&[scope.packetId,...event.reviewedPacketIds??[]].every(packetId=>
-          noEffectRouterPacket(native,{...scope,packetId})===packetId)){
-          const receipt=await command('router.held-review.record',{...scope,sourceId:source.sourceId,messageVersion:source.version,
-            handoffId,reviewCount,decision:'continue',noEffect:true,noEffectPacketId:scope.packetId,technicalModelRecovery:true})
-          return receipt.replayed!==true
-        }
+      if(candidate.generation!==generation||event.sharedHold.packetId!==packetId||!mayRelease||evidence.tasks.length||evidence.replies.length)continue
+      const receipt=await command('router.held-review.record',{...scope,sourceId:source.sourceId,messageVersion:source.version,
+        handoffId,reviewCount,decision:'continue',noEffect:true,noEffectPacketId:scope.packetId,technicalModelRecovery:true})
+      if(receipt.replayed!==true){
+        recovered++
+        void schedule(scope.conversationId).catch(cause=>errors.set(scope.conversationId,cause))
       }
-      excluded.push(event.id)
     }
   }
 
@@ -664,7 +671,6 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground'})
       inbox=page.events
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
-    if(!pending&&!modelUnavailable&&!inbox.some(isInteractive)&&await recoverModelFailure(row))return true
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
       const candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
@@ -883,6 +889,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       const checkedHeads=new Map()
       while(requests.size&&!closed){
         await yieldToHost()
+        if(modelRecoveryDue&&!modelUnavailable&&!resumeNext){
+          modelRecoveryDue=false
+          try{
+            await open()
+            if(pendingBusinessInputs(handle.agent).length)modelRecoveryDue=true
+            else await recoverModelFailures()
+          }catch(error){ctx.logger?.warn?.(error.code??'ROUTER_MODEL_RECOVERY_FAILED')}
+        }
         let id=resumeNext,acceptFreshBatch,deferred=false
         resumeNext=undefined
         if(!requests.has(id)){
@@ -1011,6 +1025,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     async whenIdle(){while(runner||operator)await Promise.allSettled([runner,operator].filter(Boolean))},
     async recover({wait=true,restoreIdleRouters=false}={}){
       if(restoreIdleRouters)await open()
+      modelRecoveryDue=true
       const failures=[]
       const ids=await query('router.pending-conversations',{includeFailedReview:true})
       if(restoreIdleRouters){
