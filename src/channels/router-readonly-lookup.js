@@ -1,6 +1,7 @@
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,selfCheckPrompt,selfCheckTaskScope} from './router-self-check.js'
 import {randomUUID} from 'node:crypto'
 import {createLookupConversations} from './lookup-conversation.js'
+import {createControlConversations} from './control-conversation.js'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -62,7 +63,8 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  const submitting=new Set(),lateDrainErrors=[];let closed=false,closing
  const jobs=ctx.get('jobs'),queueOptions={outputLimitBytes:8192,now,setTimer,clearTimer}
  const ordinary=jobs.createDeadlineQueue({...queueOptions,kind:'router-readonly-lookup',label:'Existing task status lookup',concurrency:Infinity,timeoutMs})
- const conversations=createLookupConversations({now,setTimer,clearTimer})
+ const control=createControlConversations({ctx,models})
+ const conversations=createLookupConversations({now,setTimer,clearTimer,retire:control.retire})
  const selfChecks=jobs.createDeadlineQueue({...queueOptions,kind:'router-self-check-review',label:'Router self-check review',concurrency:Infinity,timeoutMs:ROUTER_SELF_CHECK_TIMEOUT_MS})
  const queueFor=lookup=>lookup.selfCheckEventId?selfChecks:ordinary
  const wake=(conversationId,options)=>{void Promise.resolve().then(()=>schedule(conversationId,options)).catch(()=>ctx.logger.warn('ROUTER_LOOKUP_WAKE_FAILED'))}
@@ -295,7 +297,7 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  }
  return {
   read:(kind,args)=>runRead(()=>query(kind,args)),
-  dispatch:(scope,args,act)=>conversations.turn(scope,args,({selection})=>act(selection)),
+  dispatch:(scope,args,prepared,act)=>conversations.turn(scope,args,({sessionId})=>control.deliver(sessionId,prepared,act)),
   discuss:(scope,args,read)=>conversations.turn(scope,args,({selection,focus,earlierFocus})=>runRead(async signal=>{
    const records=await read(selection)
    if(!focus)return records

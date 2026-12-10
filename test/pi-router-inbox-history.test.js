@@ -455,9 +455,18 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const workId='temporary-delegate-work',note='Use verified fixture record R-7'
- let workSession,workRuns=0,lookup
+ let workSession,workRuns=0,lookup,controlPackets=0
  const h=await residentRouterHost(t,async body=>{
    const names=requestTools(body),last=lastTool(body)
+   const control=requestEnvelope(body,'Control request:')
+   if(control){
+     assert.deepEqual(names.filter(name=>name!=='tool_search'),['task_peer_send'])
+     if(last==='task_peer_send')return {text:'Handoff accepted.'}
+     controlPackets++
+     assert.equal(control.taskId,workId)
+     assert.equal(control.text,note)
+     return live?{toolBatch:[call('task_peer_send',control),call('task_peer_send',control)]}:call('task_peer_send',control)
+   }
    if(names.includes('task_result')){
      if(last==='task_result')return {text:'Result recorded.'}
      const input=requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(x=>x?.task?.taskId===workId)
@@ -504,6 +513,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  assert.equal(after.sessionId,before.sessionId)
  assert.equal(after.completion.summary,'Original Work consumed R-7')
  assert.equal(workRuns,2)
+ assert.equal(controlPackets,1)
  const read=h.results.find(row=>row.name==='resident_lookup')?.result
  assert.equal(read?.isError,false,JSON.stringify(read))
  const answer=read.value??JSON.parse(read.content[0].text)
