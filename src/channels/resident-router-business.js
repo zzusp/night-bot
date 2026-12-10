@@ -291,7 +291,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       'incomplete-follow-up':'待推进计划缺少必要字段或实际等待凭证',
       'unavailable-prerequisite':'仍在等待的前置已关闭或失败，当前依赖没有满足；核对原任务，按证据决定是否改用有效前置、登记真实等待或结清。不得把关闭或失败当成依赖成功。',
       'internal-result-not-closed':'原内部复核结果已被 Router 接收，但子任务仍未关闭。核对已处理的原结果。确认无剩余工作时，用 resident_task_close，传本次断点的 eventId 和这个子任务的 taskId；internalResultEventId 只用于核对。不要重跑复核或关闭主任务。',
-      'technical-stop':'原执行会话因明确的执行故障停止。若是内容策略拒绝，结束本次执行；已停止则不用再关。保留原任务、证据与成果，不把任务关单。当次请求被拒不等于整个事项都不能做：用原任务目标和已经核实的产物，找出与被拒操作无依赖、且明确允许的剩余工作，例如核对已存在 PR 的 CI 结果或整理已取得的验收证据。有明确独立工作就交给执行会话，其结果仍归原事项；无需原被拒操作或其输出。换会话、换模型或改写重提被拒工作都不算新的独立工作；不执行被拒操作，也不回放被拒内容。不具备可独立推进的工作时，记录具体缺口和可帮助的负责人，不只复述暂停。人工要求停办仍然有效。repeated=true 表示 Router 处理过上一轮同类断点后又发生，及时经授权渠道通知原交办人或明确能协助的负责人，说清卡点和需要的帮助，登记真实送达。不要用再次改状态代替通知。',
+      'technical-stop':'原执行会话因明确的执行故障停止。若是内容策略拒绝，结束本次执行；已停止则不用再关。保留原任务、证据与成果，不把任务关单。当次请求被拒不等于整个事项都不能做：用原任务目标和已经核实的产物，找出与被拒操作无依赖、且明确允许的剩余工作，例如核对已存在 PR 的 CI 结果或整理已取得的验收证据。若明确可独立核对已有提交、CI 或验收证据，用 resident_task_plan 的 selfCheck 绑定本技术断点 eventId 与原 taskId，创建一个 workRole=investigation、internalReview=true、reportsFinal=false 的内部核查；Host 用只读交接建立新会话，结果关联原任务。不要用普通 resume 或创建重复业务任务。换会话、换模型或改写重提被拒工作都不算新的独立工作；不执行被拒操作，也不回放被拒内容。不具备可独立推进的工作时，记录具体缺口和可帮助的负责人，不只复述暂停。人工要求停办仍然有效。repeated=true 表示 Router 处理过上一轮同类断点后又发生，及时经授权渠道通知原交办人或明确能协助的负责人，说清卡点和需要的帮助，登记真实送达。不要用再次改状态代替通知。',
       'missing-task-disposition':'当前轮次没有交付、关闭或有效跟进记录'
     })[taskStateGap.reason]}))
     if(stateGaps.length)return '账本断点：任务的执行已停，但没有当前交付、关闭或有效跟进记录。原会话实际接手、交付、关闭或有真实凭证的三类跟进才算补齐；只结清提醒不算。缺发送回执时不能算正在等人。断点：'+JSON.stringify(stateGaps)+(stateGaps.some(gap=>gap.previousReminderId)?' 上一条提醒已结清，但原断点还在。重查原任务，按最新证据处置；不要重放旧动作。':'')
@@ -312,7 +312,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         'unbound-prerequisite':'计划登记的是等前置任务，但没有绑定当前版本实际在等的任务。若仍需等，账本要能核对实际前置任务及绑定，不是只在描述里写任务名。'
       }
       const notices=waitGaps.map(({id,taskId,selfCheck:{taskReminder:{waitBindingGap}}})=>({eventId:id,taskId,reason:reasons[waitBindingGap]??'原跟进计划缺少对应账本凭证。'}))
-      return '以下是账本断点，不是到期提醒。旧检查时间不是处置门槛，progressReassessment 只用于到期复查。Router 自己决定怎么处理。原执行会话实际接手、原任务有有效终态，或账本能核对实际等待条件，才算解决。仅结清提醒、提交被拒或完成只读核查都不算。Bot 自己的执行角色不是协助人。到指定时间一类要有明确时间和要执行的动作。断点：'+JSON.stringify(notices)
+      return '以下是账本断点，不是到期提醒。旧检查时间不是处置门槛，progressReassessment 只用于到期复查。明确的技术停工可按对应提示另派独立只读内部核查，不恢复被拒步骤。Router 自己决定怎么处理。原执行会话实际接手、原任务有有效终态，或账本能核对实际等待条件，才算解决。仅结清提醒、提交被拒或完成只读核查都不算。Bot 自己的执行角色不是协助人。到指定时间一类要有明确时间和要执行的动作。断点：'+JSON.stringify(notices)
         +(events.some(event=>event.selfCheck?.taskReminder&&!event.selfCheck.taskReminder.waitBindingGap)?'\n其余到期提醒按原流程处理。'+reminderRule+decisionEvidence+'\n'+existingFollowUpDisposition+'\n'+dueDispositionRule:'')
     }
     if(events.length&&events.every(event=>event.selfCheck?.taskReminder))return reminderRule+decisionEvidence+'\n'+existingFollowUpDisposition+'\n'+dueDispositionRule
