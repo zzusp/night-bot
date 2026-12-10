@@ -1,4 +1,4 @@
-import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../../../src/channels/router-identity.js'
+import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,residentLookupArgs} from '../../../src/channels/router-identity.js'
 import {buildSessionProjection} from '@earendil-works/pi-coding-agent'
 import {nativeTokenUsage} from './token-usage.js'
 import {observeMemoryLock} from '../../../src/memory/lock-observation.js'
@@ -155,7 +155,7 @@ const toolOutputs = {
 }
 
 function toolInput(name, args, identity) {
-  const background = name==='resident_lookup'&&args?.background!==undefined ? specializedToolInput(name,args,identity) : null
+  const background = residentLookupArgs(name,args)?.background!==undefined ? specializedToolInput(name,args,identity) : null
   if(background)return background
   const resident = residentRouterActivityInput(name,args,identity) ?? residentMemoryToolInput(name,args,identity) ?? residentTaskToolInput(name,args,identity)
   if (resident) return resident
@@ -566,7 +566,7 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
           // 厂商 ID 可跨轮重用；未配对的重复 ID 不能猜测归属。
           const selected = toolInput(block.name, block.arguments, scope)
           const resultText = businessResultText(block.name, selected.text)
-          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(block.name==='resident_lookup'&&block.arguments?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(block.name==='resident_router_settle'?{publicInput:selected.text,settlementEvents:residentRouterSettleDetails(block.arguments,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
+          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(residentLookupArgs(block.name,block.arguments)?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(block.name==='resident_router_settle'?{publicInput:selected.text,settlementEvents:residentRouterSettleDetails(block.arguments,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
           add(entry, 'call-' + index + '-' + blockIndex, 'tool', selected.text, {kind: 'tool-call', toolName: selected.toolName, ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), callId, status: 'result-unrecorded'}, message)
           const args = block.arguments
           if (editReceipts && block.name === 'edit' && entry.type === 'message' && entry.message?.role === 'assistant'

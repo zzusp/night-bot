@@ -331,7 +331,7 @@ test('Control records the Router dependency decision on the original task after 
 
 test('global Router exposes Control only for task read and result-backed continuation',{timeout:nativeTestTimeout(60000)},async t=>{
  const taskId='control-retired-task'
- const retired=['resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate']
+ const retired=['resident_lookup','resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate']
  const goal='Verify the original fixture without changing its goal.'
  const continuation='Verify the missing setting and report the result in the same task.'
  let h,originalSession,turns=0,planned=false,stage=0,readStage=0
@@ -346,7 +346,7 @@ test('global Router exposes Control only for task read and result-backed continu
   }
   const packet=requestEnvelope(body,'Router 请求：')
   if(!packet||!names.includes('resident_router_settle'))return {text:'No work'}
-  assert.ok(names.includes('resident_lookup')&&names.includes('resident_delegate'))
+  assert.ok(names.includes('resident_delegate')&&!names.includes('resident_lookup'))
   for(const name of retired)assert.ok(!names.includes(name),name+' is retired')
   const guidance=body.messages.filter(row=>row.role==='system'||row.role==='developer').map(row=>row.content).join('\n')
   const descriptions=body.tools.map(tool=>tool.function.description).join('\n')
@@ -354,7 +354,7 @@ test('global Router exposes Control only for task read and result-backed continu
    assert.ok(!guidance.includes(name),name+' is not suggested by Router guidance')
    assert.ok(!descriptions.includes(name),name+' is not suggested in public tool descriptions')
   }
-  assert.match(guidance,/resident_lookup.*taskSearch/)
+  assert.match(guidance,/resident_delegate.*taskSearch/)
   assert.match(guidance,/resident_delegate.*taskAction/)
   if(!planned){
    const source=packet.events.find(event=>event.source).source
@@ -384,7 +384,7 @@ test('global Router exposes Control only for task read and result-backed continu
  assert.equal(stage,5)
  assert.equal(readStage,3)
  for(const field of ['sourceHistory','sourceRecord','taskSearch']){
-  const row=h.results.find(row=>row.name==='resident_lookup'&&Object.hasOwn(row.args,field))
+  const row=h.results.find(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup'&&Object.hasOwn(row.args.lookup,field))
   assert.equal(row?.result.isError,false,JSON.stringify(row?.result))
  }
  assert.equal(turns,2)
@@ -395,7 +395,7 @@ test('global Router exposes Control only for task read and result-backed continu
  assert.equal(task.sessionId,originalSession)
  assert.equal(task.requirementRevision,2)
  for(const detail of ['summary','full','outcome-sources']){
-  const row=h.results.find(row=>row.name==='resident_lookup'&&row.args.taskRecord?.detail===detail)
+  const row=h.results.find(row=>row.name==='resident_delegate'&&row.args?.lookup?.taskRecord?.detail===detail)
   assert.ok(row,detail)
   assert.equal(row.result.isError,false,JSON.stringify(row.result))
   if(detail==='outcome-sources')assert.ok(Object.hasOwn(row.result.value,'items'),JSON.stringify(row.result.value))

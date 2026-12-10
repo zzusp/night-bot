@@ -1,10 +1,10 @@
 import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
-import {isGlobalRouter,residentActionName,residentActionArgs} from './router-identity.js'
+import {isGlobalRouter,residentActionName,residentActionArgs,residentLookupArgs} from './router-identity.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
-const observationalCall=call=>readOnly.has(call.name)&&!(call.name==='resident_lookup'&&call.arguments?.background!==undefined)
+const observationalCall=call=>(readOnly.has(call.name)||residentLookupArgs(call.name,call.arguments))&&residentLookupArgs(call.name,call.arguments)?.background===undefined
 function committedRouterTurn(native,{conversationId,generation,eventId,packetId}){
   const entries=native.entries
   const inputs=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'

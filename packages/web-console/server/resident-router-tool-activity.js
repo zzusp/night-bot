@@ -48,7 +48,10 @@ export function safeRouterSettlementEvent(event) {
 
 
 export function residentRouterActivityInput(name, args, identity) {
-  if (!routerTools.has(name) || !router(identity) || !object(args)) return
+  if(!router(identity)||!object(args))return
+  if(name==='resident_delegate'&&args.kind==='lookup'&&object(args.lookup))
+    return summary(name,{lookup:true,requestedCount:count(args.lookup.batch,8)??1})
+  if(!routerTools.has(name))return
   if (name === 'resident_router_settle') {
     const ids = args.eventIds
     if (!count(ids,30) || ids.some(id => typeof id !== 'string' || !id)) return
@@ -107,7 +110,11 @@ export function residentRouterActivityOutput(name, value, identity, input, event
       recipientCount:count(payload.recipientActorIds),deliveryFileCount:count(payload.artifactFiles,20),
     })
   }
-  if (name === 'resident_lookup') {
+  if(name==='resident_delegate'&&input?.lookup){
+    const rows=value.results
+    if(count(rows,8)!==undefined)return summary(name,{lookup:true,resultCount:rows.length,failedCount:rows.filter(row=>row?.ok===false).length})
+  }
+  if (name === 'resident_lookup'||name==='resident_delegate'&&input?.lookup) {
     const reply=value.result?.reply, inbox=value.result?.inbox
     return summary(name,{...reply?{replyCount:count(reply.replies??reply.rows),hasMore:reply.hasMore===true||Boolean(reply.nextCursor??reply.nextOffset)}:{},
       ...inbox?{inboxCount:inbox.source?1:count(inbox.sources),hasMore:inbox.nextCursor!=null}:{} })

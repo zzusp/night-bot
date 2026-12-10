@@ -16,7 +16,7 @@ test('Web operator shares the channel Router but cannot borrow its writes or ext
   if(body.messages.at(-1)?.role==='tool'&&body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')return {text:'Settled'}
   if(!web){originalSource=input.events.find(event=>event.source)?.source??originalSource;return {tool:'resident_router_settle',args:{operationId:'channel:'+input.events.map(event=>event.id).join(','),eventIds:input.events.map(event=>event.id)}}}
   const event=input.events[0],step=steps.get(event.id)??0;steps.set(event.id,step+1)
-  if(step===4){const prompt=body.messages.filter(message=>message.role==='system').map(message=>message.content).join('\n');assert.match(prompt,/默认 ELI5：先直接回答对方问的事/);assert.match(prompt,/不使用渠道异步子查询/);assert.ok(body.tools.find(row=>row.function.name==='resident_lookup').function.parameters.properties.taskRecord);assert.ok(!tools.includes('resident_task_action')&&!tools.includes('resident_task_query'));assert.doesNotMatch(prompt,/Host 已确认：本会话的 source\.message/)}
+  if(step===4){const prompt=body.messages.filter(message=>message.role==='system').map(message=>message.content).join('\n');assert.match(prompt,/默认 ELI5：先直接回答对方问的事/);assert.match(prompt,/不使用渠道异步子查询/);assert.ok(body.tools.find(row=>row.function.name==='resident_delegate').function.parameters.properties.lookup.properties.taskRecord);assert.ok(!tools.includes('resident_task_action')&&!tools.includes('resident_task_query'));assert.doesNotMatch(prompt,/Host 已确认：本会话的 source\.message/)}
   if(step===0){batches.push(input.events);if(event.operator.requestId==='web-one'){entered.resolve();await release.promise}return {tool:'resident_router_reply',args:{operationId:'must-not-send',sourceId:originalSource.sourceId,messageVersion:originalSource.version,text:'Must remain local'}}}
   if(step===1)return {tool:'resident_delegate',args:{kind:'control',taskId:'unrelated',taskAction:{operationId:'must-not-control',control:'cancelled'}}}
   if(step===2)return {tool:'resident_operator_reply',args:{eventId:'foreign-event',text:'Must be refused'}}
@@ -42,8 +42,8 @@ test('Web operator shares the channel Router but cannot borrow its writes or ext
  const triages=h.requests.slice(before).filter(body=>requestTools(body).includes('channel_triage_submit'));assert.equal(triages.length,0,'channel message enters Router directly')
  const history=JSON.stringify(h.requests.slice(before));assert.match(history,/ROUTER_OPERATOR_READ_ONLY/);assert.match(history,/ROUTER_OPERATOR_EVENT_FORBIDDEN/)
  assert.deepEqual(h.results.filter(row=>row.name==='resident_delegate'&&row.args.taskAction).map(row=>row.result.isError),[true,true])
- assert.deepEqual(h.results.filter(row=>row.name==='resident_lookup'&&row.args.taskRecord).map(row=>row.result.isError),[false,false])
- assert.deepEqual(h.results.filter(row=>row.name==='resident_lookup'&&row.args?.background).map(row=>row.result.isError),[true,true])
+ assert.deepEqual(h.results.filter(row=>row.name==='resident_delegate'&&row.args?.lookup?.taskRecord).map(row=>row.result.isError),[false,false])
+ assert.deepEqual(h.results.filter(row=>row.name==='resident_delegate'&&row.args?.lookup?.background).map(row=>row.result.isError),[true,true])
  assert.equal((await h.service.routerOperatorRequest({conversationId,requestId:'web-one'})).status,'accepted')
  await assert.rejects(h.service.sendRouterOperatorMessage({conversationId:'foreign',requestId:'bad',text:'No access'}))
  const read=()=>h.query('router.get',{conversationId})

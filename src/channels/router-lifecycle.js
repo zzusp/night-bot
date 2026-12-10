@@ -1,3 +1,4 @@
+import {residentLookupArgs} from './router-identity.js'
 import {traceSourcesMetadata,traceTaskEventsMetadata} from '../runtime/pi-agent-observation.js'
 import {sourceStageTiming} from './source-stage-timing.js'
 import {createHash} from 'node:crypto'
@@ -118,7 +119,7 @@ export function openRouterLifecycle({ctx,store,root,models,setupBusiness,settle,
     // 未找到回执不能证明无动作，必须核验旧进程退出后严格提交的只读轮。
     const readonly=new Set(['resident_task_query','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list'])
     return native.entries.slice(native.entries.indexOf(input)+1).every(entry=>{
-      if(entry.type==='message'&&entry.message.role==='assistant')return entry.message.content.every(block=>block.type!=='toolCall'||readonly.has(block.name)&&!(block.name==='resident_lookup'&&block.arguments?.background!==undefined))
+      if(entry.type==='message'&&entry.message.role==='assistant')return entry.message.content.every(block=>block.type!=='toolCall'||(readonly.has(block.name)||residentLookupArgs(block.name,block.arguments))&&residentLookupArgs(block.name,block.arguments)?.background===undefined)
       if(entry.type==='message'&&entry.message.role==='toolResult')return readonly.has(entry.message.toolName)
       return entry.type!=='custom'||entry.customType!=='night.audit'||!['task','job'].includes(entry.data?.domain)
     })

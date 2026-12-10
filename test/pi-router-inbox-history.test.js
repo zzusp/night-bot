@@ -34,11 +34,11 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
   if(!['question','status-second','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks=id==='question'?{}:{requestSourceId:source.sourceId,requestMessageVersion:source.version}
   if(!last){
-   assert.ok(tools.includes('resident_lookup'),JSON.stringify({id,tools}));assert.ok(!tools.includes('resident_inbox_query')&&!tools.includes('resident_reply_query'))
+   assert.ok(tools.includes('resident_delegate')&&!tools.includes('resident_lookup'),JSON.stringify({id,tools}));assert.ok(!tools.includes('resident_inbox_query')&&!tools.includes('resident_reply_query'))
    assert.ok(requestText(body).some(value=>value.includes('「已完成」「已中断」是执行轮次的事实，不是任务状态')))
    assert.ok(requestText(body).some(value=>value.includes('权限变化、补文件或让重新查看同一交付物，是原任务的进展')))
    assert.ok(requestText(body).some(value=>value.includes('有就直接用，不重新搜')))
-   assert.ok(requestText(body).some(value=>value.includes('resident_lookup(inbox)')))
+   assert.ok(requestText(body).some(value=>value.includes('lookup.inbox')))
    assert.ok(requestText(body).some(value=>value.includes('明确点名别人负责的下一步，不当成 Bot 获得执行授权')))
    assert.ok(requestText(body).some(value=>value.includes('产品反馈的用户使用问题修复后，用户场景复验由已明确的产品负责人接续')))
    assert.ok(requestText(body).some(value=>value.includes('撤掉 Bot 代做计划，不标记复验通过')))
@@ -515,7 +515,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  assert.equal(after.completion.summary,'Original Work consumed R-7')
  assert.equal(workRuns,2)
  assert.equal(controlPackets,1)
- const read=h.results.find(row=>row.name==='resident_lookup')?.result
+ const read=h.results.find(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup')?.result
  assert.equal(read?.isError,false,JSON.stringify(read))
  const answer=read.value??JSON.parse(read.content[0].text)
  assert.equal(answer.lookupSessionId,lookup)
@@ -532,4 +532,31 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  assert.equal(workRuns,3)
  const control=h.host.ctx.agents.get('control-'+lookup).piSession.sessionManager.getEntries()
  assert.equal(control.filter(row=>row.customType==='night.business-input'&&row.details?.source?.kind==='router-control').length,2)
+})
+
+test('Control accepts independent lookups in one delegate call and keeps each result', {timeout:nativeTestTimeout(50000)},async t=>{
+ let answers=0
+ const h=await residentRouterHost(t,body=>{
+  const packet=requestEnvelope(body,'Router 请求：'),source=packet?.events.find(event=>event.source)?.source
+  if(!packet||lastTool(body)==='resident_router_settle')return {text:'Done'}
+  if(source?.messageId!=='batch-lookup')return settle(packet)
+  assert.ok(requestTools(body).includes('resident_delegate'))
+  assert.ok(!requestTools(body).includes('resident_lookup'))
+  assert.match(requestText(body).join('\n'),/lookup\.batch/)
+  if(lastTool(body)==='resident_lookup'){
+   const {lookupSessionId,results}=JSON.parse(body.messages.at(-1).content)
+   assert.equal(typeof lookupSessionId,'string')
+   assert.deepEqual(results.map(row=>[row.kind,row.ok]),[['reply',true],['taskSearch',false],['sourceRecord',true]])
+   assert.equal(results[1].code,'ROUTER_LOOKUP_CONTEXT_INVALID')
+   assert.ok(JSON.stringify(results[2]).includes(source.messageId))
+   answers++
+   return settle(packet)
+  }
+  return call('resident_delegate',{kind:'lookup',lookup:{batch:[{reply:{notificationId:'not-a-fixture-receipt'}},{taskSearch:{kind:'search'}},{sourceRecord:{sourceId:source.sourceId}}]}})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('batch-lookup',{text:'Look up the exact source and recorded reply together.'}))
+ await h.service.whenIdle()
+ assert.equal(answers,1)
+ assert.equal(h.results.filter(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup').length,1)
+ assert.equal(h.sent.length,0)
 })

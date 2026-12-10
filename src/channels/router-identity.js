@@ -14,12 +14,15 @@ export const controlLookupFields=Object.freeze({
   sourceHistory:'resident_source_query',
   sourceRecord:'resident_source_get',
 })
-export const controlLookupField=(name,args)=>name==='resident_lookup'
-  ?Object.keys(controlLookupFields).find(key=>args?.[key]!==undefined):undefined
+export const residentLookupArgs=(name,args)=>name==='resident_lookup'?args:name==='resident_delegate'&&args?.kind==='lookup'?args.lookup:undefined
+export const controlLookupField=(name,args)=>{
+ const lookup=residentLookupArgs(name,args)
+ return lookup&&Object.keys(controlLookupFields).find(key=>lookup[key]!==undefined)
+}
 export const residentTaskRead=(name,args)=>name==='resident_task_query'||controlLookupField(name,args)==='taskRecord'
 export const residentTaskDecision=(name,args)=>name==='resident_task_action'
   ||name==='resident_delegate'&&args?.taskAction!==undefined
 export const residentActionArgs=(name,args)=>name==='resident_delegate'&&args?.taskAction!==undefined
-  ?{...args.taskAction,taskId:args.taskId,kind:args.kind}:controlLookupField(name,args)?args[controlLookupField(name,args)]:args
+  ?{...args.taskAction,taskId:args.taskId,kind:args.kind}:controlLookupField(name,args)?residentLookupArgs(name,args)[controlLookupField(name,args)]:residentLookupArgs(name,args)??args
 
-export const residentActionName=(name,args)=>controlLookupFields[controlLookupField(name,args)]??(residentTaskDecision(name,args)?'resident_task_action':name==='resident_delegate'?({close:'resident_task_close',delivered:'resident_task_delivered','follow-up':'resident_progress_follow_up',dependency:'resident_dependency_evaluate'}[args?.kind]??name):name)
+export const residentActionName=(name,args)=>controlLookupFields[controlLookupField(name,args)]??(residentLookupArgs(name,args)?'resident_lookup':residentTaskDecision(name,args)?'resident_task_action':name==='resident_delegate'?({close:'resident_task_close',delivered:'resident_task_delivered','follow-up':'resident_progress_follow_up',dependency:'resident_dependency_evaluate'}[args?.kind]??name):name)
