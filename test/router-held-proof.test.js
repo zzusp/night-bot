@@ -39,8 +39,10 @@ test('a confirmed action may yield without assigning it to one receipt in the co
  assert.equal(settledSelfCheckPacket(journal,scope),undefined)
 })
 
-test('a single completed outcome can be requeued after a receipted continuation of other work',()=>{
- const action={...tool('other','resident_task_action'),arguments:{taskId:'parent',kind:'reopen',sameGoal:true,operationId:'continue-parent'}}
+for(const control of [false,true])test('a single completed outcome can be requeued after a receipted continuation of other work: '+(control?'Control':'retained historic'),()=>{
+ const taskAction={sameGoal:true,operationId:'continue-parent'}
+ const action={...tool('other',control?'resident_delegate':'resident_task_action'),
+  arguments:{taskId:'parent',kind:'reopen',...control?{taskAction}:taskAction}}
  const operationId=residentOperationId(scope.conversationId,'canonical-task-input')
  const wakeId='wake:router-action:'+operationId,accepted=result(action.id,action.name)
  accepted.message.details={nativeResult:{value:{result:{task:{taskId:'parent'},wakeId}}}}
@@ -148,6 +150,8 @@ test('only the direct lookup variant is observational during Router recovery',()
  const direct={...tool('direct','resident_lookup'),arguments:{taskId:'existing'}}
  const durable={...tool('durable','resident_lookup'),arguments:{background:{operationId:'track',sourceId:'source',messageVersion:1,taskIds:['existing']}}}
  assert.equal(noEffectRouterPacket(native(ask(direct),result(direct.id,direct.name)),scope),'packet')
+ const exact={...tool('exact','resident_lookup'),arguments:{taskRecord:{taskId:'existing',detail:'full'}}}
+ assert.equal(noEffectRouterPacket(native(ask(exact),result(exact.id,exact.name)),scope),'packet')
  assert.equal(noEffectRouterPacket(native(ask(durable)),scope),undefined)
  assert.equal(noEffectRouterPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
  assert.equal(settledSelfCheckPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)

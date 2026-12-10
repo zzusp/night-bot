@@ -366,11 +366,12 @@ test('global Router exposes Control only for task read and result-backed continu
     tasks:[{taskId,handoff:goal,title:'Exact original fixture',objective:goal,requirements:[goal]}],dependencies:[]})
   }
   const result=packet.events.find(event=>event.kind==='task.completed'&&event.taskId===taskId)
-  if(result&&turns===1&&stage<4){
+  if(result&&turns===1&&stage<5){
    const current=stage++
    if(current===0)return call('resident_lookup',{taskRecord:{taskId,detail:'summary'}})
    if(current===1)return call('resident_lookup',{taskRecord:{taskId,detail:'full'}})
    if(current===2)return call('resident_lookup',{taskRecord:{taskId,detail:'outcome-sources',outcomeEventId:result.taskEventId}})
+   if(current===3)return call('resident_delegate',{kind:'reopen',taskId,taskAction:{operationId:'retired-control-wrong-outcome',sameGoal:true,continuationOutcomeId:'wrong-outcome',continuation}})
    return call('resident_delegate',{kind:'reopen',taskId,taskAction:{operationId:'retired-control-continue',sameGoal:true,continuationOutcomeId:result.taskEventId,continuation}})
   }
   if(result&&turns===2&&!h.results.some(row=>row.name==='resident_delegate'&&row.args.kind==='close'))
@@ -380,7 +381,7 @@ test('global Router exposes Control only for task read and result-backed continu
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('control-retired',{text:goal}))
  await h.service.whenIdle()
- assert.equal(stage,4)
+ assert.equal(stage,5)
  assert.equal(readStage,3)
  for(const field of ['sourceHistory','sourceRecord','taskSearch']){
   const row=h.results.find(row=>row.name==='resident_lookup'&&Object.hasOwn(row.args,field))
@@ -400,7 +401,10 @@ test('global Router exposes Control only for task read and result-backed continu
   if(detail==='outcome-sources')assert.ok(Object.hasOwn(row.result.value,'items'),JSON.stringify(row.result.value))
   else assert.equal(row.result.value.task.taskId,taskId)
  }
- const resumed=h.results.find(row=>row.name==='resident_delegate'&&row.args.kind==='reopen')
+ const denied=h.results.find(row=>row.name==='resident_delegate'&&row.args.taskAction?.operationId==='retired-control-wrong-outcome')
+ assert.equal(denied.result.isError,true)
+ assert.match(JSON.stringify(denied.result),/ROUTER_OUTCOME_CONTINUATION_SCOPE|ROUTER_TASK_INPUT_SCOPE/)
+ const resumed=h.results.find(row=>row.name==='resident_delegate'&&row.args.taskAction?.operationId==='retired-control-continue')
  assert.equal(resumed.result.isError,false,JSON.stringify(resumed.result))
  assert.equal(resumed.result.value.result.task.taskId,taskId)
  assert.ok(!h.results.some(row=>row.sessionId==='router-global-v1'&&retired.includes(row.name)))

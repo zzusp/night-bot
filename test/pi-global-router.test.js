@@ -1975,7 +1975,7 @@ test('the shared Router can recover a no-effect message after a different channe
        calls++;return {text:'Stop after the reply was refused before sending'}
      }
      if(calls===0&&lastCall(body)==='tool_search')return call('resident_router_reply',{operationId:'no-effect-rejected',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,text:'Internal marker: '+recoveringSource.sourceId})
-     if(calls===0)return call('tool_search',{query:'resident_task_query',limit:1})
+     if(calls===0)return call('tool_search',{query:'resident_lookup',limit:1})
      if(lastCall(body)!=='resident_router_reply'){
        calls++;return call('resident_router_reply',{operationId:'no-effect-recovered',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,replyPurpose:'direct-answer',text:'The original request is now answered.'})
      }

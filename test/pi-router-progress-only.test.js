@@ -63,7 +63,7 @@ test('live channel status check delegates to an isolated lookup without suppleme
   assert.equal(before.drained,false)
   await h.receive(channelMessage('ask',{text:'这个对接还能继续吗？'}))
   await eventually(()=>h.sent.some(row=>row.text===answer),'Router channels the read-only answer',t.signal)
-  assert.match(progressPrompt,/resident_task_lookup_context 读本会话成功回执或分页搜索/u)
+  assert.match(progressPrompt,/(?:resident_lookup 的 taskSearch|resident_task_lookup_context) 读本会话成功回执或分页搜索/u)
   assert.match(progressPrompt,/带准确 taskIds 调用 +resident_lookup\(background\)/u)
   assert.doesNotMatch(progressPrompt,/只调用resident_task_lookup_async|不亲自查询或查目录/u)
   assert.ok(progressPrompt.includes('答原任务进展、实际卡点和能否继续'))
@@ -168,7 +168,7 @@ test('unlinked continuation can find and reopen the original Work, while indepen
     const context=JSON.parse(texts.flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"taskMatches"')))
     assert.deepEqual(context.taskMatches,[{...binding,status:'unmatched',taskIds:[]}])
     assert.match(texts.join('\n'),/unmatched 只表示没有精确来源绑定，不表示没有原任务/u)
-    assert.match(texts.join('\n'),/像接续已有工作.*resident_task_lookup_context/u)
+    assert.match(texts.join('\n'),/像接续已有工作.*(?:resident_lookup 的 taskSearch|resident_task_lookup_context)/u)
     return {tool:'resident_task_lookup_context',args:{kind:'search',keywords:['Atlas 对接验收','发版准备']}}
    }
    const result=JSON.parse(body.messages.at(-1).content)
@@ -200,7 +200,7 @@ test('unlinked continuation can find and reopen the original Work, while indepen
  const later=await h.query('task.get',{taskId:originalId})
  assert.equal(later.status,'completed');assert.ok(later.runSequence>original.runSequence)
  assert.equal(later.sessionId,original.sessionId);assert.equal(later.objective,original.objective)
- assert.deepEqual(h.results.slice(beforeContinue).map(row=>row.name).filter(name=>['resident_task_lookup_context','resident_task_query','resident_task_action','resident_task_plan'].includes(name)),['resident_task_lookup_context','resident_task_query','resident_task_action'])
+ assert.deepEqual(h.results.slice(beforeContinue).map(routerResultName).filter(name=>['resident_task_lookup_context','resident_task_query','resident_task_action','resident_task_plan'].includes(name)),['resident_task_lookup_context','resident_task_query','resident_task_action'])
  assert.deepEqual((await h.query('task.list')).map(task=>task.taskId),[originalId])
  const beforeNew=h.results.length
  await receive('independent','另外单独检查 Atlas 登录页的键盘可访问性。',quote);await h.service.whenIdle()
