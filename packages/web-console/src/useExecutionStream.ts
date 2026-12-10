@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, ApiError, type ExecutionPage, type Message} from './api';
 
-const batchSize = 200;
+const defaultBatchSize = 200;
 type Read = 'newer' | 'older' | 'reset' | 'live';
 type State = {data: ExecutionPage | null; error: Error | null; olderError: Error | null; committing: boolean; loading: boolean; loadingOlder: boolean; updatedAt: number | null; epoch: number};
 const initial = (): State => ({data: null, error: null, olderError: null, committing: false, loading: true, loadingOlder: false, updatedAt: null, epoch: 0});
@@ -27,7 +27,7 @@ const revoked = (error: unknown) => error instanceof ApiError && [401, 403, 404]
 
 /** One stream and one in-flight read. Older windows never replace the tail.
  * The server verifies the complete authorized prefix before accepting a cursor. */
-export function useExecutionStream(endpoint: string) {
+export function useExecutionStream(endpoint: string, batchSize = defaultBatchSize) {
   const [state, setState] = useState<State>(initial);
   const active = useRef(endpoint);
   const dispatch = useRef<(kind: Read) => void>(() => {});
@@ -198,6 +198,6 @@ export function useExecutionStream(endpoint: string) {
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
     };
-  }, [endpoint]);
+  }, [endpoint, batchSize]);
   return {...(active.current === endpoint ? state : initial()), refresh, loadOlder};
 }
