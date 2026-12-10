@@ -48,7 +48,7 @@ for(const scenario of ['prior-result','no-result','policy-refusal','native-reply
   if(scenario==='native-reply'&&event?.source.messageId==='actual-native-progress-reply'&&!done(body)){
    if(lookupAttempts===0){
     lookupAttempts++
-    return call('resident_task_lookup_async',{operationId:'actual-native-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:[taskId]})
+    return call('resident_lookup',{background:{operationId:'actual-native-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:[taskId]}})
    }
    const {lookupId}=JSON.parse(body.messages.at(-1).content)
    return call('resident_router_settle',{operationId:'accept-native-lookup',eventIds:[event.id],noTaskDispositions:[
@@ -215,7 +215,7 @@ for(const mode of ['legacy','inference','overflow'])test('real readonly lookup r
   }
   if(result){assert.equal(secondHandled,true,JSON.stringify(result));assert.equal(result.sourceId,undefined);assert.equal(result.source,undefined);if(!completion){completion=result;return call('resident_router_reply',{operationId:'answer-result',sourceId:result.lookupResult.sourceId,messageVersion:result.lookupResult.messageVersion,text:'The retained task is paused; no execution was started.',replyPurpose:'task-update'})}return call('resident_router_settle',{operationId:'settle-result',eventIds:packet.events.map(event=>event.id)})}
   const event=packet.events.find(event=>event.source)
-  if(event?.source.messageId==='lookup'&&!requested){assert.match(system(body),/线上排查、需查\/分析代码/);assert.match(system(body),/缺少某人同意的记录，不等于需要那个人批准/);assert.match(system(body),/不要在回复、派发或后续汇报中继承/);requested=true;return call('resident_task_lookup_async',{operationId:'lookup-existing',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-task']})}
+  if(event?.source.messageId==='lookup'&&!requested){assert.match(system(body),/线上排查、需查\/分析代码/);assert.match(system(body),/缺少某人同意的记录，不等于需要那个人批准/);assert.match(system(body),/不要在回复、派发或后续汇报中继承/);requested=true;return call('resident_lookup',{background:{operationId:'lookup-existing',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-task']}})}
   if(event?.source.messageId==='lookup'){
    const value=JSON.parse(body.messages.at(-1).content);lookupId=value.lookupId
    return call('resident_router_settle',{operationId:'settle-request',eventIds:packet.events.map(event=>event.id),noTaskDispositions:[{eventId:event.id,outcome:'async-query',lookupId,sourceQuote:event.source.text,reason:'Accepted durable read-only lookup; result follows separately'}]})
@@ -308,7 +308,7 @@ for(const globalRouter of [false,true])for(const retractWhileActive of [false,tr
    return settle({noTaskDispositions:[{eventId:source.id,outcome:'context-only',reason:'Other ordinary message',sourceQuote:source.source.text}]})
   }
   if(key==='ask-link-evidence'&&source.messageVersion===1){
-   if(step===0)return call('resident_task_lookup_async',{operationId:'link-lookup',sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]})
+   if(step===0)return call('resident_lookup',{background:{operationId:'link-lookup',sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]}})
    return settle({noTaskDispositions:[{eventId:source.id,outcome:'async-query',lookupId:JSON.parse(body.messages.at(-1).content).lookupId,sourceQuote:source.source.text,reason:'Query the retained fixture.'}]})
   }
   const result=packet.events.find(e=>e.kind==='router.lookup.completed')?.lookupResult
@@ -391,7 +391,7 @@ test('known completed task retains its verified ledger result when summary infer
   const settle=(extra={})=>call('resident_router_settle',{operationId:'settle:'+key,eventIds:packet.events.map(e=>e.id),...extra})
   if(key==='start-summary-failure'&&step===0)return call('resident_task_plan',{operationId:'plan-summary-failure',sourceId:source.sourceId,messageVersion:source.messageVersion,tasks:[{taskId,title:'Export check',objective:'Verify synthetic export',requirements:[],handoff:'Verify fixture only.'}],dependencies:[]})
   if(key.startsWith('query-')){
-   if(step===0)return call('resident_task_lookup_async',{operationId:'lookup:'+key,sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]})
+   if(step===0)return call('resident_lookup',{background:{operationId:'lookup:'+key,sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]}})
    return settle({noTaskDispositions:[{eventId:source.id,outcome:'async-query',lookupId:JSON.parse(body.messages.at(-1).content).lookupId,sourceQuote:source.source.text,reason:'Read the current task.'}]})
   }
   const result=packet.events.find(e=>e.kind==='router.lookup.completed')?.lookupResult
@@ -613,7 +613,7 @@ for(const legacy of [false,true])test(legacy
   }
   if(event){
    source=event
-   if(!submits++)return call('resident_task_lookup_async',{operationId,sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]})
+   if(!submits++)return call('resident_lookup',{background:{operationId,sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds:[taskId]}})
    lookupId??=JSON.parse(body.messages.at(-1).content).lookupId
    assert.ok(lookupId)
    const result=await eventually(async()=> (await h.query('router.inbox',{conversationId,deliverable:true})).find(e=>e.lookupResult?.lookupId===lookupId),'lookup completes before Router timeout')
@@ -664,7 +664,7 @@ for(const legacy of [false,true])test(legacy
  const notices=(await h.query('notification.list')).filter(n=>n.payload?.sourceId===source.sourceId)
  assert.equal(notices.length,1);assert.equal(notices[0].state,'delivered');assert.ok(notices[0].receipt)
  assert.deepEqual(h.sent.map(e=>e.text),[answer]);assert.equal(reads,1)
- assert.equal(h.results.filter(row=>row.name==='resident_task_lookup_async'&&!row.result.isError).length,1)
+ assert.equal(h.results.filter(row=>row.name==='resident_lookup'&&!!row.args?.background&&!row.result.isError).length,1)
  assert.equal(after.activeSessionId,router.activeSessionId);assert.equal(after.generation,router.generation);assert.equal(after.timeoutContinuation,undefined)
  assert.deepEqual(await h.query('task.get',{taskId}),before);assert.deepEqual(await h.query('execution.list'),executions)
  const {entries}=await h.host.ctx.sessionPersistence.readNative(after.activeSessionId,{requireComplete:true})
@@ -704,7 +704,7 @@ test('Router does not substitute a similar local task for a pasted answer from a
  await eventually(()=>h.sent.length===1,'Router asks for the original task')
  await h.service.whenIdle()
  assert.match(h.sent[0].text,/原任务链接/)
- assert.equal(h.results.some(row=>row.name==='resident_task_lookup_async'),false)
+ assert.equal(h.results.some(row=>row.name==='resident_lookup'&&!!row.args?.background),false)
 })
 
 test('Router reuses a verified A03 receipt and can page a search for a different explicit target',{timeout:nativeTestTimeout(45000)},async t=>{
@@ -724,7 +724,7 @@ test('Router reuses a verified A03 receipt and can page a search for a different
   const settle=(extra={})=>call('resident_router_settle',{eventIds:packet.events.map(x=>x.id),operationId:'settle:'+e.id,...extra})
   if(!['lookup-a03-first','lookup-a03-follow-up','lookup-b07'].includes(id))return settle()
   const step=steps.get(id)??0;steps.set(id,step+1)
-  const lookup=taskId=>call('resident_task_lookup_async',{operationId:'lookup:'+id,sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId]})
+  const lookup=taskId=>call('resident_lookup',{background:{operationId:'lookup:'+id,sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId]}})
   if(id==='lookup-a03-first'&&step===0)return lookup(a)
   if(id==='lookup-a03-follow-up'&&step===0)return call('resident_task_lookup_context',{kind:'history'})
   if(id==='lookup-a03-follow-up'&&step===1){
@@ -747,7 +747,7 @@ test('Router reuses a verified A03 receipt and can page a search for a different
    assert.ok(result.tasks.some(task=>task.taskId===b))
    return lookup(b)
   }
-  const receipt=h.results.findLast(row=>row.name==='resident_task_lookup_async')
+  const receipt=h.results.findLast(row=>row.name==='resident_lookup'&&!!row.args?.background)
   assert.equal(receipt.result.isError,false)
   return settle({noTaskDispositions:[{eventId:e.id,outcome:'async-query',lookupId:receipt.result.value.lookupId,sourceQuote:e.source.text,reason:'Read the task identified by Router'}]})
  })
@@ -855,7 +855,7 @@ test('date-based arrangement question without a task reference uses the durable 
     return call('resident_router_settle',{operationId:'arrangement-settle:'+event.sourceId,eventIds:packet.events.map(row=>row.id),noTaskDispositions:[{eventId:event.id,outcome:'async-query',lookupId,sourceQuote:event.source.text,reason:'Read arrangement records without task dispatch.'}]})
    }
    assert.match(system(body),/按日期|日期范围/)
-   return call('resident_task_lookup_async',{operationId:'arrangement:'+event.sourceId,sourceId:event.sourceId,messageVersion:event.messageVersion,arrangement:{day:event.source.messageId==='empty-day'?'2020-01-01':'today'}})
+   return call('resident_lookup',{background:{operationId:'arrangement:'+event.sourceId,sourceId:event.sourceId,messageVersion:event.messageVersion,arrangement:{day:event.source.messageId==='empty-day'?'2020-01-01':'today'}}})
   }
   return call('resident_router_settle',{operationId:'settle-date:'+packet.events.map(event=>event.id).join(','),eventIds:packet.events.map(event=>event.id),noTaskDispositions:packet.events.filter(event=>event.source).map(event=>({eventId:event.id,outcome:'context-only',sourceQuote:event.source.text,reason:'Setup message not requesting work.'}))})
  },{config:{timezone},strictModelDecisions:true})
@@ -1019,7 +1019,7 @@ for(const refused of [false,true])test(refused?'multipage ordinary lookup drops 
   if(source?.source.messageId!=='query-many')return settle()
   if(!accepted){
    accepted=true
-   return call('resident_task_lookup_async',{operationId:'lookup-many',sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds})
+   return call('resident_lookup',{background:{operationId:'lookup-many',sourceId:source.sourceId,messageVersion:source.messageVersion,taskIds}})
   }
   lookupId=JSON.parse(body.messages.at(-1).content).lookupId
   return settle({noTaskDispositions:[{eventId:source.id,outcome:'async-query',lookupId,sourceQuote:source.source.text,reason:'All task IDs accepted in one lookup.'}]})
@@ -1148,7 +1148,8 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
   if(e.lookupResult){
    if(releaseFact)assert.ok([system(body),...requestText(body)].some(text=>text.includes('拿到结果再给最终答复')), 'a verifiable release fact must go back to evidence when the snapshot is incomplete')
    if(e.lookupResult.state==='completed')lookupResult=e.lookupResult
-   const spec=body.tools.find(tool=>tool.function.name==='resident_task_lookup_async').function.parameters
+   assert.ok(!body.tools.some(tool=>tool.function.name==='resident_task_lookup_async'))
+   const spec=body.tools.find(tool=>tool.function.name==='resident_lookup').function.parameters.properties.background
    if(spec.properties.historyEventId)assert.match(spec.properties.historyEventId.description,/日期安排.*不续查执行证据/);
    assert.equal(e.lookupResult.olderEvidenceTaskIds,undefined,'continuation targets stay out of the model input')
    if(insufficient&&!releaseFact&&e.lookupResult.state==='completed')assert.equal(e.lookupResult.historyNotExhausted,true)
@@ -1189,9 +1190,9 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
    }
    if(step===2){
     assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value),new RegExp(taskId))
-    return call('resident_task_lookup_async',{operationId:'lookup-corrected-report',sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId],lookupFocus:focus,...investigate?{alongsideWork:true}:{}})
+    return call('resident_lookup',{background:{operationId:'lookup-corrected-report',sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId],lookupFocus:focus,...investigate?{alongsideWork:true}:{}}})
    }
-   const receipt=h.results.findLast(row=>row.name==='resident_task_lookup_async').result
+   const receipt=h.results.findLast(row=>row.name==='resident_lookup'&&!!row.args?.background).result
    assert.equal(receipt.isError,false)
    return settle({noTaskDispositions:[{eventId:e.id,outcome:'async-query',lookupId:receipt.value.lookupId,sourceQuote:e.source.text,reason:'核对更正后的历史问题'}]})
   }
@@ -1226,7 +1227,7 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
   assert.equal(h.sent.filter(row=>row.text===(insufficient?unknown:known)).length,1)
  }
  assert.equal(lookupPages,1,'Router does not launch a second historical lookup')
- assert.equal(h.results.filter(row=>row.name==='resident_task_lookup_async').length,1)
+ assert.equal(h.results.filter(row=>row.name==='resident_lookup'&&!!row.args?.background).length,1)
  assert.equal(h.sent.filter(row=>row.text==='以为你问的是测试报表。').length,1)
 })
 
@@ -1363,11 +1364,11 @@ test('native Router compaction projects an exact-scope work preview once', {time
 })
 
 test('mixed arrangement query is rejected before dispatch with a native not-started proof',{timeout:nativeTestTimeout(45000)},async t=>{
- const name='resident_task_lookup_async',sourceMsg='mixed-arrangement-preflight';let sent=false,returned=false;
+ const name='resident_lookup',sourceMsg='mixed-arrangement-preflight';let sent=false,returned=false;
  const h=await residentRouterHost(t,body=>{
   const event=(input(body)?.events??[]).find(row=>row.source?.messageId===sourceMsg);
   if(!event||done(body))return {text:'Done'};
-  if(!sent){sent=true;return call(name,{operationId:'invalid-arrangement-mix',sourceId:event.sourceId,messageVersion:event.messageVersion,arrangement:{day:'2026-12-01',through:'2026-12-05'},lookupFocus:'Confirm release progress'});}
+  if(!sent){sent=true;return call(name,{background:{operationId:'invalid-arrangement-mix',sourceId:event.sourceId,messageVersion:event.messageVersion,arrangement:{day:'2026-12-01',through:'2026-12-05'},lookupFocus:'Confirm release progress'}});}
   if(!returned){const result=body.messages.at(-1);assert.equal(result.role,'tool');assert.match(result.content,/ROUTER_LOOKUP_ARGUMENT_INVALID/);assert.doesNotMatch(result.content,/Effect unknown/);returned=true;return call('resident_router_reply',{operationId:'respond-after-rejection',sourceId:event.sourceId,messageVersion:event.messageVersion,replyPurpose:'direct-answer',text:'I can look up the release list separately.'});}
   return {text:'Done'};
  },{config:{globalRouter:true}});

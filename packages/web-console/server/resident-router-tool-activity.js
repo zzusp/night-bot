@@ -17,7 +17,7 @@ const classify = (values, key, allowed, max) => {
   return entries.size ? Object.fromEntries(entries) : undefined
 }
 
-const routerTools = new Set(['resident_router_settle','resident_router_reply','resident_operator_reply','resident_reply_query','resident_source_query','resident_source_get'])
+const routerTools = new Set(['resident_router_settle','resident_router_reply','resident_operator_reply','resident_reply_query','resident_lookup','resident_source_query','resident_source_get'])
 export const isResidentRouterActivity = name => routerTools.has(name)
 const router = identity => !identity?.taskId && typeof identity?.conversationId === 'string' && Boolean(identity.conversationId)
   && typeof identity.sessionId === 'string' && Boolean(identity.sessionId) && Number.isSafeInteger(identity.generation) && identity.generation > 0
@@ -106,6 +106,11 @@ export function residentRouterActivityOutput(name, value, identity, input, event
     return summary(name,{accepted:true,state,replyPurpose:oneOf(payload.replyPurpose,purposes),
       recipientCount:count(payload.recipientActorIds),deliveryFileCount:count(payload.artifactFiles,20),
     })
+  }
+  if (name === 'resident_lookup') {
+    const reply=value.result?.reply, inbox=value.result?.inbox
+    return summary(name,{...reply?{replyCount:count(reply.replies??reply.rows),hasMore:reply.hasMore===true||Boolean(reply.nextCursor??reply.nextOffset)}:{},
+      ...inbox?{inboxCount:inbox.source?1:count(inbox.sources),hasMore:inbox.nextCursor!=null}:{} })
   }
   if (name === 'resident_reply_query' && count(value.replies) !== undefined && typeof value.hasMore === 'boolean') {
     return summary(name,{replyCount:value.replies.length,hasMore:value.hasMore,replies:value.replies.filter(object).map(row=>({

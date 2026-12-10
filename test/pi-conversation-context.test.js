@@ -91,7 +91,7 @@ test('real Router reads committed sole-execution progress without waking another
   if(tools.includes('resident_router_settle')){
    const input=requestEnvelope(body,'Router 请求：'),source=input.events.find(event=>event.source)?.source,key=source?.messageId??input.events[0].id,step=steps.get(key)??0;steps.set(key,step+1)
    if(source?.messageId==='start'&&step===0)return {tool:'resident_task_plan',args:{operationId:'start',sourceId:source.sourceId,messageVersion:source.version,tasks:[{taskId:'context-progress-task',handoff:'Verify the local fixture only.',title:'Local verification',objective:'Check the local fixture',requirements:['Use fixture only']}],dependencies:[]}}
-   if(source?.messageId==='progress'&&step===0){const system=JSON.stringify(body.messages.filter(message=>message.role==='system'));assert.match(system,/不自动安排业务复测/);assert.match(system,/不得把一般经验、模型建议/);assert.ok(system.includes('taskIndex'));return {tool:'resident_task_lookup_async',args:{operationId:'context-progress',sourceId:source.sourceId,messageVersion:source.version,taskIds:['context-progress-task']}}}
+   if(source?.messageId==='progress'&&step===0){const system=JSON.stringify(body.messages.filter(message=>message.role==='system'));assert.match(system,/不自动安排业务复测/);assert.match(system,/不得把一般经验、模型建议/);assert.ok(system.includes('taskIndex'));return {tool:'resident_lookup',args:{background:{operationId:'context-progress',sourceId:source.sourceId,messageVersion:source.version,taskIds:['context-progress-task']}}}}
    if(source?.messageId==='progress'&&step===1){const value=JSON.parse(body.messages.at(-1).content);return {tool:'resident_router_settle',args:{operationId:'settle-progress-accepted',eventIds:input.events.map(event=>event.id),noTaskDispositions:[{eventId:input.events.find(event=>event.source?.messageId==='progress').id,outcome:'async-query',lookupId:value.lookupId,sourceQuote:source.text,reason:'Delegated'}]}}}
    const result=input.events.find(event=>event.kind==='router.lookup.completed')
    if(result){assert.equal(result.lookupResult.snapshots,undefined);forwarded=result.lookupResult.summary==='Local fixture checked'}
@@ -120,8 +120,8 @@ test('real reply tool and quoted-source index use delivered ledger state after c
   if(!source)return {text:'Done.'}
   const step=steps.get(source.messageId)??0;steps.set(source.messageId,step+1)
   if(source.messageId==='original'&&step===0)return {tool:'resident_router_reply',args:{operationId:'frozen-original',sourceId:source.sourceId,messageVersion:source.version,text:'Frozen accepted reply.'}}
-  if(source.messageId==='lookup'&&step===0){assert.match(JSON.stringify(body.messages.filter(message=>message.role==='system')),/Frozen accepted reply/);return {tool:'resident_reply_query',args:{notificationId:notice.id}}}
-  if(source.messageId==='lookup'&&step===1){const raw=body.messages.at(-1).content;assert.ok(raw.startsWith('{'),raw);const result=JSON.parse(raw);assert.equal(result.replies[0].text,'Frozen accepted reply.');assert.equal(result.replies[0].state,'delivered');queried=true}
+  if(source.messageId==='lookup'&&step===0){assert.match(JSON.stringify(body.messages.filter(message=>message.role==='system')),/Frozen accepted reply/);return {tool:'resident_lookup',args:{reply:{notificationId:notice.id}}}}
+  if(source.messageId==='lookup'&&step===1){const raw=body.messages.at(-1).content;assert.ok(raw.startsWith('{'),raw);const result=JSON.parse(raw).result.reply;assert.equal(result.replies[0].text,'Frozen accepted reply.');assert.equal(result.replies[0].state,'delivered');queried=true}
   if(step<2)return {tool:'resident_router_settle',args:{operationId:'reply-settle-'+source.messageId,eventIds:input.events.map(event=>event.id),noTaskDispositions:input.events.filter(event=>event.source).map(event=>({eventId:event.id,outcome:'context-only',reason:'Isolated history lookup only; no business execution requested',sourceQuote:event.source.text}))}}
   return {text:'Done.'}
  })

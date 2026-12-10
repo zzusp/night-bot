@@ -67,7 +67,8 @@ export function queryReplyHistory(db,{conversationId,sourceId,taskId,notificatio
    ...p.artifact?{file:{name:p.artifact.fileName,id:p.artifact.artifactId,...p.artifact.producer?.outputRef?.startsWith('reported:')?{path:p.artifact.producer.outputRef.slice('reported:'.length)}:{}}}:{},
    recipientActorIds:recipientActorIds??[],...atAll===true?{atAll:true}:{},
   }:undefined
-  return {...Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)),...delivery?{delivery}:{},...crossChannelRecipients?{recipientActorIds:crossChannelRecipients}:{},...notificationId?{text}:{textPreview:text.slice(0,400),truncated:text.length>400}}
+  const receipt=notificationId&&n.state==='delivered'&&n.receipt?.messageId?{messageId:n.receipt.messageId}:undefined
+  return {...receipt?{receipt}:{},...Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)),...delivery?{delivery}:{},...crossChannelRecipients?{recipientActorIds:crossChannelRecipients}:{},...notificationId?{text}:{textPreview:text.slice(0,400),truncated:text.length>400}}
  })
  return {asOf:new Date().toISOString(),replies,hasMore:rows.length>limit,nextCursor:rows.length>limit?selected.at(-1).sequence:null}
 }

@@ -5,7 +5,7 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openDynamicTaskStore} from '../packages/dingtalk-core/dynamic-task-store.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerCallName,residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
@@ -40,7 +40,7 @@ test('global bound schedule reads an exact closed Work record without acquiring 
 })
 
 const call=(tool,args)=>({tool,args})
-const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const lastCall=body=>routerCallName(body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function:undefined)
 const settle=(input,extra={})=>call('resident_router_settle',{operationId:'settle:'+input.events.map(row=>row.id).join(','),eventIds:input.events.map(row=>row.id),...extra})
 const taskInput=body=>requestText(body).flatMap(text=>{try{const value=JSON.parse(text);return value.task?.taskId?[value]:[]}catch{return []}}).at(-1)
 
@@ -258,7 +258,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
         if(event.id===secondDecisionEvent)assert.equal(continuations.lastAccepted.kind,'reopen')
         assert.deepEqual(tasks.map(task=>[task.taskId,task.status]),[[targetTaskId,'completed']])
         const [task]=tasks
-        if(event.id===secondDecisionEvent)return call('resident_progress_follow_up',{operationId:'register-second:'+scheduleId,taskId:targetTaskId,
+        if(event.id===secondDecisionEvent)return controlFollowUp({operationId:'register-second:'+scheduleId,taskId:targetTaskId,
           taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
           nextStep:{action:'Verify the independent second fixture case.',owner:'Router',expectedAt:'2027-01-01T12:00:00Z',estimated:true,waitKind:'scheduled'}})
         return call('resident_task_action',{operationId:'continue:'+scheduleId,taskId:targetTaskId,kind:'reopen',sameGoal:true,
@@ -739,11 +739,11 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
      if(last==='resident_progress_follow_up'){followUpSaved=result();return settle(input)}
      const instructions=requestText(body).join(' ')
      assert.match(instructions,/按原目标审核这轮执行结果/)
-     assert.match(instructions,/计划缺失、过期或等待条件已变.*resident_progress_follow_up.*taskVersion.*确认写入再结清/)
+     assert.match(instructions,/计划缺失、过期或等待条件已变.*跟进登记工具.*确认写入再结清/)
      assert.equal(instructions.split('计划缺失、过期或等待条件已变').length-1,1,'bound guidance appears only once')
      assert.equal(instructions.split('原生 read 直读对应记忆正文').length-1,1,'scheduled blocker gets the same selective recall guidance exactly once')
      const {requirementRevision,controlRevision,contextRevision}=event.taskEvent
-     return call('resident_progress_follow_up',{operationId:'register-scheduled-acceptance-follow-up',taskId,
+     return controlFollowUp({operationId:'register-scheduled-acceptance-follow-up',taskId,
        taskVersion:[requirementRevision,controlRevision,contextRevision??0],nextStep:followUpPlan})
    }
    if(variant==='continue-outcome'&&event.kind==='task.completed'&&event.schedule?.targetTaskId===taskId){
@@ -770,7 +770,7 @@ for(const variant of ['original','edited','batched','legacy-batched','changed-go
      assert.deepEqual(event.taskEvent.result.limitations,['acceptance case not run'])
      continuationArgs={operationId:'after-incomplete-acceptance',taskId,kind:'reopen',sameGoal:true,
        expectedRequirementRevision:event.taskEvent.requirementRevision,expectedControlRevision:event.taskEvent.controlRevision,continuation:nextAcceptance}
-     return call('resident_progress_follow_up',{operationId:'register-remaining-acceptance',taskId,
+     return controlFollowUp({operationId:'register-remaining-acceptance',taskId,
        taskVersion:[event.taskEvent.requirementRevision,event.taskEvent.controlRevision,event.taskEvent.contextRevision??0],
        nextStep:{action:nextAcceptance,owner:'Router',expectedAt:'2027-01-01T12:00:00Z',estimated:true,waitKind:'scheduled'}})
    }
@@ -955,4 +955,33 @@ test('new Work records deadlines without requiring a follow-up for dispatch',{ti
    taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],deliveryAt:deadline}})
  assert.deepEqual(await timing(task.taskId),{deliveryAt:new Date(deadline).toISOString(),reassessAt:new Date(followUpAt).toISOString()})
  assert.equal((await h.host.ctx.schedule.list({sessionId:GLOBAL_ROUTER_SESSION})).length,0)
+})
+
+test('a dependency recheck authorizes only the bound Control decision, not a send, close or unrelated edge',async()=>{
+ const registered=new Map();let guard;const writes=[]
+ const tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard:fn=>{guard=fn}}
+ const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
+ const edge={id:'edge',taskId:'dependent',prerequisiteTaskId:'before'}
+ const event={id:'recheck',kind:'router.dependency-recheck',taskId:edge.taskId,conversationId:binding.conversationId,state:'pending',dependencyRecheck:{dependencyId:edge.id,completionEventId:'result',prerequisiteTaskId:'before'}}
+ const model={source:{kind:'conversation-router',conversationId:binding.conversationId,eventIds:[event.id],dependencyRecheckOnly:true}}
+ const query=async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?[event]:kind==='router.dependencies'?[edge]:kind==='router.rotations'?[]:null
+ registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
+  query,command:async(kind,args)=>{writes.push({kind,args});return {result:{dependency:{state:'satisfied'}}}},
+  dispatchTemporaryWork:()=>assert.fail('Not a Work handoff'),runControlTaskAction:async(args,run)=>{assert.equal(args.taskId,edge.taskId);return {result:await run()}}
+ })
+ assert.ok(!registered.has('resident_dependency_evaluate'))
+ const agent={id:binding.sessionId,admission:{current:()=>({messages:[model]})},piSession:{sessionManager:{getBranch:()=>[]}}}
+ const args={kind:'dependency',taskId:edge.taskId,dependencyDecision:{operationId:'untrusted-hint',dependencyId:edge.id,completionEventId:'result',decision:'satisfied',evidence:['proof']}}
+ const invoke=value=>registered.get('resident_delegate').execute(value,{agent})
+ assert.equal(guard({agent,name:'resident_router_reply'}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
+ assert.equal(guard({agent,name:'resident_delegate',arguments:{kind:'close'}}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
+ assert.equal(guard({agent,name:'resident_delegate',arguments:args}),undefined)
+ await assert.rejects(invoke({...args,dependencyDecision:{...args.dependencyDecision,completionEventId:'old-result'}}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
+ await assert.rejects(invoke({...args,taskId:'another-task'}),{code:'ROUTER_DEPENDENCY_SCOPE'})
+ assert.equal(writes.length,0)
+ assert.equal((await invoke(args)).result.result.dependency.state,'satisfied')
+ assert.equal(writes.length,1)
+ assert.equal(writes[0].kind,'router.evaluate')
+ assert.equal(writes[0].args.recheckEventId,event.id)
+ assert.notEqual(writes[0].args.operationId,'untrusted-hint')
 })

@@ -14,7 +14,7 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {createRouterOperatorAuth,createRouterOperatorHttp} from '../src/channels/router-operator.js'
 import {setImmediate as nextTurn} from 'node:timers/promises'
-import {channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
+import {controlDependency,controlFollowUp,routerCallName,routerResultName,channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
 import {residentRouterHost} from './fixtures/router-deferred-decisions.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
@@ -275,7 +275,7 @@ for(const replan of [false,true])test('a due review callback chooses continuatio
    const snap=event.lookupResult.snapshots.find(row=>row.taskId===taskId)
    const {requirementRevision,controlRevision,contextRevision}=snap
    assert.equal(snap.status,'completed')
-   if(replan&&last!=='resident_progress_follow_up')return call('resident_progress_follow_up',{operationId:'defer-with-new-plan',taskId,
+   if(replan&&last!=='resident_progress_follow_up')return controlFollowUp({operationId:'defer-with-new-plan',taskId,
     taskVersion:[requirementRevision,controlRevision,contextRevision],nextStep:nextPlan})
    return call('resident_task_action',{operationId:'continue-from-callback',kind:'reopen',sameGoal:true,taskId,selfCheckEventId:event.id,
     expectedRequirementRevision:requirementRevision,expectedControlRevision:controlRevision,expectedContextRevision:contextRevision,
@@ -310,7 +310,7 @@ for(const replan of [false,true])test('a due review callback chooses continuatio
  const [callback]=await h.query('router.batch-events',{conversationId,eventIds:[callbackId]})
  assert.equal(callback.state,'consumed')
  if(replan){
-  assert.equal(h.results.find(row=>row.name==='resident_progress_follow_up').result.isError,false)
+  assert.equal(h.results.find(row=>routerResultName(row)==='resident_progress_follow_up').result.isError,false)
   assert.equal(actions[0].result.isError,true)
   assert.match(JSON.stringify(actions[0].result),/ROUTER_SELF_CHECK_CONTINUATION_SCOPE.*续办未执行/)
   assert.deepEqual((await h.query('router.external-progress.timing',{conversationId,taskId})).nextStep,nextPlan)
@@ -359,12 +359,12 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
    assert.match(text,/独立核实的结果不会结清旧未知效果/)
    assert.match(text,/登记等待前.*现在能做.*必须等外部/)
    assert.match(text,/什么观察结果算满足/)
-   if(mode==='close-verified-internal-handoff'&&last!=='resident_task_close')return call('resident_task_close',{
-    eventId:event.id,taskId,taskVersion:[snap.requirementRevision,snap.controlRevision,snap.contextRevision??0],
+   if(mode==='close-verified-internal-handoff'&&last!=='resident_task_close')return call('resident_delegate',{kind:'close',
+    eventId:event.id,taskId,
     reason:'Both recipients read the verified files and delivered the internal checks; no remaining preparation work.'})
    if(mode==='close-verified-internal-handoff')return settle(input)
    if(mode==='keep-unconfirmed'&&!bareRejected)return call('resident_router_settle',{operationId:'bare-settle',eventIds:[event.id]})
-   if(mode!=='keep-unconfirmed'&&last!=='resident_progress_follow_up')return call('resident_progress_follow_up',{
+   if(mode!=='keep-unconfirmed'&&last!=='resident_progress_follow_up')return controlFollowUp({
     operationId:'maintain-original-plan',taskId,taskVersion:[snap.requirementRevision,snap.controlRevision,snap.contextRevision],
     nextStep:mode==='clear-obsolete'?null:replacement})
   }
@@ -392,7 +392,7 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
   deliveryAt,nextStep:step})
  await h.service.routerSelfCheck(nextAt);await h.service.whenIdle()
  await eventually(()=>callbackId,'the native review uses the original task plan');await h.service.whenIdle()
- const actions=h.results.filter(row=>row.name==='resident_progress_follow_up')
+ const actions=h.results.filter(row=>routerResultName(row)==='resident_progress_follow_up')
  assert.equal(actions.length,['keep-unconfirmed','close-verified-internal-handoff'].includes(mode)?0:1)
  assert.ok(actions.every(row=>row.result.isError===false))
  if(mode==='keep-unconfirmed'){
@@ -401,7 +401,7 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
   assert.equal(done.state,'consumed');assert.equal(done.followUpDisposition.decision,'waiting')
  }
  if(mode==='close-verified-internal-handoff'){
-  const [closed]=h.results.filter(row=>row.name==='resident_task_close')
+  const [closed]=h.results.filter(row=>row.name==='resident_delegate')
   assert.equal(closed?.result.isError,false)
   const current=await h.query('task.get',{taskId})
   assert.equal(current.status,'closed')
@@ -801,7 +801,10 @@ test('isolated intake native turn excludes its text and assistant echo after res
 const call=(tool,args)=>({tool,args})
 const decision=(summary,evidence=[])=>call('task_result',{decision:{action:'complete',summary,evidence,limitations:[]}})
 const taskInput=body=>requestText(body).flatMap(text=>{try{const v=JSON.parse(text);return v.task?.taskId?[v]:[]}catch{return []}}).at(-1)
-const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const lastCall=body=>{
+ const call=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function:undefined
+ return routerCallName(call)
+}
 const receipt=body=>{try{return JSON.parse(body.messages.at(-1)?.content)}catch{return null}}
 const peerSend=(taskId,messageId,text)=>call('task_peer_send',{taskId,messageId,text})
 
@@ -1041,11 +1044,10 @@ test('a queued peer handoff survives a cold start and runs once after both depen
    if(index&&last!=='resident_dependency_evaluate'){
     const prerequisiteTaskId=peers[index==='accept-first'?0:1]
     const edge=(await h.query('router.dependencies',{taskId:target})).find(row=>row.prerequisiteTaskId===prerequisiteTaskId)
-    const prerequisite=await h.query('task.get',{taskId:prerequisiteTaskId}), summary=await h.query('task.get',{taskId:target})
+    const prerequisite=await h.query('task.get',{taskId:prerequisiteTaskId})
     const done=(await h.query('task.events')).events.find(event=>event.kind==='task.completed'&&event.taskId===prerequisiteTaskId)
-    return call('resident_dependency_evaluate',{operationId:index,dependencyId:edge.id,completionEventId:done.id,
-     prerequisiteRequirementRevision:prerequisite.requirementRevision,requirementRevision:summary.requirementRevision,
-     controlRevision:summary.controlRevision,arrangementRevision:edge.arrangementRevision,decision:'satisfied',evidence:prerequisite.completion.result.evidence})
+    return controlDependency(target,{operationId:index,dependencyId:edge.id,completionEventId:done.id,
+     decision:'satisfied',evidence:prerequisite.completion.result.evidence})
    }
    const done=input.events.find(event=>event.kind==='task.completed'&&event.taskId===target)
    if(done&&last!=='resident_router_reply')return call('resident_router_reply',{operationId:'capacity-answer',sourceId:source.sourceId,
@@ -1126,10 +1128,10 @@ test('Router assesses previously silent results when a later source adds depende
     if(last==='resident_task_query'){
      const result=receipt(body)?.task?.completion?.result
      assert.equal(result?.evidence[0],evidence[prerequisiteTaskId])
-     return call('resident_dependency_evaluate',{operationId:'use-proof',...edge,decision:'satisfied',evidence:result.evidence})
+     return controlDependency(review.taskId,{operationId:'use-proof',...edge,decision:'satisfied',evidence:result.evidence})
     }
     if(last==='resident_dependency_evaluate'){
-     assert.equal(receipt(body)?.result?.dependency?.state,'satisfied')
+     assert.equal(receipt(body)?.result?.result?.dependency?.state,'satisfied')
      return settle(input)
     }
     assert.ok(!reviews.has(review.id));reviews.add(review.id)
@@ -1209,10 +1211,10 @@ test('recorded prerequisite results can be reviewed after their original complet
     if(last==='resident_task_query'){
      const result=receipt(body)?.task?.completion?.result
      assert.ok(result?.evidence?.length)
-     return call('resident_dependency_evaluate',{operationId:'verify-current',...edge,decision:'satisfied',evidence:result.evidence})
+     return controlDependency(review.taskId,{operationId:'verify-current',...edge,decision:'satisfied',evidence:result.evidence})
     }
     if(last==='resident_dependency_evaluate'){
-     assert.equal(receipt(body)?.result?.dependency?.state,'satisfied',String(body.messages.at(-1)?.content).slice(0,240))
+     assert.equal(receipt(body)?.result?.result?.dependency?.state,'satisfied',String(body.messages.at(-1)?.content).slice(0,240))
      return settle(input)
     }
     if(last==='resident_router_settle'&&!attempted.has(review.id+':post')){
@@ -1234,9 +1236,8 @@ test('recorded prerequisite results can be reviewed after their original complet
     const edge=state?.dependencies?.find(row=>row.taskId===target)
     assert.ok(event&&edge)
     completions.set(event.id,event.taskEventId)
-    return call('resident_dependency_evaluate',{operationId:'wait:'+edge.id,dependencyId:edge.id,completionEventId:event.taskEventId,
-     prerequisiteRequirementRevision:edge.prerequisiteRequirementRevision,requirementRevision:edge.requirementRevision,
-     controlRevision:edge.controlRevision,arrangementRevision:edge.arrangementRevision,decision:'wait',evidence:['Peer acknowledgement not yet available']})
+    return controlDependency(target,{operationId:'wait:'+edge.id,dependencyId:edge.id,completionEventId:event.taskEventId,
+     decision:'wait',evidence:['Peer acknowledgement not yet available']})
    }
    const event=input.events.find(row=>row.kind==='task.completed'&&row.taskId!==target&&!completions.has(row.id))
    if(event)return call('resident_task_query',{taskId:event.taskId,detail:'full'})
@@ -1501,7 +1502,7 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
       assert.match(text,/按任务关联性和证据量分组/)
       assert.match(text,/你是任务负责人，负责推进任务直到交付.*该开发的派开发，该测试的派测试，该验收的按标准验收/)
       assert.match(text,/能在当前授权内自己验证、补证或完成的，先用现有工具处理/)
-      assert.match(text,/只等指定消息.*到期前不巡检、不反复催.*仍无回复就由 Router 用 resident_task_close 关闭.*外部进展.*到约定时间用现有只读工具异步核查实际进展/)
+      assert.match(text,/只等指定消息.*到期前不巡检、不反复催.*仍无回复就由 Router 用 关单工具 关闭.*外部进展.*到约定时间用现有只读工具异步核查实际进展/)
       assert.match(text,/直接通知对应人员.*使用已配置且适用的通知 Skill.*不把自检回执当成内置跨会话发送工具的来源/)
       assert.match(text,/确实联系不到对应人员.*才在任务原渠道.*作为兜底.*不把原渠道回复当成已通知到人/)
       assert.match(text,/没有原渠道时记录具体卡点.*确认已发出的回执才记为已通知.*何时跟进/)
@@ -2036,7 +2037,7 @@ test('only delivered standalone work is excluded from historical review; daily c
    }
    if(row&&last==='resident_self_check_tasks'&&!marked){
     marked=true
-    return call('resident_task_delivered',{eventId:row.id,taskId,completionCommandId})
+    return call('resident_delegate',{kind:'delivered',eventId:row.id,taskId,completionCommandId})
    }
    return settle(input)
   }
@@ -2094,7 +2095,7 @@ test('the authenticated historical review applies each decision once, without se
     if(callbackPlans<4){
       callbackPlans++
       const task=await h.query('task.get',{taskId:ids.wait})
-      return call('resident_progress_follow_up',{operationId:'historical-callback-plan-'+Math.min(callbackPlans,3),selfCheckEventId:event.id,
+      return controlFollowUp({operationId:'historical-callback-plan-'+Math.min(callbackPlans,3),selfCheckEventId:event.id,
         taskId:callbackPlans===1?ids.deliver:ids.wait,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
         nextStep:{action:'Check acceptance record',owner:'Router',expectedAt:callbackPlans===2?'2000-01-01T00:00:00Z':'2099-01-01T00:00:00Z',estimated:true,waitKind:'scheduled'}})
     }
@@ -2109,15 +2110,14 @@ test('the authenticated historical review applies each decision once, without se
    if(!last||last==='resident_router_reply')return call('resident_self_check_tasks',args)
    if(last==='resident_self_check_tasks'){
     const task=await h.query('task.get',{taskId:ids.deliver})
-    return call('resident_task_delivered',{...args,taskId:ids.deliver,completionCommandId:task.completion.commandId})
+    return call('resident_delegate',{kind:'delivered',...args,taskId:ids.deliver,completionCommandId:task.completion.commandId})
    }
    if(last==='resident_task_delivered'){
-    const task=await h.query('task.get',{taskId:ids.close})
-    return call('resident_task_close',{...args,taskId:ids.close,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],reason:'The original work is no longer pursued.'})
+    return call('resident_delegate',{kind:'close',...args,taskId:ids.close,reason:'The original work is no longer pursued.'})
    }
    if(last==='resident_task_close'){
     planAttempts++
-    return call('resident_progress_follow_up',{operationId:'historical-plan-'+planAttempts,selfCheckEventId:event.id,
+    return controlFollowUp({operationId:'historical-plan-'+planAttempts,selfCheckEventId:event.id,
       taskId:'outside-historical-selection',
       nextStep:{action:'Check acceptance record',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'scheduled'}})
    }
@@ -2144,7 +2144,7 @@ test('the authenticated historical review applies each decision once, without se
  const configFile=join(paths.temp,'historical-router-config.json')
  await writeFile(configFile,JSON.stringify({...h.config,resident:{host:'127.0.0.1',port:server.address().port}}))
  const cli=async(...flags)=>JSON.parse((await promisify(execFile)(process.execPath,[
-  fileURLToPath(new URL('../bin/night-bot-router.js',import.meta.url)),configFile,'historical-review',...flags],{timeout:10000})).stdout)
+  fileURLToPath(new URL('../bin/night-bot-router.js',import.meta.url)),configFile,'historical-review',...flags],{timeout:nativeTestTimeout(10000)})).stdout)
  const before=await cli('--check')
  assert.equal(before.total,4)
  assert.deepEqual(before.counts,{pending:4})
@@ -2159,7 +2159,7 @@ test('the authenticated historical review applies each decision once, without se
  await h.service.whenIdle()
  for(const taskId of taskIds)outcomes.set(taskId,(await read(taskId)).task.state)
  assert.deepEqual([...outcomes.values()],['marked-delivered','closed','waiting','reopened'])
- const plans=h.results.filter(row=>row.name==='resident_progress_follow_up')
+ const plans=h.results.filter(row=>routerResultName(row)==='resident_progress_follow_up')
  assert.equal(plans.length,5)
  assert.match(JSON.stringify(plans[0].result),/ROUTER_HISTORICAL_REVIEW_SCOPE/)
  assert.match(JSON.stringify(plans[1].result),/ROUTER_HISTORICAL_REVIEW_SCOPE/)
@@ -2715,7 +2715,7 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
  const close=(taskId,eventId=event.id)=>registered.get('resident_task_close').execute({taskId,eventId,reason:'No remaining work.'},exec)
  const prompt=await describeGap({actor:exec.agent})
- assert.match(prompt,/resident_task_close.*本次断点的 eventId.*internalResultEventId 只用于核对/)
+ assert.match(prompt,/关单工具.*本次断点的 eventId.*internalResultEventId 只用于核对/)
  assert.match(prompt,/"eventId":"live-gap".*"internalResultEventId":"old-receipt"/)
  await assert.rejects(close('b'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
  await assert.rejects(close('a','not-admitted'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
@@ -3309,8 +3309,7 @@ test('a natural channel request drives Work evidence and Router disposition with
   if(!e)return settle(input)
   if(e.selfCheck?.historicalReview){
    if(e.kind==='router.self-check.completed'&&last!=='resident_task_close'){
-    const task=await h.query('task.get',{taskId})
-    return call('resident_task_close',{eventId:e.id,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+    return call('resident_delegate',{kind:'close',eventId:e.id,taskId,
      reason:'Internal request required no channel delivery and the retained result leaves no further work.'})
    }
    if(last==='resident_self_check_tasks')return call('resident_self_check_review',{eventId:e.id,taskIds:[taskId],methodHints:hints})
@@ -3708,6 +3707,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
    }
    throw Error(kind)
   },
+  discussLookup:async(_scope,args,readers)=>({result:{inbox:await readers.inbox(args.inbox)}}),
   command:async()=>assert.fail('reading must not issue ledger commands'),
   applyTaskAction:async()=>assert.fail('reading must not change a task')
  })
@@ -3721,7 +3721,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
  events=[{...message,kind:'operator.message'}]
  const requireNoEffect=code=>error=>error.code===code&&reportedToolEffect(error)==='not-executed'
  await assert.rejects(read('full'),requireNoEffect('ROUTER_TASK_FORBIDDEN'))
- await assert.rejects(toolsByName.get('resident_inbox_query').execute({requestSourceId:'missing',requestMessageVersion:1},exec),
+ await assert.rejects(toolsByName.get('resident_lookup').execute({inbox:{requestSourceId:'missing',requestMessageVersion:1}},exec),
    requireNoEffect('ROUTER_SOURCE_FORBIDDEN'))
  events=[message];stale=true
  await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)

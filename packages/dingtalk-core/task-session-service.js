@@ -1,4 +1,4 @@
-import {peerWaitReceiptId} from '../../src/tasks/peer-work.js'
+import {peerWaitReceiptId,sameCollaboration} from '../../src/tasks/peer-work.js'
 import {routerPreexecutionFailure} from '../../src/runtime/router-preexecution-proof.js'
 import {createExternalProgressJobs} from '../../src/channels/router-external-progress.js'
 import {createWorkLearningQueue,workLearningCandidate} from '../../src/memory/work-learning.js'
@@ -1165,7 +1165,14 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       &&task.ownerActorId===source.actorId&&task.sourceRefs.includes(source.sourceId))
       return {taskId,requirementRevision:task.requirementRevision}
   }
-  async function prepareDirectReply(args,exec){
+  async function prepareDirectReply(args,exec,{control=false}={}){
+    const record=()=>registerDirectReply(args,exec)
+    const receipt=control?(await readonlyLookups.applyTaskDecision('router:'+args.conversationId,
+      {taskId:args.taskDelivery?.taskId??args.completionBinding?.taskId??args.blockedBinding?.taskId??args.assistanceTaskId},record)).result:await record()
+    void deliverNotifications()
+    return receipt
+  }
+  async function registerDirectReply(args,exec){
     const measure=(phase,run)=>exec?.agent.measurePhase?exec.agent.measurePhase(phase,run):run()
     const source=args.source,selection=args.taskDelivery,kind=selection?'status':args.kind??'router-reply',notificationId=args.outboundId
     const audience=notificationAudience(args)
@@ -1229,7 +1236,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         :p.replyRequest??{kind:previous.kind,sourceId:p.sourceId,sourceVersion:p.sourceVersion,text:p.text,taskDelivery:p.taskDelivery,
           replyToMessageId:p.sourceMessageId,replyToActorId:notificationAudience(p).replyToActorId??p.actorId,recipientActorIds:notificationAudience(p).recipientActorIds??[],...(p.atAll?{atAll:true}:{}),artifactFiles:p.artifactFiles??[]})
       if(previous.kind!==kind||hash(canonicalReplyRequest(request))!==hash(saved))fail('DYNAMIC_COMMAND_ID_CONFLICT')
-      void deliverNotifications();return {notification:{...previous,payload:{...canonicalReplyRequest(p),...p.replyRequest?{replyRequest:canonicalReplyRequest(p.replyRequest)}:{}}}}
+      return {notification:{...previous,payload:{...canonicalReplyRequest(p),...p.replyRequest?{replyRequest:canonicalReplyRequest(p.replyRequest)}:{}}}}
     }
     // Frozen historical requests returned above retain their original receipt.
     if(selection&&args.completionBinding&&selection.taskId!==args.completionBinding.taskId)fail('TASK_DELIVERY_COMPLETION_MISMATCH')
@@ -1285,7 +1292,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         sourceRef:{messageId:source.messageId,messageVersion:source.version,actorId:source.actorId},replyToMessageId,replyToActorId,
         recipientActorIds:recipients,...(args.atAll?{atAll:true}:{}),replyKind:'substantive',taskIds:selection?[selection.taskId]:[],topicRefs:[],replyRequest:request,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
         ...(selection?{taskDelivery:selection}:{}),...(artifactFiles.length?{artifactFiles,deliveryId:notificationId}:{})}},'prepare-notification:'+notificationId))
-    void deliverNotifications();return receipt.result
+    return receipt.result
   }
   async function notifyTaskMilestone(binding,{text},signal){
     if(!await currentTask(binding))fail('TASK_SESSION_STALE')
@@ -1368,6 +1375,11 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     notify:undefined})
   const lookupTimezone=groupId=>residentStore.getGroup(groupId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone
   readonlyLookups=createRouterReadonlyLookups({ctx,query,command,timezone:lookupTimezone,models:()=>roleModels('router'),selfCheckBatchMs:config.selfCheckBatchMs,schedule:(groupId,options)=>kickGroup(groupId,config.globalRouter===true?options:undefined)})
+  const readLookup=(kind,args)=>hostScheduler(()=>readonlyLookups.read(kind,args))
+  const discussLookup=(scope,args,read)=>hostScheduler(()=>readonlyLookups.discuss(scope,args,read))
+  const lookupTaskView=target=>({taskId:target.taskId,title:target.title,objective:target.objective,status:target.status,control:target.control,
+    drained:target.drained,updatedAt:target.updatedAt,goalDeliveredAt:target.completion?.goalDeliveredAt??null,
+    completionAction:target.completion?.result?.action??null})
   const dailyReviewEnabled=()=>!closed&&config.globalRouter===true&&reflection&&reflection.config?.enabled!==false
   const workLearning=createWorkLearningQueue(async({taskId,commandId},signal)=>{
     if(!dailyReviewEnabled())return
@@ -1753,9 +1765,40 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   }):undefined
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
-    query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),
+    query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),readLookup,
+    runControlTaskAction:({conversationId,lookupSessionId,taskId},apply)=>
+      hostScheduler(()=>readonlyLookups.applyTaskDecision('router:'+conversationId,{lookupSessionId,taskId},apply)),
+    dispatchTemporaryWork:({conversationId,generation,taskId:requestedTaskId,lookupSessionId,operationId,instruction})=>
+      hostScheduler(()=>readonlyLookups.dispatch('router:'+conversationId,{...requestedTaskId?{taskId:requestedTaskId}:{},lookupSessionId},
+        {taskId:requestedTaskId,instruction,operationId},async taskId=>{
+        const task=await requireTask(taskId)
+        if(await workScope(task)!==conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+        const source=await query('source.get',{sourceId:outcomeOriginId(task)})
+        if(!source||source.actorId!==task.ownerActorId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
+        if(task.completion?.goalDeliveredAt||task.status==='closed'||task.control==='cancelled')fail('ROUTER_TASK_INPUT_STOPPED')
+        const kind=task.status==='completed'?'reopen':'resume'
+        return applyDirectTaskAction({kind,taskId,conversationId,generation,source,useCurrentTask:true,
+          operationId,...kind==='reopen'?{sameGoal:true}:{},
+          ...instruction===undefined?{}:{text:instruction,continuation:instruction}})
+      })),
+    discussLookup:(conversationId,args,readers)=>discussLookup('router:'+conversationId,args,async({taskId,sourceId,keyword,inbox,reply})=>{
+      const records={}
+      if(inbox)records.inbox=await readers.inbox(inbox)
+      if(reply)records.reply=await readers.reply(reply)
+      if(taskId){
+        const target=await query('task.get',{taskId})
+        if(target&&await workScope(target)===conversationId&&!target.archiveRestoreHold&&!target.archiveRestore?.reviewRequired)records.task=lookupTaskView(target)
+        else records.task={status:'unavailable'}
+      }
+      if(sourceId)records.source=await query('router.source-current',{conversationId,sourceId,includeTaskIds:true})
+      if(keyword){
+        records.messages=await query('router.source-history',{conversationId,keyword,limit:5})
+        records.tasks=await query('router.task-index',{conversationId,keywords:[keyword],limit:5,includeRecentTerminal:true})
+      }
+      return records
+    }),
     ...binding.global?{startSelfCheck:args=>readonlyLookups.submit({...args,operationId:'self-check-review:'+hash([args.selfCheckEventId,[...args.taskIds].sort()])}),continueStandaloneSelfCheck}:{},
-    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:prepareDirectReply,
+    applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:(args,exec)=>prepareDirectReply(args,exec,{control:binding.global}),
     platformQuery:async(groupId,args)=>platformTaskPage(await readPlatformTasks(groupId),args,{groupId,timezone:lookupTimezone(groupId)}),
     platformConfig:groupId=>({responsibility:responsibilityFor(groupId),timezone:lookupTimezone(groupId),model:roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,maxConcurrentTasks:taskLimit()??null}),
     platformScheduleList:groupId=>platformSchedules.list(groupId),
@@ -1953,9 +1996,21 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           notifyMilestone:ordinaryRound?(args,version,signal)=>notifyTaskMilestone(version,args,signal):undefined,
           readMessages:async(kind,args)=>{
             try{
-              return kind==='history'
-                ?await query('work.source-history',args)
-                :await query('work.source-current',args)
+              const workTask=async id=>{
+                const target=await query('task.get',{taskId:id??taskId})
+                if(!target||target.archiveRestoreHold||target.archiveRestore?.reviewRequired
+                  ||target.taskId!==taskId&&!sameCollaboration(task,target))return {status:'unavailable'}
+                return lookupTaskView(target)
+              }
+              if(kind==='task')return hostScheduler(()=>workTask(args.taskId))
+              if(kind==='discuss')return discussLookup('work:'+binding.sessionId,args,async({taskId:target,sourceId,keyword})=>{
+                const records={}
+                if(target||!sourceId&&!keyword)records.task=await workTask(target)
+                if(sourceId)records.source=await query('work.source-current',{sourceId})
+                if(keyword)records.messages=await query('work.source-history',{keyword,limit:5})
+                return records
+              })
+              return await readLookup(kind==='history'?'work.source-history':'work.source-current',args)
             }catch(error){
               if(error.code==='ROUTER_SOURCE_HISTORY_INVALID')return {status:'unavailable',reason:'Use a valid time range or an anchor present in the requested conversation.'}
               throw error

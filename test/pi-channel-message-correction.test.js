@@ -13,9 +13,9 @@ for(const mode of ['edit','recall','recall-and-resend','unknown-recall','other-a
   if(body.messages.at(-1)?.role==='tool'&&last?.name==='resident_router_settle')return {text:'Settled'}
   const toolArgs={sourceId:source.sourceId,messageVersion:source.version}
   const correction=source.messageId==='fix'
-  if(correction&&mode==='recall'&&body.messages.at(-1)?.role!=='tool')return {tool:'resident_reply_query',args:{keyword:'旧数字是 9'}}
-  if(correction&&mode==='recall'&&last?.name==='resident_reply_query'){
-   const [reply]=last.result.value.replies
+  if(correction&&mode==='recall'&&body.messages.at(-1)?.role!=='tool')return {tool:'resident_lookup',args:{reply:{keyword:'旧数字是 9'}}}
+  if(correction&&mode==='recall'&&last?.name==='resident_lookup'){
+   const [reply]=last.result.value.result.reply.replies
    assert.equal(reply.notificationId,oldId)
    attempts++
    return {tool:'resident_router_correct_message',args:{...toolArgs,notificationId:reply.notificationId,action:'recall'}}
@@ -81,10 +81,10 @@ test('Router finds its reply by content in another connected group for the same 
   const identity={sourceId:source.sourceId,messageVersion:source.version}
   if(last?.role!=='tool'){
    if(id==='original')return {tool:'resident_router_reply',args:{...identity,operationId:'old-cross-recall',text:'旧方案需要补蓝色样本，请不要再用。'}}
-   return {tool:'resident_reply_query',args:{connectedRecall:{...identity,keyword:'补蓝色样本'}}}
+   return {tool:'resident_lookup',args:{reply:{connectedRecall:{...identity,keyword:'补蓝色样本'}}}}
   }
-  if(result?.name==='resident_reply_query'){
-   const rows=result.result.value.rows
+  if(result?.name==='resident_lookup'){
+   const rows=result.result.value.result.reply.rows
    queries.push({id,rows})
    if(rows.length===1)return {tool:'resident_router_correct_message',args:{...identity,notificationId:rows[0].notificationId,action:'recall'}}
   }

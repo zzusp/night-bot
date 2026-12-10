@@ -135,3 +135,20 @@ test('foreground preemption can defer a read-only reminder with an undispatched 
    assert.equal(noEffectRouterPacket(native(...entries),scope),undefined)
  }
 })
+
+test('only receipted Control dispositions may yield a self-check turn',()=>{
+ for(const kind of ['close','delivered','follow-up','dependency','note']){
+  const call={...tool('control','resident_delegate'),arguments:{taskId:'task',kind}}
+  assert.equal(settledSelfCheckPacket(native(ask(call)),scope),undefined)
+  assert.equal(settledSelfCheckPacket(native(ask(call),result(call.id,call.name)),scope),kind==='note'?undefined:'packet')
+ }
+})
+
+test('only the direct lookup variant is observational during Router recovery',()=>{
+ const direct={...tool('direct','resident_lookup'),arguments:{taskId:'existing'}}
+ const durable={...tool('durable','resident_lookup'),arguments:{background:{operationId:'track',sourceId:'source',messageVersion:1,taskIds:['existing']}}}
+ assert.equal(noEffectRouterPacket(native(ask(direct),result(direct.id,direct.name)),scope),'packet')
+ assert.equal(noEffectRouterPacket(native(ask(durable)),scope),undefined)
+ assert.equal(noEffectRouterPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
+ assert.equal(settledSelfCheckPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
+})

@@ -126,10 +126,10 @@ async function attachmentFixture(t,files=['chat-room'],holdCompletion=false,maxA
     operationId:'settle-'+sendId,eventIds:packet.events.map(row=>row.id),
     noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'Router chose not to send.',sourceQuote:event.source.text}]})
   if(sendId==='legacy-receipt-lookup'){
-   if(result(body,'resident_reply_query'))return call('resident_router_settle',{operationId:'settle-'+sendId,eventIds:[event.id],
+   if(result(body,'resident_lookup'))return call('resident_router_settle',{operationId:'settle-'+sendId,eventIds:[event.id],
     noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'Checked prior delivery.',sourceQuote:event.source.text}]})
    const old=(await h.query('notification.list')).find(row=>row.payload.sourceRef?.messageId==='send-legacy-file')
-   return call('resident_reply_query',{sourceId:old.payload.sourceId})
+   return call('resident_lookup',{reply:{sourceId:old.payload.sourceId}})
   }
   if(['send-existing','send-legacy-file','send-reported','send-bound-account','send-other-author','send-historical','retry-historical','send-new-legacy-audience','send-prior-version-file',...excluded].includes(sendId)){
    const fromReported=sendId!=='send-existing', task=await h.query('task.get',{taskId:fromReported?'task-reported':'task-private'})
@@ -409,7 +409,7 @@ test('the shared Router chooses existing file delivery for a current participant
  const legacyMessage=message('send-legacy-file','交付一份原件并保留旧来源键的回执。')
  const legacy=await deliver(legacyMessage,'delivered')
  await receive(message('legacy-receipt-lookup','核对原回执，不重复发送。'))
- const receipt=h.results.findLast(row=>row.name==='resident_reply_query').result.value.replies
+ const receipt=h.results.findLast(row=>row.name==='resident_lookup').result.value.result.reply.replies
  const oldParent=legacy.find(row=>!row.payload.artifact)
  const oldFile=legacy.find(row=>row.payload.artifact)
  assert.ok(receipt.some(row=>row.notificationId===oldParent.id&&row.state==='delivered'))
