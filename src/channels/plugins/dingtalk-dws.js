@@ -347,7 +347,7 @@ export async function apply(ctx,config={},dependencies={}){
         if(row.payload.recall)disposeIncoming(eventKey,messageId,ingressStore.snapshot().pendingRecalls?.some(item=>item.messageId===messageId)?'deferred':'settled')
       }catch{readFailed=true;ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}
     }
-    const deferred=(ingressStore.snapshot().deferredMessages??[]).slice().reverse()
+    const deferred=[...ingressStore.snapshot().deferredMessages??[]].sort((left,right)=>left.occurredAt.localeCompare(right.occurredAt))
     const start=legacyAfter?deferred.findIndex(row=>row.messageId===legacyAfter):-1
     const batch=deferred.slice(Math.max(0,start),Math.max(0,start)+8)
     legacyAfter=deferred[Math.max(0,start)+batch.length]?.messageId
