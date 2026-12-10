@@ -1,6 +1,6 @@
 # Task input and native retry boundary
 
-The default single-task runtime uses Pi 1.5.0 public AgentSession input queues,
+The default single-task runtime uses Pi 1.9.0 public AgentSession input queues,
 steer delivery, SessionManager branches and native retry settings. Night owns
 source authentication, task revisions, permissions and durable effect receipts.
 

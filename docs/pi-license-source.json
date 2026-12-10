@@ -1,41 +1,41 @@
 {
   "repository": "https://github.com/earendil-works/pi",
-  "tag": "v1.5.0",
-  "commit": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+  "tag": "v1.9.0",
+  "commit": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
   "license": "MIT",
-  "upstreamLicense": "https://raw.githubusercontent.com/earendil-works/pi/f9a26365568127461c47a07a37dcb42c140a3ac5/LICENSE",
-  "localLicense": "licenses/pi-1.5.0-MIT.txt",
-  "sha256": "0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+  "upstreamLicense": "https://raw.githubusercontent.com/earendil-works/pi/1a6ac0bd5f435e21e35f1f9314ac24765664820d/LICENSE",
+  "localLicense": "licenses/pi-1.9.0-MIT.txt",
+  "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7",
   "packages": [
     {
       "name": "@earendil-works/pi-agent-core",
-      "version": "1.5.0",
+      "version": "1.9.0",
       "sourcePackage": "packages/agent/package.json",
-      "sourcePackageSha256": "f602103f403398a90628258f4359099aa76ebc75b530fd5867c29c1d8ec791d0"
+      "sourcePackageSha256": "1e451173974e078d94a67de4dbae5395632180d7f96c15f0980caf5fd51ce0b8"
     },
     {
       "name": "@earendil-works/pi-ai",
-      "version": "1.5.0",
+      "version": "1.9.0",
       "sourcePackage": "packages/ai/package.json",
-      "sourcePackageSha256": "9bac9281776095c8cb1597b706e6cc43c1e082d77189c666b02d068d3c6b9aca"
+      "sourcePackageSha256": "17c3e1de641315b76b7d41cf2d763d7f910771dedb2f4b8a6ac9c8df5effd8b0"
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.5.0",
+      "version": "1.9.0",
       "sourcePackage": "packages/coding-agent/package.json",
-      "sourcePackageSha256": "990aac3caff17b717294fa792b4e3f60b991d274d9f4ab6977d6aa42aa43c95e"
+      "sourcePackageSha256": "801ac17ec19a402e34e3bcb92a758d99e8a7a75155ec44080e10f0b4f78bd959"
     },
     {
       "name": "@earendil-works/pi-schema",
-      "version": "1.5.0",
+      "version": "1.9.0",
       "sourcePackage": "packages/schema/package.json",
-      "sourcePackageSha256": "88f3e22dc6830ed0a7dc287ce82dfc63a0958483143031e6f0c462183ad6177c"
+      "sourcePackageSha256": "fbd078efcc9cd9c6ede9729bace1a7a269ca019ad96fc8acffd78cc6865ec75a"
     },
     {
       "name": "@earendil-works/pi-codemode",
-      "version": "1.5.0",
+      "version": "1.9.0",
       "sourcePackage": "packages/codemode/package.json",
-      "sourcePackageSha256": "afcb00a94e443af214e383989af8cdebd72bfbcb3c777846d6b0afe40bd22eab"
+      "sourcePackageSha256": "69a7b59fc345e4cf1324d4058a6d82c08e05061198be3493bcd15b291b1c6b17"
     }
   ],
   "verification": "Tag resolved by git ls-remote; tag/commit license bytes match; pinned source package names/version/license match installed package metadata. npm artifact integrity remains pinned by pnpm-lock.yaml."

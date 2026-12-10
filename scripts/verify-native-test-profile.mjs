@@ -14,12 +14,12 @@ export async function verifyOfficialPi(manifest) {
   manifest ??= JSON.parse(await readFile(rootManifest, 'utf8'))
   const versions = {}
   for (const [name, exports] of Object.entries(publicApis)) {
-    assert.equal(manifest.dependencies?.[name], '1.5.0', 'Pi must remain exactly pinned: ' + name)
+    assert.equal(manifest.dependencies?.[name], '1.9.0', 'Pi must remain exactly pinned: ' + name)
     const api = await import(name)
     for (const symbol of exports) assert.equal(typeof api[symbol], 'function', 'Public Pi API missing: ' + name + ':' + symbol)
     const version = name.endsWith('/pi-ai') ? api.PI_AI_VERSION : name.endsWith('/pi-coding-agent') ? api.VERSION
       : JSON.parse(await readFile(new URL(import.meta.resolve(name + '/package.json')), 'utf8')).version
-    assert.equal(version, '1.5.0', 'Installed Pi version differs: ' + name)
+    assert.equal(version, '1.9.0', 'Installed Pi version differs: ' + name)
     versions[name] = version
   }
   return versions
