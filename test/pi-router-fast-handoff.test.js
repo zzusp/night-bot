@@ -67,7 +67,7 @@ async function runHandoff(t,baseline){
     completedEvent=done
     const completion=ctx?.completionContexts?.find(row=>row.completion?.eventId===done.taskEventId)?.completion
     if(!completion&&completionStep===0){completionStep=1;return call('resident_task_query',{taskId:'original',detail:'full'})}
-    if(!completion&&completionStep===1){completionStep=2;return call('resident_reply_query',{sourceId:source.sourceId})}
+    if(!completion&&completionStep===1){completionStep=2;return call('resident_lookup',{reply:{sourceId:source.sourceId}})}
     if(completionStep<3){
      completionToReply=completionRequests;completionStep=3
      if(completion){

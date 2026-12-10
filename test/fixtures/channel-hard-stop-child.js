@@ -35,7 +35,7 @@ const h=await residentRouterHost(t,async body=>{
   if(!input.events.length)return {text:'Settled'}
   if(phase==='recover'&&['unknown','unfrozen'].includes(role)){
    const source=input.events[0].source
-   if(recoveryStep++===0)return {tool:'resident_reply_query',args:{sourceId:source.sourceId}}
+   if(recoveryStep++===0)return {tool:'resident_lookup',args:{reply:{sourceId:source.sourceId}}}
    if(recoveryStep===2&&role==='unfrozen')return {tool:'resident_router_reply',args:{operationId:'different-key-must-not-repeat',sourceId:source.sourceId,messageVersion:source.version,text:'Synthetic duplicate must be refused'}}
   }
   if(body.messages.at(-1)?.role==='tool'&&body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')return {text:'Settled'}

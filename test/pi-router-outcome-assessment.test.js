@@ -5,12 +5,12 @@ import {readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createRouterOutcomeAssessment} from '../src/channels/router-outcome-assessment.js'
 import {previousReworkResult} from '../src/channels/router-task-context.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerCallName,routerResultName,residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
 import {memoryScope} from '../src/memory/scope.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
-const latestTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const latestTool=body=>routerCallName(body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function:undefined)
 const settle=(events,extra={})=>call('resident_router_settle',{eventIds:events.map(e=>e.id),operationId:'settle:'+events.map(e=>e.id).join(','),...extra})
 test('rework baseline is bounded and stays on the exact same task and goal',()=>{
  const task={taskId:'work-a',contextRevision:0,metadata:{routerOutcomeContinuation:{eventId:'prior-inbox',text:'Verify one gap.',requirementRevision:2,controlRevision:3,contextRevision:0}}}
@@ -116,7 +116,7 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
     assert.equal(result.schedule,undefined)
     assert.match(texts,/不要发交付回复/)
     assert.match(texts,/打回原 Work.*推进原目标/)
-    assert.match(texts,/计划缺失、过期或等待条件已变.*resident_progress_follow_up.*taskVersion.*确认写入再结清/)
+    assert.match(texts,/计划缺失、过期或等待条件已变.*跟进登记工具.*确认写入再结清/)
     assert.match(texts,/仍有效就沿用，不重复查或写.*没有已核实的人不编造.*外部效果未知.*不重放/)
     assert.equal(result.taskEvent.result.nextStep,undefined)
     assert.ok(result.taskEvent.result.evidence.includes('格式 A 测试回执 A-01')||result.taskEvent.result.evidence.includes('样本 B-02 未取得，未验收'))
@@ -136,13 +136,13 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
    if(noNewPath&&!currentPlanAccepted){
     assert.match(texts,/计划缺失、过期或等待条件已变.*确认写入再结清/)
     if(last==='resident_progress_follow_up'){
-     const saved=h.results.findLast(row=>row.name==='resident_progress_follow_up')
+     const saved=h.results.findLast(row=>routerResultName(row)==='resident_progress_follow_up')
      assert.equal(saved.result.isError,false,JSON.stringify(saved.result))
      currentPlanAccepted=true
     }else if(last==='resident_task_query'){
      const {task,timing}=h.results.findLast(row=>row.name==='resident_task_query').result.value
      assert.equal(timing.nextStep,undefined,'the first-run plan is not current after rework')
-     return call('resident_progress_follow_up',{operationId:'register-missing-sample',taskId:task.taskId,
+     return controlFollowUp({operationId:'register-missing-sample',taskId:task.taskId,
       taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:waitingPlan})
     }else return call('resident_task_query',{taskId:result.taskId,detail:'full'})
    }
@@ -228,7 +228,7 @@ for(const waiting of [false,true])test('silent ordinary Work '+(waiting?'tracks 
    const task=await h.query('task.get',{taskId})
    if(waiting){
     if(last==='resident_progress_follow_up')return settle(events)
-    return call('resident_progress_follow_up',{operationId:'track-silent-dependency',taskId,
+    return controlFollowUp({operationId:'track-silent-dependency',taskId,
      taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep})
    }
    return call('resident_task_action',{operationId:'continue-silently',taskId,kind:'reopen',sameGoal:true,continuationOutcomeId:event.id,continuation:'验收格式 B，仍不向渠道发消息。',expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
@@ -251,7 +251,7 @@ for(const waiting of [false,true])test('silent ordinary Work '+(waiting?'tracks 
  assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),waiting?[]:[false])
  if(waiting){
   const conversationId=await h.query('router.work-scope',{taskId})
-  assert.deepEqual(h.results.filter(row=>row.name==='resident_progress_follow_up').map(row=>row.result.isError===true),[false])
+  assert.deepEqual(h.results.filter(row=>routerResultName(row)==='resident_progress_follow_up').map(row=>row.result.isError===true),[false])
   assert.equal(task.control,'active')
   assert.equal(task.completion.goalDeliveredAt,undefined)
   const [receipt]=await h.query('router.batch-events',{conversationId,eventIds:[firstResult.id]})
@@ -496,13 +496,13 @@ test('three accepted result returns surface the same-task retrospective before a
    else assert.match(texts,new RegExp('"reviewReturnStreak":'+(run-1)))
    if(run<=2)assert.doesNotMatch(texts,/准备第三次打回前先复盘/)
    else assert.match(texts,/准备第三次打回前先复盘/)
-   if(run>1&&run<4&&last!=='resident_progress_follow_up')return call('resident_progress_follow_up',{operationId:'new-evidence-'+run,taskId:id,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:{action:'核对另一个已找到的验收来源 '+run,owner:'原执行会话',expectedAt:new Date(Date.now()+86400000).toISOString(),estimated:true,waitKind:'scheduled',waitingFor:'新找到的格式证据来源 '+run}})
+   if(run>1&&run<4&&last!=='resident_progress_follow_up')return controlFollowUp({operationId:'new-evidence-'+run,taskId:id,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:{action:'核对另一个已找到的验收来源 '+run,owner:'原执行会话',expectedAt:new Date(Date.now()+86400000).toISOString(),estimated:true,waitKind:'scheduled',waitingFor:'新找到的格式证据来源 '+run}})
    if(run<4)return call('resident_task_action',{operationId:'return-'+run,kind:'reopen',taskId:id,sameGoal:true,continuationOutcomeId:result.id,continuation:'Check source '+run+' for the expected format; preserve previous evidence.',expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
    assert.match(texts,/原交办的已核实回复对象集中问具体问题/)
    assert.equal(task.metadata.routerOutcomeContinuation.reviewReturnStreak,3)
    if(last==='resident_router_reply'){received=true;return settle(events)}
    if(last==='resident_progress_follow_up')return call('resident_router_reply',{operationId:'one-question',sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,text:'验收以格式 A 还是 B 为准？两种格式的输出不同。'})
-   return call('resident_progress_follow_up',{operationId:'wait-original-question',taskId:id,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:{action:'收到原提出人的格式确认后按所选格式验收。',owner:'Router',expectedAt:new Date(Date.now()+86400000).toISOString(),estimated:true,waitKind:'reply',waitingFor:'原提出人确认格式 A 或 B'}})
+   return controlFollowUp({operationId:'wait-original-question',taskId:id,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:{action:'收到原提出人的格式确认后按所选格式验收。',owner:'Router',expectedAt:new Date(Date.now()+86400000).toISOString(),estimated:true,waitKind:'reply',waitingFor:'原提出人确认格式 A 或 B'}})
   }
   const fresh=events.find(row=>row.source?.messageId==='work')
   if(fresh){

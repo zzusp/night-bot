@@ -1,7 +1,7 @@
 import {join} from 'node:path'
 import {memoryHost,scriptedSkillGeneration} from './memory-host.js'
 import {nativeTestTimeout} from './native-lifecycle.js'
-import {GLOBAL_ROUTER_SESSION} from '../../src/channels/router-identity.js'
+import {GLOBAL_ROUTER_SESSION,residentActionName} from '../../src/channels/router-identity.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../../src/channels/router-self-check.js'
 import {openResidentStore} from '../../packages/dingtalk-core/store.js'
 import {openDynamicTaskStore} from '../../packages/dingtalk-core/dynamic-task-store.js'
@@ -9,6 +9,10 @@ import {openTaskSessionService} from '../../packages/dingtalk-core/task-session-
 
 export const requestText = body => body.messages.flatMap(message => typeof message.content === 'string'
   ? [message.content] : (message.content ?? []).filter(part => part.type === 'text').map(part => part.text))
+export const controlDependency=(taskId,{operationId,dependencyId,completionEventId,decision,evidence})=>({tool:'resident_delegate',args:{kind:'dependency',taskId,dependencyDecision:{operationId,dependencyId,completionEventId,decision,evidence}}})
+export const controlFollowUp=({taskId,taskVersion:_,...followUp})=>({tool:'resident_delegate',args:{kind:'follow-up',taskId,followUp}})
+export const routerCallName=call=>call?.name==='resident_delegate'?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
+export const routerResultName=row=>residentActionName(row.name,row.args)
 export const requestTools = body => body.tools?.map(tool => tool.function.name) ?? []
 export function requestEnvelope(body, prefix) {
   for (const text of requestText(body).toReversed()) {
@@ -56,7 +60,7 @@ export async function residentRouterHost(t, decide, options = {}) {
       notifications:{send:async()=>{throw Error('Channel replies must use registered transport')},
         readback:async()=>{throw Error('Channel replies must use registered transport')}}})
     opened = {service,store,residentStore}
-    ctx.on('tools/result',(execution,result)=>results.push({name:execution.name,sessionId:execution.agent?.id,result}))
+    ctx.on('tools/result',(execution,result)=>results.push({name:execution.name,args:execution.arguments,sessionId:execution.agent?.id,result}))
     for(const channelId of options.channelIds??['resident-fixture'])ctx.channels.registerTransport(channelId, {
       capabilities:options.transportCapabilities,
       ...options.channelAccountKey?{outboundAccountKey:()=>options.channelAccountKey(channelId)}:{},

@@ -135,10 +135,10 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
   const identity={sourceId:source.sourceId,messageVersion:source.version}
   if(!last){
    if(!fix)return {tool:'resident_channel_send',args:{eventId:event.id,destination:'person',destinationType:'chat',destinationBy:'id',text:'private initial catalog'}}
-   return {tool:'resident_reply_query',args:{directoryDirect:{...identity,keyword:'catalog'}}}
+   return {tool:'resident_lookup',args:{reply:{directoryDirect:{...identity,keyword:'catalog'}}}}
   }
-  if(last.name==='resident_reply_query'&&last.result.value?.rows?.length===1&&source.messageId!=='sending-owner-probe')
-   return {tool:'resident_router_correct_message',args:{...identity,notificationId:last.result.value.rows[0].notificationId,action:'recall'}}
+  if(last.name==='resident_lookup'&&last.result.value?.result.reply.rows?.length===1&&source.messageId!=='sending-owner-probe')
+   return {tool:'resident_router_correct_message',args:{...identity,notificationId:last.result.value.result.reply.rows[0].notificationId,action:'recall'}}
   return {tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:source.text,outcome:fix?'context-only':'handled-inline',reason:'Finished the requested action.'}]}}
  },{config:{globalRouter:true},correctionTransport:{
   directoryDirectRecallNamespace:'dingtalk-dws',correctionIdentity:()=> 'test-bot',
@@ -153,14 +153,14 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
  const [old]=await h.query('notification.list')
  assert.equal(old.state,'delivered');assert.equal(old.receipt.conversationId,'native-dm')
  await h.receive(channelMessage('foreign',{senderId:'different-person',text:'Recall the last catalog message'}));await h.service.whenIdle()
- assert.deepEqual(h.results.filter(r=>r.name==='resident_reply_query').at(-1)?.result.value,{rows:[]})
+ assert.deepEqual(h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply,{rows:[]})
  assert.equal(recalled.length,0)
  await h.receive(channelMessage('sending-owner-probe',{senderId:'test-bot',text:'Find the catalog that I sent to the other person'}));await h.service.whenIdle()
- const own=h.results.filter(r=>r.name==='resident_reply_query').at(-1)?.result.value.rows
+ const own=h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply.rows
  assert.equal(own?.[0]?.notificationId,old.id)
  assert.equal(recalled.length,0)
  await h.receive(channelMessage('authorized',{senderId:'person',text:'Recall the last catalog message'}));await h.service.whenIdle()
- const rows=h.results.filter(r=>r.name==='resident_reply_query').at(-1)?.result.value.rows
+ const rows=h.results.filter(r=>r.name==='resident_lookup').at(-1)?.result.value.result.reply.rows
  assert.equal(rows.length,1)
  assert.equal(rows[0].notificationId,old.id)
  assert.equal(rows[0].messageId,'visible-1')

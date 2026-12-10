@@ -34,11 +34,11 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
   if(!['question','status-second','foreign','foreign-org','group-b','group-no-grant','withdrawn','withdrawn-keyword','missing','ambiguous','unavailable','search-broad','context-has-list'].includes(id))return settle(batch)
   const asks=id==='question'?{}:{requestSourceId:source.sourceId,requestMessageVersion:source.version}
   if(!last){
-   assert.ok(tools.includes('resident_inbox_query'),JSON.stringify({id,tools}))
+   assert.ok(tools.includes('resident_lookup'),JSON.stringify({id,tools}));assert.ok(!tools.includes('resident_inbox_query')&&!tools.includes('resident_reply_query'))
    assert.ok(requestText(body).some(value=>value.includes('「已完成」「已中断」是执行轮次的事实，不是任务状态')))
    assert.ok(requestText(body).some(value=>value.includes('权限变化、补文件或让重新查看同一交付物，是原任务的进展')))
    assert.ok(requestText(body).some(value=>value.includes('有就直接用，不重新搜')))
-   assert.ok(requestText(body).some(value=>value.includes('本会话找不到就用已获准的 resident_inbox_query')))
+   assert.ok(requestText(body).some(value=>value.includes('resident_lookup(inbox)')))
    assert.ok(requestText(body).some(value=>value.includes('明确点名别人负责的下一步，不当成 Bot 获得执行授权')))
    assert.ok(requestText(body).some(value=>value.includes('产品反馈的用户使用问题修复后，用户场景复验由已明确的产品负责人接续')))
    assert.ok(requestText(body).some(value=>value.includes('撤掉 Bot 代做计划，不标记复验通过')))
@@ -53,25 +53,25 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     assert.ok(requestText(body).some(value=>value.includes('不把别处的记录带给无权受众')))
     return call('resident_task_lookup_context',{kind:'search',keywords:['发布']})
    }
-   if(id==='search-broad')return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:1})
-   return call('resident_inbox_query',{...asks,...filters,...id==='question'?{conversation:'release-a'}:{},...id.startsWith('foreign')?{keyword:'PRIVATE_RELEASE_MARKER'}:{},
+   if(id==='search-broad')return call('resident_lookup',{inbox:{...asks,author:'李甲',keyword:'发布清单',limit:1}})
+   return call('resident_lookup',{inbox:{...asks,...filters,...id==='question'?{conversation:'release-a'}:{},...id.startsWith('foreign')?{keyword:'PRIVATE_RELEASE_MARKER'}:{},
     ...id==='withdrawn-keyword'?{keyword:'unrelated-keyword'}:{},
     ...id==='missing'?{after:'2026-12-02T00:00:00+08:00',before:'2026-12-03T00:00:00+08:00'}:{},
-    ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} })
+    ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} }})
   }
   if(last==='resident_task_lookup_context'&&id==='status-second'){
    assert.deepEqual(JSON.parse(body.messages.at(-1).content).tasks,[])
-   return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:3})
+   return call('resident_lookup',{inbox:{...asks,author:'李甲',keyword:'发布清单',limit:3}})
   }
   if(last==='resident_router_reply'&&id==='status-second')return settle(batch)
   if(last==='resident_router_reply'&&id==='group-b'){groupReceipt=true;return settle(batch)}
-  if(last==='resident_inbox_query'){
+  if(last==='resident_lookup'){
    assert.ok(body.messages.at(-1).content.startsWith('{'),body.messages.at(-1).content)
-   const result=JSON.parse(body.messages.at(-1).content)
+   const result=JSON.parse(body.messages.at(-1).content).result.inbox
    if(id==='status-second'){
     const origin=result.source??result.sources?.find(item=>item.taskIds?.includes('second-release-review'))
-    if(!origin&&result.nextCursor!=null)return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:3,cursor:result.nextCursor})
-    if(origin&&!result.source)return call('resident_inbox_query',{...asks,conversation:origin.conversation.scopeId,sourceId:origin.sourceId,messageVersion:origin.messageVersion})
+    if(!origin&&result.nextCursor!=null)return call('resident_lookup',{inbox:{...asks,author:'李甲',keyword:'发布清单',limit:3,cursor:result.nextCursor}})
+    if(origin&&!result.source)return call('resident_lookup',{inbox:{...asks,conversation:origin.conversation.scopeId,sourceId:origin.sourceId,messageVersion:origin.messageVersion}})
     assert.ok(origin && origin.bodyAvailable!==false,JSON.stringify(result))
     assert.match(origin.text,/PROJ-41、PROJ-42/u)
     return call('resident_inbox_link_task',{operationId:'status-second-ref',sourceId:source.sourceId,messageVersion:source.version,
@@ -87,10 +87,10 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     assert.ok(!JSON.stringify(result).includes('PRIVATE_RELEASE_MARKER'))
     const receipt=result.source??result.sources[0]
     assert.deepEqual(receipt,{sourceId:first.sourceId,messageVersion:first.version,senderName:'李甲',timestamp:new Date(at).toISOString(),bodyAvailable:false})
-    if(!result.source)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1})
+    if(!result.source)return call('resident_lookup',{inbox:{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1}})
     if(id==='group-no-grant'){assert.equal(result.shareableProgress,undefined);return settle(batch)}
     statusPages.push(...result.shareableProgress.map(({taskId,status})=>({taskId,status})))
-    if(result.nextProgressCursor)return call('resident_inbox_query',{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1,progressCursor:result.nextProgressCursor})
+    if(result.nextProgressCursor)return call('resident_lookup',{inbox:{...asks,...filters,sourceId:receipt.sourceId,messageVersion:receipt.messageVersion,limit:1,progressCursor:result.nextProgressCursor}})
     assert.deepEqual(statusPages,[
      {taskId:'release-review',status:'completed'},{taskId:'second-release-review',status:'completed'}])
     return call('resident_router_reply',{operationId:'reply-group-b',sourceId:source.sourceId,messageVersion:source.version,text:'PROJ-41、PROJ-42 的核查均已完成。'})
@@ -102,7 +102,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     assert.equal(result.status,'found')
     assert.equal(result.sources.length,1)
     broadRows.push(result.sources[0].conversation.conversationName)
-    if(result.nextCursor!==null)return call('resident_inbox_query',{...asks,author:'李甲',keyword:'发布清单',limit:1,cursor:result.nextCursor})
+    if(result.nextCursor!==null)return call('resident_lookup',{inbox:{...asks,author:'李甲',keyword:'发布清单',limit:1,cursor:result.nextCursor}})
     assert.deepEqual(broadRows,['另一个群','发布群'])
     broad=true;return settle(batch)
    }
@@ -114,7 +114,7 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     knownRef=result.sources[0]
     assert.equal(knownRef.text,text)
     assert.deepEqual(knownRef.taskIds,['release-review','second-release-review'])
-    return call('resident_inbox_query',{sourceId:knownRef.sourceId})
+    return call('resident_lookup',{inbox:{sourceId:knownRef.sourceId}})
    }
    assert.equal(result.source.text,text)
    second=source
@@ -287,8 +287,8 @@ test('unattributed legacy receipts recover only on exact authenticated replay',{
   if(!source||last==='resident_router_settle')return {text:'Done'}
   if(source.messageId==='old-record')oldProcessed++
   if(['query','after-replay','after-switch'].includes(source.messageId)){
-   if(last==='resident_inbox_query'){
-    const result=JSON.parse(body.messages.at(-1).content)
+   if(last==='resident_lookup'){
+    const result=JSON.parse(body.messages.at(-1).content).result.inbox
     if(source.messageId!=='after-replay'){
      assert.equal(result.status,'unavailable')
      assert.deepEqual(result.sources,[])
@@ -300,7 +300,7 @@ test('unattributed legacy receipts recover only on exact authenticated replay',{
     }
     return settle(batch)
    }
-   return call('resident_inbox_query',{conversation:'来源组',author:'甲',requestSourceId:source.sourceId,requestMessageVersion:source.version})
+   return call('resident_lookup',{inbox:{conversation:'来源组',author:'甲',requestSourceId:source.sourceId,requestMessageVersion:source.version}})
   }
   return settle(batch)
  },{config:{globalRouter:true},channelAccountKey:()=>account,strictModelDecisions:true})
@@ -392,15 +392,15 @@ test('A single inbox filter stays in the request conversation instead of failing
   if(!batch||lastTool(body)==='resident_router_settle')return {text:'Done'}
   const source=batch.events.find(e=>e.source)?.source
   if(source?.messageId!=='scope-search')return settle(batch)
-  if(lastTool(body)==='resident_inbox_query'){
-   const result=JSON.parse(body.messages.at(-1).content)
+  if(lastTool(body)==='resident_lookup'){
+   const result=JSON.parse(body.messages.at(-1).content).result.inbox
    assert.equal(result.status,'found')
    assert.deepEqual(result.sources.map(row=>row.messageId),['current-checklist'])
    assert.match(requestText(body).join('\n'),/参数错误不是零命中/)
    matched=true
    return settle(batch)
   }
-  return call('resident_inbox_query',{requestSourceId:source.sourceId,requestMessageVersion:source.version,keyword:'背景清单'})
+  return call('resident_lookup',{inbox:{requestSourceId:source.sourceId,requestMessageVersion:source.version,keyword:'背景清单'}})
  },{config:{globalRouter:true},strictModelDecisions:true})
  for(const [id,conversationId,text] of [['current-checklist','current-room','背景清单：当前会话已知版本。'],['outside-checklist','other-room','背景清单：另一会话版本。'],['scope-search','current-room','只按关键词查一下原记录。']]){
   await h.receive(channelMessage(id,{conversationId,text}))
@@ -449,4 +449,87 @@ for(const relation of ['reference','supplement'])test(`Router links a verified s
  else assert.equal(after.sessionId,before.sessionId)
  assert.equal(workRuns,relation==='reference'?1:2)
  assert.equal(h.sent.length,0)
+})
+
+for(const live of [false,true])test('temporary conversation delegates to the same '+(live?'running':'stopped')+' Work',{timeout:nativeTestTimeout(65000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const workId='temporary-delegate-work',note='Use verified fixture record R-7',extra='Add verified fixture record R-8'
+ let workSession,workRuns=0,lookup,controlPackets=0
+ const h=await residentRouterHost(t,async body=>{
+   const names=requestTools(body),last=lastTool(body)
+   const control=requestEnvelope(body,'Control request:')
+   if(control){
+     assert.deepEqual(names.filter(name=>name!=='tool_search'),['task_peer_send'])
+     if(last==='task_peer_send')return {text:'Handoff accepted.'}
+     controlPackets++
+     assert.equal(control.taskId,workId)
+     assert.equal(control.text,controlPackets===1?note:extra)
+     return live?{toolBatch:[call('task_peer_send',control),call('task_peer_send',control)]}:call('task_peer_send',control)
+   }
+   if(names.includes('task_result')){
+     if(last==='task_result')return {text:'Result recorded.'}
+     const input=requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(x=>x?.task?.taskId===workId)
+     assert.ok(input)
+     workSession??=input.task.sessionId
+     assert.equal(input.task.sessionId,workSession)
+     if(++workRuns===1){
+       if(!live)return call('task_result',{decision:{action:'blocked',summary:'Original evidence absent',evidence:[],limitations:[]}})
+       entered.resolve();await release.promise
+       return call('read',{path:'work/missing-fixture.txt'})
+     }
+     assert.ok(requestText(body).some(text=>text.includes(workRuns===3?extra:note)))
+     return call('task_result',{decision:{action:'complete',summary:workRuns===3?'Original Work consumed R-8':'Original Work consumed R-7',evidence:[],limitations:[]}})
+   }
+   const batch=requestEnvelope(body,'Router 请求：')
+   if(!batch||last==='resident_router_settle')return {text:'Done.'}
+   const source=batch.events.find(e=>e.source)?.source
+   if(!source)return settle(batch,{noReplyOutcomeEventIds:batch.events.filter(e=>e.trackOutcome).map(e=>e.id)})
+   if(source.messageId==='temporary-delegate-start'){
+     if(last==='resident_task_plan')return settle(batch)
+     return call('resident_task_plan',{operationId:'temporarily-delegate-start',sourceId:source.sourceId,messageVersion:source.version,
+       tasks:[{taskId:workId,title:'Verify a fixture record',objective:'Verify R-7',requirements:[],handoff:'Check the existing evidence.'}],dependencies:[]})
+   }
+   if(last==='resident_lookup'||last==='resident_delegate'||last==='task_peer_send')return settle(batch)
+   if(source.messageId==='temporary-delegate-append')return call('task_peer_send',{taskId:lookup,messageId:'append-r8',text:extra})
+   if(source.messageId==='temporary-delegate-read')return call('resident_lookup',{lookupSessionId:lookup})
+   return call('resident_delegate',{taskId:workId,kind:live?'note':'resume',instruction:note})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const room={conversationId:'temporary-delegate-room'}
+ await h.receive(channelMessage('temporary-delegate-start',room))
+ if(live)await entered.promise
+ else await h.service.whenIdle()
+ const before=await h.query('task.get',{taskId:workId})
+ await h.receive(channelMessage('temporary-delegate-next',room))
+ const result=await eventually(()=>h.results.find(row=>row.name==='resident_delegate')?.result,'temporary conversation accepted the original task command')
+ assert.equal(result.isError,false,JSON.stringify(result))
+ const receipt=result.value??JSON.parse(result.content[0].text)
+ assert.equal(receipt.result.result.task.taskId,workId)
+ lookup=receipt.lookupSessionId
+ if(live)release.resolve()
+ await h.service.whenIdle()
+ await h.receive(channelMessage('temporary-delegate-read',room))
+ await h.service.whenIdle()
+ const after=await h.query('task.get',{taskId:workId})
+ assert.equal(after.sessionId,before.sessionId)
+ assert.equal(after.completion.summary,'Original Work consumed R-7')
+ assert.equal(workRuns,2)
+ assert.equal(controlPackets,1)
+ const read=h.results.find(row=>row.name==='resident_lookup')?.result
+ assert.equal(read?.isError,false,JSON.stringify(read))
+ const answer=read.value??JSON.parse(read.content[0].text)
+ assert.equal(answer.lookupSessionId,lookup)
+ assert.equal(answer.result.task.taskId,workId)
+ assert.equal(h.results.filter(row=>row.name==='resident_delegate').length,1)
+ assert.equal(h.sent.length,0)
+ if(live)assert.equal(after.leaseEpoch,before.leaseEpoch)
+ await h.receive(channelMessage('temporary-delegate-append',room))
+ await h.service.whenIdle()
+ const appended=await h.query('task.get',{taskId:workId})
+ assert.equal(appended.sessionId,before.sessionId)
+ assert.equal(appended.completion.summary,'Original Work consumed R-8')
+ assert.equal(controlPackets,2)
+ assert.equal(workRuns,3)
+ const control=h.host.ctx.agents.get('control-'+lookup).piSession.sessionManager.getEntries()
+ assert.equal(control.filter(row=>row.customType==='night.business-input'&&row.details?.source?.kind==='router-control').length,2)
 })

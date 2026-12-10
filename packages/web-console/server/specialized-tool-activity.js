@@ -3,27 +3,31 @@
 // Memory/Skills bodies keep their independent read boundary. The actual Router
 // lookup is a tool-free NativeJob, not a child AgentSession with an openable tab.
 const lookupName = 'resident_task_lookup_async'
+const lookupMode = 'resident_lookup.background'
 const lookupStates = new Set(['pending', 'completed', 'failed', 'timed-out', 'interrupted'])
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const router = identity => object(identity) && identity.taskId == null
   && typeof identity.sessionId === 'string' && identity.sessionId.length > 0
   && typeof identity.conversationId === 'string' && identity.conversationId.length > 0
   && Number.isSafeInteger(identity.generation) && identity.generation >= 1
-const projected = value => ({toolName: lookupName, text: JSON.stringify(value, null, 2), redacted: true})
+const projected = (toolName, value) => ({toolName, text: JSON.stringify(value, null, 2), redacted: true})
 
 export function specializedToolInput(name, args, identity) {
-  if (name !== lookupName || !router(identity) || !object(args)) return null
-  const ids = args.taskIds
+  const mode = name === 'resident_lookup' && object(args?.background) ? lookupMode : name === lookupName ? lookupName : undefined
+  const input = mode === lookupMode ? args?.background : args
+  if (!mode || !router(identity) || !object(input)) return null
+  const ids = input.taskIds
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3
     || ids.some(id => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== ids.length) return null
   // Count the requested targets, never claim their existence, progress or access.
-  return projected({taskCount: ids.length})
+  return projected(mode, {taskCount: ids.length})
 }
 
-export function specializedToolOutput(name, raw, identity) {
-  if (name !== lookupName || !router(identity) || !object(raw)
+export function specializedToolOutput(name, raw, identity, background = false) {
+  const mode = name === 'resident_lookup' && background ? lookupMode : name === lookupName ? lookupName : undefined
+  if (!mode || !router(identity) || !object(raw)
     || raw.readOnly !== true || !lookupStates.has(raw.status)) return null
   // A returned pending receipt is not a completed lookup or a completed task.
   // IDs, model summaries, snapshots, private details and errors are not selected.
-  return projected({status: raw.status, readOnly: true})
+  return projected(mode, {status: raw.status, readOnly: true})
 }

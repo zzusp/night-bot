@@ -40,12 +40,12 @@ test('Router inbox identity lookup carries wording evidence without sending', {t
   const last=body.messages.at(-1),tool=last.role==='tool'
      ?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
   if(tool==='resident_router_settle')return {text:'Done'}
-  if(tool==='resident_inbox_query'){
-   received=JSON.parse(last.content)
+  if(tool==='resident_lookup'){
+   received=JSON.parse(last.content).result.inbox
    return {tool:'resident_router_settle',args:{operationId:'settle-addressing-lookup',eventIds:[event.id],
     noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'context-only',reason:'Recorded fixture context.'}]}}
   }
-  return {tool:'resident_inbox_query',args:{sourceId:event.sourceId,messageVersion:event.messageVersion}}
+  return {tool:'resident_lookup',args:{inbox:{sourceId:event.sourceId,messageVersion:event.messageVersion}}}
  },{config:{globalRouter:true},strictModelDecisions:true})
  const message=channelMessage('addressing-source',{senderName:'陈晨'}), actorId=h.host.ctx.channels.identity(message).principal
  await h.host.ctx.memory.store.remember(memoryScope({actorId:'fixture'}),{

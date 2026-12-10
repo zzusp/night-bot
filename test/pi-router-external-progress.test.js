@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema,externalProgressTools} from '../src/channels/router-external-progress.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerCallName,residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {readInProgressProcess} from '../src/channels/external-progress-reader-process.js'
 import {openWebLedger} from '../packages/web-console/server/ledger.js'
@@ -182,7 +182,10 @@ test('an older lease cannot use its late evidence to continue but Router can sti
 })
 
 const call=(tool,args={})=>({tool,args})
-const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.tool_calls)?.tool_calls?.at(-1)?.function.name:undefined
+const lastCall=body=>{
+ const call=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function:undefined
+ return routerCallName(call)
+}
 const workInput=body=>requestText(body).flatMap(text=>{try{const row=JSON.parse(text);return row?.task?.taskId?[row]:[]}catch{return []}}).at(-1)
 
 test('Router registers a generic reader, checks it in the background, and continues only the relevant original task', {timeout:nativeTestTimeout(50000)}, async t=>{
@@ -352,7 +355,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
   const row=input.events[0]
   const settle=()=>call('resident_router_settle',{operationId:'settle:'+row.id,eventIds:input.events.map(row=>row.id)})
   if(row.kind==='source.message'&&row.source.messageId==='accept-fixture'){
-   if(!last)return call('resident_task_delivered',{eventId:row.id,taskId:parent,completionCommandId})
+   if(!last)return call('resident_delegate',{kind:'delivered',eventId:row.id,taskId:parent,completionCommandId})
    return call('resident_router_settle',{operationId:'accept-fixture',eventIds:[row.id],
     noTaskDispositions:[{eventId:row.id,sourceQuote:row.source.text,outcome:'handled-inline',reason:'Confirmed delivery of the verified result.'}]})
   }
@@ -361,7 +364,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
     handoff:'Verify the latest candidate and deliver it.',deliveryAt:fixtureDelivery,nextStep:{action:'Verify the candidate',owner:'Work',expectedAt:fixtureDelivery,estimated:false,waitKind:'scheduled'}}]})}
   if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='blocked'){
    originalFinished=true
-   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
+   if(!last)return controlFollowUp({operationId:'set-review-time',taskId:parent,...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
    return settle()
   }
   if(row.kind==='router.self-check'){
@@ -393,8 +396,8 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
    assert.equal(row.externalProgress.followUpDispositionRequired,true)
    helperReceipt={eventId:row.id,conversationId:input.conversationId}
    assert.equal(row.externalProgress.evidence.summary,'Current work moved to a replacement candidate')
-   if(restartOnly||last==='resident_task_action')return call('resident_task_close',{eventId:row.id,taskId:helper,
-    taskVersion:[1,1,0],reason:'Fresh investigation evidence received; no remaining work in this subtask.'})
+   if(restartOnly||last==='resident_task_action')return call('resident_delegate',{kind:'close',eventId:row.id,taskId:helper,
+    reason:'Fresh investigation evidence received; no remaining work in this subtask.'})
    return call('resident_task_action',{operationId:'continue-after-discovery',taskId:parent,kind:'reopen',sameGoal:true,externalProgressEventId:row.id,
     expectedRequirementRevision:1,expectedControlRevision:1,continuation:'Verify and deliver the replacement candidate.'})
   }

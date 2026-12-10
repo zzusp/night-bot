@@ -23,6 +23,7 @@ const descriptors: Record<string, Descriptor> = {
   resident_skill_query: {kind: 'skill', label: '查询技能'},
   resident_skill_mutate: {kind: 'skill', label: '维护技能'},
   resident_task_lookup_async: {kind: 'lookup', label: '后台只读查询'},
+  'resident_lookup.background': {kind: 'lookup', label: '后台只读查询'},
   resident_task_plan: {kind: 'resident', label: '安排任务'},
   resident_task_query: {kind: 'resident', label: '查询任务'},
   resident_task_action: {kind: 'resident', label: '调度任务'},
@@ -89,7 +90,7 @@ export function specializedToolSummary(toolName: string, output?: {
     if ((toolName.startsWith('resident_memory_') || toolName === 'resident_skill_mutate') && value.ok === false)
       return {label:value.committed === true ? '结果待核实' : '未成功',tone:value.committed === true ? 'warning' : 'danger'};
     if (toolName === 'resident_memory_review' && value.ok === true && value.operation === 'review') return {label:'已核对',tone:'success'};
-    if (toolName !== 'resident_task_lookup_async') return null;
+    if (toolName !== 'resident_task_lookup_async' && toolName !== 'resident_lookup.background') return null;
     return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 2
       && value.readOnly === true && typeof value.status === 'string' && Object.hasOwn(lookupSummary, value.status)
       ? {...lookupSummary[value.status]} : null;

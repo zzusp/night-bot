@@ -290,3 +290,40 @@ test('legacy normal blocked rounds close from their own receipts without new del
   assert.equal(turns,2);assert.equal(h.sent.length,sent);assert.deepEqual(await h.query('task.events'),events)
   for(const [index,task] of before.entries())assert.deepEqual((await h.host.ctx.sessionPersistence.readNative(task.sessionId,{requireComplete:true})).entries,journals[index].entries)
 })
+
+test('Control records the Router dependency decision on the original task after real Work completion',{timeout:nativeTestTimeout(80000)},async t=>{
+ const prerequisite='control-before',dependent='control-after',proof='Fixture proof accepted.'
+ let h;let workStarts=0,step=0
+ h=await residentRouterHost(t,async body=>{
+  if(requestText(body).some(text=>text.includes('NIGHT_BOT_TASK_REFLECTION')))return {text:'{"lessons":[]}'}
+  const tools=requestTools(body),last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  if(tools.includes('task_result')){
+   if(last==='task_result')return {text:'Recorded'}
+   const work=taskInput(body)
+   if(work.task.taskId===dependent){++workStarts;assert.equal(work.task.dependencies[0].state,'satisfied')}
+   return call('task_result',{decision:{action:'complete',summary:proof,evidence:[proof],limitations:[]}})
+  }
+  const packet=requestEnvelope(body,"Router 请求：")
+  if(!packet||last==='resident_router_settle')return {text:'Settled'}
+  assert.ok(!tools.includes('resident_dependency_evaluate'))
+  const event=packet.events.find(e=>e.kind==='task.completed'&&e.taskId===prerequisite)
+  const source=packet.events.find(e=>e.source?.messageId==='control-dependency')?.source
+  if(source&&!last)return call('resident_task_plan',{operationId:'control-ordered',sourceId:source.sourceId,messageVersion:source.version,
+   tasks:[prerequisite,dependent].map(taskId=>({taskId,title:taskId,objective:'Check a fixture',requirements:[],handoff:'Check a fixture.'})),
+   dependencies:[{taskId:dependent,prerequisiteTaskId:prerequisite,condition:'Verified fixture proof'}]})
+  if(event&&step<3){
+   const [edge]=await h.query('router.dependencies',{taskId:dependent})
+   const operation={operationId:'control-proof-'+step,dependencyId:edge.id,completionEventId:event.taskEventId,decision:'satisfied',evidence:[step===0?'Unverified claim':proof]}
+   if(step===1){assert.match(String(body.messages.at(-1).content),/ROUTER_EVIDENCE_REFERENCE_INVALID/);assert.equal(edge.state,'pending');assert.equal(workStarts,0)}
+   if(step++<2)return call('resident_delegate',{kind:'dependency',taskId:dependent,dependencyDecision:operation})
+   assert.equal(JSON.parse(body.messages.at(-1).content).result.result.dependency.state,'satisfied')
+  }
+  return call('resident_router_settle',{operationId:'settle:'+packet.events.map(row=>row.id).join(','),eventIds:packet.events.map(row=>row.id)})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('control-dependency',{text:'Check the first fixture before the second starts.'}))
+ await h.service.whenIdle()
+ assert.equal(workStarts,1,JSON.stringify(h.results.map(row=>[row.name,row.result.isError])))
+ assert.equal((await h.query('task.get',{taskId:dependent})).status,'completed')
+ assert.deepEqual((await h.query('router.evaluations',{taskId:dependent})).map(r=>r.decision),['satisfied'])
+ assert.equal(h.sent.length,0)
+})

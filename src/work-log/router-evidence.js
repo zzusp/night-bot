@@ -11,14 +11,16 @@ export async function collectRouterDay({persistence,day,timezone,cutoff,schedule
  if(typeof persistence?.stat!=='function'||!await persistence.stat(GLOBAL_ROUTER_SESSION))return []
  const saved=await persistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
  if(!isGlobalRouter(saved.header))return []
- const facts=[]
+ const facts=[],backgroundIds=new Set()
  for(const row of saved.entries??[]){
+  if(row.type==='message'&&row.message?.role==='assistant')for(const block of row.message.content??[])
+   if(block.type==='toolCall'&&block.name==='resident_lookup'&&block.arguments?.background!==undefined)backgroundIds.add(block.id)
   if(!inDay(row.timestamp,day,timezone,cutoff))continue
   if(scheduleWrites)recordScheduleWrite(row,scheduleWrites)
   if(row.type==='custom_message'&&row.customType==='night.business-input'
     &&['conversation-router','conversation-router-held-review'].includes(row.details?.source?.kind)){
    facts.push({id:row.id,at:row.timestamp,title:'Router',kind:'router-input',text:'Router 接纳一批处理事件；接纳不代表任务完成。'})
-  }else if(row.type==='message'&&row.message?.role==='toolResult'&&decisionTools.has(row.message.toolName)){
+  }else if(row.type==='message'&&row.message?.role==='toolResult'&&(decisionTools.has(row.message.toolName)||row.message.toolName==='resident_lookup'&&backgroundIds.has(row.message.toolCallId))){
    const {toolName,isError}=row.message
    facts.push({id:row.id,at:row.timestamp,title:'Router',kind:isError?'router-tool-error':'router-tool-result',
     text:isError?'Router 工具报告错误：'+toolName:'Router 工具有返回：'+toolName+'；返回不代表送达或任务完成。'})

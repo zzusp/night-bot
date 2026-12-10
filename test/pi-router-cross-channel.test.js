@@ -50,7 +50,7 @@ test('explicit immediate text goes to a connected group with no inbound source a
 
 test('readonly lookup returns to Router and Router delivers to the explicitly named group', {timeout:nativeTestTimeout(40000)},async t=>{
   const release=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>release.resolve())
-  let lookup,notice
+  let lookup,notice,original
   const h=await residentRouterHost(t,async body=>{
     if(!requestTools(body).includes('resident_router_settle')&&requestText(body).some(text=>text.includes('NIGHT_ROUTER_TASK_LOOKUP'))){
       started.resolve();await release.promise
@@ -59,20 +59,26 @@ test('readonly lookup returns to Router and Router delivers to the explicitly na
     const events=requestEnvelope(body,'Router 请求：')?.events??[],last=lastCall(body)
     const event=events.find(row=>row.kind==='router.lookup.completed'||row.source?.messageId==='status')??events[0]
     if(!event||last==='resident_router_settle')return {text:'Done'}
+    if(event.source?.messageId==='status')original=event
+    if(!lookup&&original){
+      const request=body.messages.findLast(row=>row.role==='assistant'&&row.tool_calls?.some(call=>call.function.name==='resident_lookup'))
+        ?.tool_calls.find(call=>call.function.name==='resident_lookup')
+      const receipt=body.messages.findLast(row=>row.role==='tool'&&row.tool_call_id===request?.id)
+      if(receipt){
+        lookup=JSON.parse(receipt.content).lookupId
+        assert.ok(lookup)
+        const settlement=settle(original,'async-query',{lookupId:lookup})
+        settlement.args.eventIds=[...new Set([original.id,...events.map(row=>row.id)])]
+        return settlement
+      }
+    }
     if(event.kind==='router.lookup.completed'){
       if(last==='resident_channel_send'){notice=lastResult(body).notification;return settle(event)}
       assert.equal(event.lookupResult.state,'completed')
       return send(event,'示例＆验证进度…',event.lookupResult.summary)
     }
     if(!event.sourceId)return settle(event)
-    if(last==='resident_task_lookup_async'){
-      assert.match(body.messages.at(-1).content,/^\{/,JSON.stringify(event))
-      lookup=lastResult(body).lookupId
-      const receipt=settle(event,'async-query',{lookupId:lookup})
-      receipt.args.eventIds=events.map(row=>row.id)
-      return receipt
-    }
-    return call('resident_task_lookup_async',{operationId:'find-existing-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-work']})
+    return call('resident_lookup',{background:{operationId:'find-existing-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-work']}})
   },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
   await h.host.ctx.channels.registerConversation(resultMessage())
   const scope=await h.host.ctx.channels.registerConversation(channelMessage('origin-fixture'))

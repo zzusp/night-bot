@@ -1,3 +1,4 @@
+import {controlFollowUp,routerCallName} from './fixtures/resident-router-host.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {mkdtemp,rm} from 'node:fs/promises'
@@ -258,9 +259,9 @@ test('due-task reminders skip running tasks and leaves unclassified completions 
  assert.deepEqual((await f.page(await f.tick(now+4*hour))).tasks.map(row=>row.taskId),['unresolved'])
 })
 
-test('Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
+test('Control applies Router decisions: Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools}=await import('./fixtures/resident-router-host.js')
- let internalReceipt=false, explicitSource, finalCompletionId
+ let internalReceipt=false, explicitSource, finalCompletionId, confirmStep=0, controlId, deliveredAt
  const planned=new Set()
  const h=await residentRouterHost(t,body=>{
   const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
@@ -282,27 +283,29 @@ test('Router closes an internal investigation with its actual result without clo
   if(event.kind==='task.completed'&&['internal','linked-internal'].includes(event.taskId)){
    assert.equal(event.suppressChannelOutcome,true)
    internalReceipt=true
-   if(event.taskId==='linked-internal'&&!last)return {tool:'resident_task_close',args:{
-    eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
+   if(event.taskId==='linked-internal'&&!last)return {tool:'resident_delegate',args:{
+    kind:'close',eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
   }
   if(event.kind==='task.completed'&&event.taskId==='explicit'&&!last)return {tool:'resident_router_reply',args:{
    operationId:'explicit-stage',sourceId:explicitSource.sourceId,messageVersion:explicitSource.messageVersion,
    text:'已核对第一项，最终验收仍待确认。',outcomeEventId:event.taskEventId,replyPurpose:'task-update'}}
-  if(event.source?.messageId==='accept-final'&&!last){
-   const schema=name=>body.tools.find(entry=>entry.function.name===name).function
-   const delivery=schema('resident_task_delivered'),close=schema('resident_task_close')
-   assert.doesNotMatch(delivery.description,/小时轻量扫账/)
-   assert.deepEqual(delivery.parameters.required,['eventId','taskId'])
-   assert.match(delivery.parameters.properties.eventId.description,/同一任务已保存的入箱行 id.*不是 taskEventId.*不要借用另一任务/)
-   assert.ok(!delivery.parameters.required.includes('completionCommandId'))
-   assert.match(close.description,/提醒和复查都可用于定位原任务，先查实当前状态再决定关闭/)
-   assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])
+  if(event.source?.messageId==='accept-final'){
+   assert.ok(requestTools(body).includes('resident_delegate'))
+   assert.ok(!requestTools(body).some(name=>['resident_task_close','resident_task_delivered'].includes(name)))
+   const args={kind:'delivered',taskId:'explicit',eventId:event.id}
+   if(confirmStep++===0)return {tool:'resident_delegate',args:{...args,completionCommandId:'wrong-completion'}}
+   if(confirmStep===2)return {tool:'resident_delegate',args:{...args,completionCommandId:finalCompletionId}}
+   const result=JSON.parse(body.messages.at(-1).content)
+   if(confirmStep===3){
+    controlId=result.lookupSessionId
+    deliveredAt=result.result.result.task.completion.goalDeliveredAt
+    assert.ok(controlId&&deliveredAt,JSON.stringify(result))
+    return {tool:'resident_delegate',args:{...args,lookupSessionId:controlId,completionCommandId:finalCompletionId}}
+   }
+   assert.equal(result.lookupSessionId,controlId)
+   assert.equal(result.result.result.task.completion.goalDeliveredAt,deliveredAt)
+   return {tool:'resident_router_settle',args:{operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   }
-  if(event.source?.messageId==='accept-final'&&!last)return {tool:'resident_task_delivered',args:{
-   taskId:'explicit',eventId:event.id,completionCommandId:finalCompletionId}}
-  if(event.source?.messageId==='accept-final'&&last==='resident_task_delivered')return {tool:'resident_router_settle',args:{
-   operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{
-    eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   return {tool:'resident_router_settle',args:{operationId:'settle-'+event.id,eventIds:packet.events.map(row=>row.id)}}
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('internal',{text:'Fixture information for a Router-initiated internal review.'}));await h.service.whenIdle()
@@ -347,6 +350,13 @@ test('Router closes an internal investigation with its actual result without clo
  await h.receive(channelMessage('accept-final',{text:'我已验收当前调查结果，确认交付。'}))
  await h.service.whenIdle()
  assert.ok((await h.query('task.get',{taskId:'explicit'})).completion.goalDeliveredAt)
+ {
+  const calls=h.results.filter(row=>row.name==='resident_delegate')
+  assert.equal(calls.length,4)
+  assert.equal(calls.filter(row=>row.result.isError).length,1)
+  assert.match(JSON.stringify(calls.find(row=>row.result.isError).result),/ROUTER_TASK_DELIVERY_STALE/)
+  assert.equal((await h.query('task.get',{taskId:'explicit'})).completion.commandId,finalCompletionId)
+ }
  assert.equal(h.sent.length,1,'confirmation does not resend the stage update or invent a delivery')
 })
 
@@ -368,15 +378,13 @@ test('Router fills the person from existing task information and closes a case w
    const current=tasks[0]
    if(current.taskId==='unidentified'){
     unidentified=current
-    return {tool:'resident_task_close',args:{eventId:row.id,taskId:unidentified.taskId,
-     taskVersion:[unidentified.requirementRevision,unidentified.controlRevision,unidentified.contextRevision],
+    return {tool:'resident_delegate',args:{kind:'close',eventId:row.id,taskId:unidentified.taskId,
      reason:'当前任务记录没有可以确认的执行人，也没有能由现有角色继续的动作。'}}
    }
    identified=current
    assert.match(identified.title,/Li Chen/)
-   return {tool:'resident_progress_follow_up',args:{operationId:'plan-identified',taskId:identified.taskId,
-    taskVersion:[identified.requirementRevision,identified.controlRevision,identified.contextRevision],
-    nextStep:{action:'Check the existing acceptance evidence',owner:'Li Chen',expectedAt:reviewAt,estimated:true,waitKind:'scheduled'}}}
+   return controlFollowUp({operationId:'plan-identified',taskId:identified.taskId,
+    nextStep:{action:'Check the existing acceptance evidence',owner:'Li Chen',expectedAt:reviewAt,estimated:true,waitKind:'scheduled'}})
   }
   return step<=3?settle():{text:'Done'}
  },{config:{globalRouter:true},strictModelDecisions:true})
@@ -646,7 +654,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
   if(!checkStarted){checkStarted=true;entered.resolve();await release.promise}
   if(!denied.has('resident_task_action'))return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
   if(!denied.has('resident_router_reply'))return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
-  if(!denied.has('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
+  if(!denied.has('resident_delegate'))return {tool:'resident_delegate',args:{kind:'close',eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
   return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
  },{config:{globalRouter:true}})
  const input=channelMessage('operator-read-only-fixture')
@@ -670,12 +678,12 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.equal(router?.hasQueuedMessages(),false,'ordinary input must not enter the read-only native turn as steer')
  release.resolve()
  await h.service.whenIdle()
- assert.deepEqual([...denied].sort(),['resident_router_reply','resident_task_action','resident_task_close'])
+ assert.deepEqual([...denied].sort(),['resident_delegate','resident_router_reply','resident_task_action'])
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
 })
-test('a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
+test('Control records follow-up: a task notification reaches original Work before Router sends assistance and records the wait', {timeout:90000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually}=await import('./fixtures/resident-router-host.js')
  const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
  let source,sessionId,rounds=0,notificationApplied=false,followed=false,wrongRecipientRejected=false,h
@@ -712,10 +720,14 @@ test('a task notification reaches original Work before Router sends assistance a
   assert.equal(notificationApplied,true)
   const reply=(operationId,replyPurpose,text,recipientActorId=source.actorId)=>({tool:'resident_router_reply',args:{
    operationId,replyPurpose,text,sourceId:source.sourceId,messageVersion:source.version,outcomeEventId:event.taskEventId,recipientActorIds:[recipientActorId]}})
-  const plan=notificationId=>({tool:'resident_progress_follow_up',args:{taskId,operationId:'follow-up:'+notificationId,
+  assert.ok(!requestTools(body).includes('resident_progress_follow_up'))
+  const plan=notificationId=>{
+   const followUp={operationId:'follow-up:'+notificationId,
    collaborators:[{actorId:source.actorId,name:'Release owner',responsibility:'Provide the sample'}],
    nextStep:{action:'Check the supplied release sample',owner:'Release owner',expectedAt:new Date(Date.now()+7200000).toISOString(),estimated:true,
-     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}})
+     waitKind:'reply',waitingFor:'A valid release sample',assistanceReceipt:{notificationId,recipientActorId:source.actorId}}}
+   return controlFollowUp({taskId,...followUp})
+  }
   if(!last)return reply('ordinary','task-update','The latest check did not find the sample.')
   if(last==='resident_router_reply'){
    if(JSON.stringify(body.messages.at(-1).content).includes('group_reply_recipient_not_in_topic')){
@@ -728,7 +740,7 @@ test('a task notification reaches original Work before Router sends assistance a
    await eventually(async()=>(await h.query('notification.get',{notificationId:notice.id}))?.state==='delivered','fixture transport acknowledgment')
    return plan(notice.id)
   }
-  if(last==='resident_progress_follow_up'){
+  if(last==='resident_delegate'){
    const value=JSON.stringify(body.messages.at(-1).content)
    if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
      return reply('wrong-help','assistance-request','Please provide the release sample.','unrelated-participant')
@@ -755,10 +767,10 @@ test('a missing assistance notice wakes original Work and only the new outcome c
  let h,source,scope,helperScope,helperActor,firstOutcome,gapId,secondOutcome,sessionId,rounds=0,updated=false
  const checkedAt=new Date(Date.now()+86400000).toISOString()
  const collaborators=()=>[{actorId:helperActor,name:'Fixture helper',responsibility:'Provide the release sample'}]
- const plan=proof=>({tool:'resident_progress_follow_up',args:{taskId,operationId:proof.assistanceIntent?'fixture-old-plan':'record-delivered-help',collaborators:collaborators(),
-   nextStep:{action:'Check the supplied sample',owner:'Fixture helper',expectedAt:checkedAt,estimated:true,waitKind:'reply',waitingFor:'A valid release sample',...proof}}})
+ const plan=proof=>controlFollowUp({taskId,operationId:proof.assistanceIntent?'fixture-old-plan':'record-delivered-help',collaborators:collaborators(),
+   nextStep:{action:'Check the supplied sample',owner:'Fixture helper',expectedAt:checkedAt,estimated:true,waitKind:'reply',waitingFor:'A valid release sample',...proof}})
  h=await residentRouterHost(t,async body=>{
-  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  const last=body.messages.at(-1)?.role==='tool'?routerCallName(body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function):null
   if(requestTools(body).includes('task_result')){
    if(last==='task_result')return {text:'Done'}
    const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
