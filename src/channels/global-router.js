@@ -1,4 +1,4 @@
-import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
+import {failedRouterPacket,routerModelUnavailable,noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {setImmediate as yieldToHost} from 'node:timers/promises'
@@ -22,7 +22,7 @@ const isUserMessage=event=>event.kind==='source.message'||event.kind==='operator
 const isLookupReply=event=>event?.kind==='router.lookup.completed'
 const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
 const LOOKUP_REPLY_BATCH_SIZE=4
-const MAX_STEER_BATCH_SIZE=20
+const ROUTER_PROCESSING_WINDOW=15
 const SELF_CHECK_STEER_GRACE_MS=2500
 const transientOutcomeReadErrors=new Set(['PI_SESSION_CHANGED','PI_SESSION_UNCOMMITTED_TAIL','PI_SESSION_COMMIT_REQUIRED','EBUSY','EAGAIN','EINTR','EMFILE','ENFILE','ETIMEDOUT'])
 const aged=(at,now)=>Number.isFinite(Date.parse(at))&&now-Date.parse(at)>=ROUTER_INTERNAL_AGE_MS
@@ -128,6 +128,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
   let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,foregroundEpoch=0,inboxEpoch=0,closed=false
+  let modelUnavailable=false
   let heldOutcomeScan,heldOutcomeRetry,heldOutcomesChecked=false,heldOutcomeDelay=1000
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
@@ -272,6 +273,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     turn.binding=makeBinding(turn)
     current=turn
     const stop=owner.session.subscribe(event=>{
+      if(event.type==='message_end'&&event.message?.role==='assistant'){
+        if(routerModelUnavailable(event.message)){modelUnavailable=true;turn.steerable=false}
+        else if(['stop','toolUse'].includes(event.message.stopReason)&&event.message.content.length)modelUnavailable=false
+      }
       if(event.type==='tool_execution_start')turn.inference=false
       if(event.type==='message_start'&&event.message?.role==='assistant')kickSteer(turn)
     })
@@ -292,6 +297,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   }
 
   function wakeDeferredReviews(conversationId){
+    if(modelUnavailable)return
     for(const id of reviewAfterAdvance)if(id!==conversationId){
       reviewAfterAdvance.delete(id)
       void schedule(id).catch(cause=>errors.set(id,cause))
@@ -314,13 +320,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       if(i===0&&!laterAdmitted)continue
       const unresolved=(await query('router.batch-events',{conversationId:row.id,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending'&&!event.sharedHold)
       if(!unresolved.length)continue
-      if((laterAdmitted||turn.preemptedPacketId===packet.id)&&backgroundBatch(batch)){await parkSelfCheck(row,unresolved,packet);continue}
       let native
+      if(laterAdmitted||backgroundBatch(batch))native=await readRouterProof().catch(()=>false)
+      if((laterAdmitted||turn.preemptedPacketId===packet.id)&&backgroundBatch(batch)
+        &&native&&!failedRouterPacket(native,{conversationId:row.id,generation:row.generation,eventId:batch[0].id,packetId:packet.id})){await parkSelfCheck(row,unresolved,packet);continue}
       for(const event of unresolved){
         if(await settleFinishedDependency(row,event)||await settleDelegatedReview(row,event)||await recoverAssessedOutcome(row,event,packet.id))continue
         if(laterAdmitted){
           native??=await readRouterProof().catch(()=>false)
-          if(native&&noEffectRouterPacket(native,{conversationId:row.id,generation:row.generation,eventId:event.id,packetId:packet.id})===packet.id){
+          const scope={conversationId:row.id,generation:row.generation,eventId:event.id,packetId:packet.id}
+          if(native&&!failedRouterPacket(native,scope)&&noEffectRouterPacket(native,scope)===packet.id){
             await command('router.shared.defer-steered',{conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId:packet.id})
             void schedule(row.id).catch(cause=>errors.set(row.id,cause))
             continue
@@ -331,6 +340,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           continue
         }
         await holdEvents(row.id,packet.id,[event]);errors.set(row.id,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
+        if(modelUnavailable)reviewAfterAdvance.add(row.id)
       }
     }
     for(const {row,batch,packet} of interrupted){
@@ -546,7 +556,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const scope={conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId}
     if(!native)return false
     if(event.kind==='task.completed'&&await deferReceiptedOutcome(scope,event.taskId,native))return true
-    if(noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
+    if(failedRouterPacket(native,scope)||noEffectRouterPacket(native,scope,{requireInterrupted})!==packetId)return false
     // Requeue this result, not the Work or a send. An unknown side effect
     // and an already recovered packet stay on the existing review path.
     const receipt=await command('router.shared.defer-steered',scope)
@@ -633,9 +643,28 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }else inbox=await query('router.inbox',{conversationId,limit:30,deliverable:true})
     if(pending?.source.kind==='conversation-router-held-review'||!pending&&!inbox.length&&
       !(background=await query('router.inbox-page',{conversationId,lane:'self-check'})).events.length){
-      const candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
+      let candidate=await query('router.held-review.next',{conversationId,...pending?{eventId:pending.source.eventId,includeReviewed:true}:{}})
+      if(!candidate&&!pending&&!modelUnavailable){
+        const excluded=[]
+        let native
+        for(;;){
+          const retry=await query('router.held-review.next',{conversationId,retryNoDecision:true,excludeEventIds:excluded})
+          if(!retry)break
+          const {id,sharedHold}=retry.row
+          native??=await readRouterProof().catch(()=>null)
+          const scope={conversationId,generation:row.generation,eventId:id,packetId:sharedHold.packetId}
+          if(!native)break
+          if(scope.packetId&&sharedHold.generation===row.generation&&retry.mayRelease&&!retry.evidence.tasks.length&&!retry.evidence.replies.length
+            &&failedRouterPacket(native,scope)&&noEffectRouterPacket(native,scope)===scope.packetId){candidate=retry;break}
+          excluded.push(id)
+        }
+      }
       const latest=!pending&&candidate?.row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION
         ?latestRouterInput(owner.session.sessionManager):undefined
+      if(modelUnavailable&&!pending&&candidate){
+        reviewAfterAdvance.add(conversationId)
+        return false
+      }
       // Leave the current exact checkpoint available for explicit continuation.
       // Once any fresh batch advances Pi, use evidence scoped to the held event.
       if(!pending&&candidate?.row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION&&latest?.details?.source?.kind==='conversation-router'
@@ -696,7 +725,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         for(const event of inbox){
           if(ready.length&&batchGroup(ready[0])!==batchGroup(event))break pages
           if(!outcomeAssessment||await outcomeAssessment.ready(conversationId,event))ready.push(event)
-          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:30))break pages
+          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
         }
         if(!page?.next)break
         page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground',...page.next})
@@ -709,7 +738,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       inbox=await excludeAdmitted(background.events)
     }
     if(!inbox.length){if(pending)await owner.retireGlobalRouterPending(pending.id);return handledAdmitted}
-    let batch=routerModelBatch(row,inbox)
+    let batch=routerModelBatch(row,pending?inbox:inbox.slice(0,ROUTER_PROCESSING_WINDOW))
     if(!pending&&isSelfCheck(batch[0])&&startingForeground!==foregroundEpoch)return true
     if(!pending&&acceptFreshBatch&&!acceptFreshBatch(batch[0]))return true
     let packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>owner.agent.admission.status(id))
@@ -750,6 +779,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       if(!ids.length)return true
       if(owner.agent.admission.status(packet.id)==='admitted'){
         await holdEvents(conversationId,packet.id,unreconciled.filter(event=>ids.includes(event.id)))
+        if(modelUnavailable)reviewAfterAdvance.add(conversationId)
         errors.set(conversationId,fail('ROUTER_ADMITTED_BATCH_REVIEW_REQUIRED'))
       }else{
         if(owner.agent.admission.status(packet.id)==='pending')await owner.retireGlobalRouterPending(packet.id)
@@ -770,9 +800,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
   // One unacknowledged SDK steer at a time; the durable inbox owns overflow.
   function kickSteer(turn){
-    if(!turn?.steerable||turn.finishing||turn.steering||turn.overflow||closed||!handle?.session.isStreaming||
+    if(!turn?.steerable||turn.finishing||turn.steering||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
-    if(turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
+    const remaining=ROUTER_PROCESSING_WINDOW-turn.inputs.reduce((count,input)=>count+input.batch.length,0)
+    if(remaining<=0||turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
     const worker=handle, lastPacket=turn.inputs.at(-1).packet.id
     const epoch=inboxEpoch, foregroundAtSelection=foregroundEpoch
     if(turn.steerEpoch===epoch&&turn.steerAfterPacket===lastPacket)return
@@ -801,9 +832,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             if(!canOffer())return
             for(const event of page.events){
               if(event.kind==='router.intake-evidence'||requiresDueFollowUpDisposition(event)||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
+              if(prior.has(event.id)&&!event.reviewedPacketIds?.includes(prior.get(event.id)))continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue
               events.push(event)
-              if(events.length>MAX_STEER_BATCH_SIZE)break pages
+              if(events.length>=remaining)break pages
             }
             cursor=page.next
           }while(cursor)
@@ -811,19 +843,16 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         }
         if(!events.length||!canOffer())continue
 
-        const eligible=events.filter(event=>!prior.has(event.id)||event.reviewedPacketIds?.includes(prior.get(event.id)))
-        if(!eligible.length)continue
         const row=await adopt(conversationId)
         if(!canOffer())return
-        const first=eligible[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
-        const boundary=eligible.findIndex(event=>!sameLane(event))
-        const cohort=boundary<0?eligible:eligible.slice(0,boundary)
-        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:MAX_STEER_BATCH_SIZE),MAX_STEER_BATCH_SIZE)
+        const first=events[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
+        const boundary=events.findIndex(event=>!sameLane(event))
+        const cohort=boundary<0?events:events.slice(0,boundary)
+        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:remaining),remaining)
         // A foreground arrival during the ledger read must not be hidden by
         // the background packet we just selected. Re-rank with the fresh head.
         if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
         const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
-        turn.overflow=!isUserMessage(first)&&cohort.length>MAX_STEER_BATCH_SIZE
         turn.offeringSteer=true
         turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
         try{
@@ -974,7 +1003,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     async recover({wait=true,restoreIdleRouters=false}={}){
       if(restoreIdleRouters)await open()
       const failures=[]
-      const ids=await query('router.pending-conversations')
+      const ids=await query('router.pending-conversations',{includeFailedReview:true})
       if(restoreIdleRouters){
         const branch=handle?.session.sessionManager.getBranch()??[]
         const last=branch.findLast(entry=>entry.customType==='night.business-input')?.details?.source?.conversationId

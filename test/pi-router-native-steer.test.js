@@ -59,7 +59,7 @@ test('Router offers each waiting message after native admission without waiting 
  assert.equal(h.sent.length,1)
 })
 
-for(const length of [16,20,21,31])test(`backlog (${length}) delivers each queued message separately in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
+for(const length of [16,20,21,31])test(`backlog (${length}) drains 15-message windows in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
  const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
  const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
  const groups=names.map(id=>[id])
@@ -88,7 +88,12 @@ for(const length of [16,20,21,31])test(`backlog (${length}) delivers each queued
  for(const [i,group]of groups.entries()){
   const gate=gates.get(group[0])
   assert.deepEqual(await gate.received.promise,group)
-  try{if(i+1<groups.length)await eventually(hasQueued,'next message queued before current result')}
+  try{
+   if((i+2)%15===0){
+    await new Promise(resolve=>setTimeout(resolve,250))
+    assert.equal(Boolean(hasQueued()),false,'the next message stays in the inbox at the window boundary')
+   }else if(i+1<groups.length)await eventually(hasQueued,'next message queued before current result')
+  }
   finally{gate.release.resolve()}
  }
  await h.service.whenIdle()
@@ -230,4 +235,58 @@ test('a message arriving after successful settlement starts a new writable Route
  assert.equal(task?.taskId,'create-after-settle')
  assert.equal(plans,1)
  assert.equal((await h.query('router.inbox',{conversationId:scope})).some(row=>row.source?.messageId==='arrival-after-settlement'),false)
+})
+
+test('a provider outage does not re-admit an already failed Router message',{timeout:nativeTestTimeout(50000)},async t=>{
+ const first=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ let healthy=false,reviews=0,failures=0
+ const h=await residentRouterHost(t,request=>{
+   const texts=requestText(request).join('\n')
+   const review=texts.lastIndexOf('Router 挂起来源复查：')>texts.lastIndexOf('Router 请求：')&&requestEnvelope(request,'Router 挂起来源复查：')
+   const last=request.messages?.at(-1)
+   if(review){
+     reviews++
+     if(last?.role==='tool')return {text:'Reviewed'}
+     assert.equal(healthy,true)
+     return {tool:'resident_review_held_source',args:{eventId:review.eventId,decision:review.noEffect?'continue':'defer'}}
+   }
+   const events=requestEnvelope(request,'Router 请求：')?.events
+   if(!events?.length||last?.role==='tool')return {text:'Done'}
+   if(!healthy){
+     failures++
+     const failed={error:'__CORTEX_ERR__ model_unavailable',errorStatus:403}
+     if(failures===1){first.resolve();return release.promise.then(()=>failed)}
+     return failed
+   }
+   return {tool:'resident_router_settle',args:{operationId:'outage-recovery-'+events[0].id,eventIds:events.map(e=>e.id),
+     noTaskDispositions:events.map(e=>({eventId:e.id,outcome:'not-assigned',sourceQuote:e.source.text,reason:'Fixture read'}))}}
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ const original=channelMessage('outage-first')
+ const scope=h.host.ctx.channels.identity(original).sessionId
+ await h.receive(original)
+ await first.promise
+ await h.receive(channelMessage('outage-second'))
+ const session=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).piSession
+ await eventually(()=>session.agent.hasQueuedMessages(),'second input queued before the failure')
+ release.resolve()
+ await h.service.whenIdle()
+ await h.receive(channelMessage('outage-third'))
+ await h.service.whenIdle()
+ const held=await h.query('router.inbox',{conversationId:scope})
+ assert.equal(held.length,3)
+ assert.ok(held.every(row=>row.sharedHold&&!row.reviewedPacketIds?.length))
+ const admissions=id=>session.sessionManager.getEntries().filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'
+   &&entry.details?.source?.kind==='conversation-router'&&entry.details.source.eventIds.includes(id)).length
+ assert.deepEqual(held.map(row=>admissions(row.id)),[1,1,1])
+ assert.equal(reviews,0)
+ const previouslyReviewed=await h.query('router.held-review.next',{conversationId:scope,eventId:held[0].id})
+ await h.store.command({kind:'router.held-review.record',id:'fixture-previous-provider-failure',args:{
+   conversationId:scope,generation:held[0].sharedHold.generation,eventId:held[0].id,sourceId:previouslyReviewed.source.sourceId,
+   messageVersion:previouslyReviewed.source.version,handoffId:previouslyReviewed.handoffId,reviewCount:0,decision:'no-decision'}})
+ healthy=true
+ await h.receive(channelMessage('outage-recovered'))
+ await h.service.whenIdle()
+ assert.equal(await h.query('router.inbox-count',{conversationId:scope}),0)
+ assert.deepEqual(held.map(row=>admissions(row.id)),[2,2,2])
 })
