@@ -3948,7 +3948,6 @@ test('assistance receipt binds to exact original task and recipient without a Wo
  const source=await f.query('source.get',{sourceId:f.sourceId})
  const identity={conversationId:f.conversationId,generation:f.generation},actorId='fixture-helper',notificationId='source-help'
  const plan=(target,recipientActorId=actorId)=>({...identity,taskId:target.taskId,
-  collaborators:[{name:'Helper',responsibility:'Provide a sample',actorId:recipientActorId}],
   nextStep:{action:'Provide a sample',owner:'Helper',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'reply',
    waitingFor:'Requested sample',assistanceReceipt:{notificationId,recipientActorId}}})
  await f.command('notification.prepare',{notificationId,routerGeneration:f.generation,kind:'router-reply',taskId:null,requirementRevision:1,

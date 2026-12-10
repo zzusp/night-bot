@@ -260,8 +260,7 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
     }
     if(record.nextStep?.assistanceReceipt&&(a.nextStep!==undefined||a.collaborators!==undefined)){
       const proof=record.nextStep.assistanceReceipt
-      if(!record.collaborators?.some(person=>person.actorId===proof.recipientActorId&&person.name===record.nextStep.owner)
-        ||prior?.nextStep?.assistanceIntent&&(![prior.assistanceExpectedNotificationId,purposeReplyId(prior.assistanceExpectedNotificationId,'assistance-request')].includes(proof.notificationId)
+      if(prior?.nextStep?.assistanceIntent&&(![prior.assistanceExpectedNotificationId,purposeReplyId(prior.assistanceExpectedNotificationId,'assistance-request')].includes(proof.notificationId)
           ||prior.nextStep.assistanceIntent.recipientActorId!==proof.recipientActorId)
         ||!assistanceReceiptValid?.(task,a.conversationId,proof,hash(prior?.nextStep?.assistanceReceipt??null)!==hash(proof))){
         const code='ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'
