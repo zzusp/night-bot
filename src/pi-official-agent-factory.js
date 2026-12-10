@@ -124,7 +124,7 @@ export class OfficialAgentFactory {
     return await authorizeCommand(packet,name,actor)===true
    },bindInternal:publish=>{publishInternal=(...args)=>{if(bundle?.durability.failure)throw bundle.durability.failure;return publish(...args)}}}))
    const state=await measurePhase('session-state-restore',()=>createNativeBusinessState(store,{readOnly:options.readOnly===true}))
-   bundle=await createNightOfficialSession({ctx:ownerCtx,store,admission,deferResources:true,measurePhase,filterContext:options.filterContext,scopePreflightContext:options.scopePreflightContext,requestBusinessInput:options.requestBusinessInput,compactedWorkRecall:options.compactedWorkRecall,
+   bundle=await createNightOfficialSession({ctx:ownerCtx,store,admission,deferResources:true,measurePhase,filterContext:options.filterContext,scopePreflightContext:options.scopePreflightContext,requestBusinessInput:options.requestBusinessInput,compactedRouterRecall:options.compactedRouterRecall,
     prepareActor:async value=>{
      actor=value;phaseActor=actor;Object.defineProperty(actor,'measurePhase',{value:measurePhase});scope=createScope(ownerCtx,actor,{parent:options.parentAgent});actor.ctx=scope.ctx
      Object.defineProperty(actor,'metadata',{value:deepFreeze(structuredClone(store.header)),enumerable:true});actor.options=deepFreeze(Object.fromEntries(['provider','model','reasoningEffort','maxTokens','temperature'].filter(key=>options.agentOptions?.[key]!==undefined).map(key=>[key,options.agentOptions[key]])))

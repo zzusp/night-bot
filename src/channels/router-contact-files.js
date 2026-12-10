@@ -9,6 +9,11 @@ const factories={read:createReadTool,write:createWriteTool,edit:createEditTool}
 
 export function routerContactFiles(paths){
  const parent=paths.data??paths.state,root=join(parent,'contacts')
+ const readIndex=async()=>{
+  const target=join(root,'index.md')
+  await pathSafe(target,root,parent)
+  return readRegular(target)
+ }
  const matches=path=>typeof path==='string'&&path.startsWith(prefix)
  const execute=async(kind,{path,indexSummary:_indexSummary,...args},exec)=>{
   const file=path.slice(prefix.length)
@@ -33,5 +38,5 @@ export function routerContactFiles(paths){
    throw reportToolEffect(error,committed?'confirmed':error.committed?'unknown':'not-executed')
   }
  }
- return {matches,execute}
+ return {matches,execute,readIndex}
 }
