@@ -391,7 +391,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       sameRolePeers:await query('task.peer.list',{taskId:event.taskId,role:event.taskEvent.request.role}),
     }))
     const teamOutcomes=(await mapIndependentReads(outcomes.filter(({event})=>event.kind==='task.completed'&&!isAchievedWorkOutcome(event)),concurrency,
-      ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(Boolean).map(team=>routerTeamSummary(team,{includeFeedback:true}))
+      ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(team=>team?.members?.length).map(team=>routerTeamSummary(team,{includeFeedback:true}))
     if(events.length===1&&events[0].outcomeGapReview)
       return currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{}})
     const outcomesAdmitted=events.filter(event=>event.state==='pending'&&!event.deliveryHold).map(event=>event.taskEvent)
@@ -580,7 +580,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         if(args.detail==='team-details'){
           const team=await query('router.team-outcome',{conversationId:targetScope,taskId:task.taskId})
           await current(exec)
-          if(!team)return {team:null}
+          if(!team?.members?.length)return {team:null}
           const {eventId,snapshotId}=team
           if(args.teamMemberTaskId)return {eventId,snapshotId,member:team.members.find(row=>row.taskId===args.teamMemberTaskId)??null}
           const offset=args.offset??0,limit=Math.min(args.limit??10,20)
@@ -596,7 +596,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const reportedFiles=await query('task.reported-delivery-files',{taskId:task.taskId,conversationId:targetScope,requirementRevision:task.requirementRevision})
         const reportedFileHistory=reportedFiles.filter(file=>file.requirementRevision<task.requirementRevision)
         await current(exec)
-        return {task:pendingReview?{...task,pendingReview:true}:task,dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?{team:routerTeamSummary(team)}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
+        return {task:pendingReview?{...task,pendingReview:true}:task,dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?.members?.length?{team:routerTeamSummary(team)}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
       }
       if(['full','handoff','team-details'].includes(args.detail))fail('ROUTER_TASK_DETAIL_REQUIRES_ID')
       const tasks=await query('router.work-list',{conversationId}),offset=args.offset??0,limit=args.limit??10
