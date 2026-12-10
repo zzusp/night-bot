@@ -3,7 +3,7 @@ import {readPiLiveOutput} from './runtime/pi-live-output.js'
 import {GLOBAL_ROUTER_SESSION} from './channels/router-identity.js'
 import {deepFreeze} from './native-values.js'
 import {nativeStore,fileStamp} from './runtime/pi-native-store.js'
-import {decodePiJournal,piJournalFilename} from './runtime/pi-journal.js'
+import {decodePiJournal,piJournalFilename,piJournalLines} from './runtime/pi-journal.js'
 import { Service } from '@deepseek-ai/cordis'
 import { SessionManager, buildSessionProjection, convertToLlm } from '@earendil-works/pi-coding-agent'
 import { constants } from 'node:fs'
@@ -394,8 +394,10 @@ export default class PiSessionPersistence extends Service {
         if(!options.isolateRouterFailures)throw error
         // Only a checksum-verified committed prefix can identify a damaged
         // Router. No inferred header grants workspace or session authority.
-        const lines=bytes.toString('utf8').split('\n');let offset=0;const commits=[]
-        for(const line of lines){offset+=Buffer.byteLength(line)+1;let entry;try{entry=JSON.parse(line)}catch{break}if(entry.type==='custom'&&entry.customType==='night.commit')commits.push(offset)}
+        const commits=[]
+        try {
+          for(const {raw,offset} of piJournalLines(bytes)){const entry=JSON.parse(raw);if(entry.type==='custom'&&entry.customType==='night.commit')commits.push(offset)}
+        }catch{/* Only a previously verified prefix can identify the journal. */}
         for(const end of commits.toReversed())try{
           const trusted=decode(bytes.subarray(0,end),header.id,this.ctx.get('portablePaths'))
           if(trusted.header.runtimeOwner!=='conversation-router')throw error
