@@ -1339,6 +1339,9 @@ test('native Router compaction restores roles, contact index and exact-scope wor
   await h.service.whenIdle()
  }
  assert.equal(reads,0)
+ assert.ok(samples[0].prompt.includes(contact),'first Router request includes the contact index')
+ assert.match(samples[0].prompt,/称呼、@谁、找谁协作/)
+ assert.equal(samples.filter(sample=>sample.prompt.includes(contact)).length,1,'normal requests do not keep injecting the index')
  const conversationId=h.host.ctx.channels.identity(channelMessage('register')).sessionId
  for(const [taskId,scope] of [['compaction-work-local',conversationId],['compaction-work-other','foreign-compaction-room']]){
   await h.store.command({id:'seed:'+taskId,kind:'task.create',args:{taskId,groupId:scope,conversationId:scope,ownerActorId:'alice',request:'Verify the known release scope'}})
@@ -1376,11 +1379,11 @@ test('native Router compaction restores roles, contact index and exact-scope wor
  assert.doesNotMatch(guides[0].prompt,/compaction-work-other/)
  assert.ok(guides[0].prompt.includes(contact),'contact index from the current workspace')
  assert.ok(samples.every(sample=>!sample.prompt.includes(privateProfile)))
- assert.equal(samples.filter(sample=>sample.prompt.includes(contact)).length,1)
+ assert.equal(samples.filter(sample=>sample.prompt.includes(contact)).length,2)
  assert.equal(reads,1)
  await h.receive(channelMessage('after-compaction'))
  await h.service.whenIdle()
- assert.equal(samples.filter(sample=>sample.prompt.includes(roles)||sample.prompt.includes(contact)||sample.prompt.includes(marker)).length,1)
+ assert.equal(samples.filter(sample=>sample.prompt.includes(roles)||sample.prompt.includes(contact)||sample.prompt.includes(marker)).length,2)
  assert.equal(reads,1,'later normal requests must not read the preview')
  assert.deepEqual(await h.query('task.get',{taskId:'compaction-work-local'}),before)
  assert.equal(h.sent.length,0)
