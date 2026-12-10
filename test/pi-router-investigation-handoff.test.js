@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,routerResultName} from './fixtures/resident-router-host.js'
 
 const taskInput=body=>requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(input=>input?.task)
 test('explicit read-only investigation reaches real execution without a pre-Router acknowledgement',{timeout:nativeTestTimeout(60000)},async t=>{
@@ -52,7 +52,7 @@ test('explicit read-only investigation reaches real execution without a pre-Rout
   assert.equal(h.sent.length,0,'no automatic acknowledgement or duplicate acceptance question')
   await h.receive(channelMessage('investigation-followup',{text:'请继续刚才的排查，仍然只排查，不修改或部署。'}));await h.service.whenIdle()
   assert.equal((await h.query('task.list')).length,1);assert.deepEqual(executionSessions,[tasks[0].sessionId,tasks[0].sessionId],'follow-up uses the original execution session')
-  assert.ok(h.results.some(row=>row.name==='resident_task_action'&&!row.result.isError))
+  assert.ok(h.results.some(row=>routerResultName(row)==='resident_task_action'&&!row.result.isError))
   await h.restart();await h.service.whenIdle()
   assert.equal((await h.query('task.list')).length,1);assert.equal(h.sent.length,0,'cold recovery does not resend or create another task')
 })

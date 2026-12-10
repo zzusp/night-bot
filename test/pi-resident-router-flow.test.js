@@ -14,7 +14,7 @@ import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {inspectionVersion} from '../src/tasks/inspection.js'
 import {restoreLegacyHumanWait} from './fixtures/legacy-human-wait.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,routerResultName} from './fixtures/resident-router-host.js'
 
 const triage=body=>requestEnvelope(body,'一级分诊请求：')
 const router=body=>requestEnvelope(body,'Router 请求：')
@@ -1100,7 +1100,7 @@ for(const answerFrom of ['requester','same-conversation-member'])test(`Router re
   await h.restart();await h.service.whenIdle()
   assert.equal(runs.length,executionCalls,'cold recovery preserves the unresolved wait and pending supplement')
   await h.receive(channelMessage('answer',{senderId:answerFrom==='requester'?'alice':'bob',text:'The existing read-only target is configured in VERIFY_TARGET; continue the original verification.'}));await h.service.whenIdle()
-  const action=h.results.findLast(row=>row.name==='resident_task_action')
+  const action=h.results.findLast(row=>routerResultName(row)==='resident_task_action')
   assert.ok(action&&!action.result.isError,JSON.stringify(action?.result??h.service.listAlerts()))
   const completed=await h.query('task.get',{taskId})
   assert.equal(completed.status,'completed',JSON.stringify({decision:completed.lastDecision,failure:completed.technicalFailure,inspection:completed.inspection,alerts:h.service.listAlerts()}));assert.equal(completed.drained,true)
@@ -1463,7 +1463,7 @@ for(const scenario of ['newer-cancellation','committed-reply','failed-tool'])tes
   const failed=before.entries.findLast(entry=>entry.type==='message'&&entry.message.role==='assistant')
   assert.equal(failed.message.stopReason,'aborted')
   assert.ok(failed.message.content.some(block=>block.type==='toolCall'&&block.name==='resident_task_action'))
-  assert.equal(h.results.filter(result=>result.name==='resident_task_action').length,0,'a streamed aborted tool call never reaches Host dispatch')
+  assert.equal(h.results.filter(result=>routerResultName(result)==='resident_task_action').length,0,'a streamed aborted tool call never reaches Host dispatch')
   recovering=true
   await h.restart();await h.service.whenIdle().catch(error=>{if(scenario!=='failed-tool')throw error})
   if(scenario==='failed-tool'){
@@ -1475,7 +1475,7 @@ for(const scenario of ['newer-cancellation','committed-reply','failed-tool'])tes
   assert.equal((await h.query('router.inbox',{conversationId})).length,0)
   assert.equal(resumedSources.length,withCancellation?2:1)
   assert.ok(!h.service.listAlerts().some(alert=>alert.detail==='ROUTER_BATCH_UNSETTLED'))
-  assert.equal(h.results.filter(result=>result.name==='resident_task_action').length,0)
+  assert.equal(h.results.filter(result=>routerResultName(result)==='resident_task_action').length,0)
   assert.equal(h.sent.length,['committed-reply','late-triage-receipt'].includes(scenario)?1:0,'committed delivery is not replayed')
   const after=await h.host.ctx.sessionPersistence.readNative(sessionId,{requireComplete:true})
   assert.deepEqual(after.entries.slice(0,before.entries.length),before.entries)

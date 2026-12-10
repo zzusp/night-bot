@@ -10,7 +10,7 @@ import {appendFile,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {decodePiJournal,piJournalFilename} from '../src/runtime/pi-journal.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 const call=(tool,args)=>({tool,args})
 const input=body=>requestEnvelope(body,'Router 请求：')
@@ -685,7 +685,7 @@ test('Router does not substitute a similar local task for a pasted answer from a
   if(event.source?.messageId==='copied-answer'){
    if(!searched){searched=true;return call('resident_task_lookup_context',{kind:'search',keywords:['值班表']})}
    if(!asked){
-    assert.deepEqual(h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value.tasks,[])
+    assert.deepEqual(h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value.tasks,[])
     asked=true
     return call('resident_router_reply',{sourceId:event.sourceId,messageVersion:event.messageVersion,operationId:'ask-target',text:'能发一下原任务链接吗？'})
    }
@@ -728,22 +728,22 @@ test('Router reuses a verified A03 receipt and can page a search for a different
   if(id==='lookup-a03-first'&&step===0)return lookup(a)
   if(id==='lookup-a03-follow-up'&&step===0)return call('resident_task_lookup_context',{kind:'history'})
   if(id==='lookup-a03-follow-up'&&step===1){
-   const history=h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value
+   const history=h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value
    assert.deepEqual(history.receipts[0].tasks,[{taskId:a,title:'工作区 Excel 清单 A03 PRD'}])
    return lookup(a)
   }
   if(id==='lookup-b07'&&step===0)return call('resident_task_lookup_context',{kind:'history'})
   if(id==='lookup-b07'&&step===1){
-   assert.equal(h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value.receipts[0].tasks[0].taskId,a)
+   assert.equal(h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value.receipts[0].tasks[0].taskId,a)
    return call('resident_task_lookup_context',{kind:'search',keywords:['B07'],limit:10})
   }
   if(id==='lookup-b07'&&step===2){
-   const result=h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value
+   const result=h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value
    assert.equal(result.hasMore,true);assert.ok(result.tasks.every(task=>task.taskId!==b))
    return call('resident_task_lookup_context',{kind:'search',keywords:['B07'],limit:20,offset:result.nextOffset})
   }
   if(id==='lookup-b07'&&step===3){
-   const result=h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value
+   const result=h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value
    assert.ok(result.tasks.some(task=>task.taskId===b))
    return lookup(b)
   }
@@ -1155,7 +1155,7 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
    if(insufficient&&!releaseFact&&e.lookupResult.state==='completed')assert.equal(e.lookupResult.historyNotExhausted,true)
    if(investigate){
     if(last==='resident_task_action'&&body.messages.at(-1)?.role==='tool'){
-     assert.equal(h.results.findLast(row=>row.name==='resident_task_action').result.isError,false)
+     assert.equal(h.results.findLast(row=>routerResultName(row)==='resident_task_action').result.isError,false)
      workHandoffAccepted=true
      return settle()
     }
@@ -1185,11 +1185,11 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
     return call('resident_source_query',{keyword:'之前是怎么'})
    }
    if(step===1){
-    assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_source_query').result.value),/之前是怎么从测试环境查到正式环境/)
+    assert.match(JSON.stringify(h.results.findLast(row=>routerResultName(row)==='resident_source_query').result.value),/之前是怎么从测试环境查到正式环境/)
     return call('resident_task_lookup_context',{kind:'search',keywords:['正式报表']})
    }
    if(step===2){
-    assert.match(JSON.stringify(h.results.findLast(row=>row.name==='resident_task_lookup_context').result.value),new RegExp(taskId))
+    assert.match(JSON.stringify(h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value),new RegExp(taskId))
     return call('resident_lookup',{background:{operationId:'lookup-corrected-report',sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId],lookupFocus:focus,...investigate?{alongsideWork:true}:{}}})
    }
    const receipt=h.results.findLast(row=>row.name==='resident_lookup'&&!!row.args?.background).result

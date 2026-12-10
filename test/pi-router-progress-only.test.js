@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {channelMessage,eventually,requestEnvelope,requestText,requestTools,residentRouterHost} from './fixtures/resident-router-host.js'
+import {channelMessage,eventually,requestEnvelope,requestText,requestTools,residentRouterHost,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 test('live channel status check delegates to an isolated lookup without supplementing or concluding the existing execution',{timeout:nativeTestTimeout(45000)},async t=>{
@@ -72,8 +72,8 @@ test('live channel status check delegates to an isolated lookup without suppleme
   assert.ok(progressPrompt.includes('不要求对方重说或确认实现细节'))
   assert.equal(lookupCalls,1)
   assert.match(progressPrompt,/明确要求执行、requiresFullRead=false/u)
-  assert.equal(h.results.some(row=>row.name==='resident_task_query'),false)
-  assert.equal(h.results.some(row=>row.name==='resident_task_action'),false)
+  assert.equal(h.results.some(row=>routerResultName(row)==='resident_task_query'),false)
+  assert.equal(h.results.some(row=>routerResultName(row)==='resident_task_action'),false)
   const after=await h.query('task.get',{taskId})
   assert.deepEqual(after,before,'a progress question adds no requirement, wake, revision, or completion')
   assert.equal(executionCalls,1)
@@ -129,7 +129,7 @@ test('related investigation starts independently; explicit replacement alone cha
   await eventually(async()=> (await h.query('task.get',{taskId:investigationId}))?.status==='completed','the second investigation completes while the original is still running',t.signal)
   assert.match(prompt,/相同对象或引用旧任务都不表示改变原目标/u)
   assert.match(prompt,/“先”或“较急”只表示优先级/u)
-  assert.match(JSON.stringify(h.results.find(row=>row.name==='resident_task_action').result),/ROUTER_ACTIVE_GOAL_REPLACEMENT_REQUIRED/u)
+  assert.match(JSON.stringify(h.results.find(row=>routerResultName(row)==='resident_task_action').result),/ROUTER_ACTIVE_GOAL_REPLACEMENT_REQUIRED/u)
   assert.deepEqual(await h.query('task.get',{taskId:originalId}),before)
   assert.equal(actor.lifecycle.signal.aborted,false)
   assert.equal(investigationTurns,1)

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {taskNotificationRecovery} from '../packages/dingtalk-core/notification-delivery.js'
 
@@ -424,7 +424,7 @@ test('contextual sends keep private identity, group mentions and quotes in the s
     ['chat-room','target-room',undefined,'fixture-target',[]],
     ['chat-room','target-room',undefined,undefined,['fixture-destination-member']]
   ])
-  assert.ok(!h.results.some(row=>row.name==='resident_source_query'),'a known target quote needs no origin history lookup')
+  assert.ok(!h.results.some(row=>routerResultName(row)==='resident_source_query'),'a known target quote needs no origin history lookup')
   const fallback=(await h.query('notification.list')).find(row=>row.id===h.sent[3].deliveryKey)
   assert.equal(fallback.state,'delivered')
   assert.equal(fallback.payload.replyToMessageId,undefined)

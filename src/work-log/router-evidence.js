@@ -2,7 +2,7 @@ import {GLOBAL_ROUTER_SESSION,isGlobalRouter} from '../channels/router-identity.
 import {inDay} from './calendar.js'
 import {recordScheduleWrite} from './schedule-evidence.js'
 
-const decisionTools=new Set(['resident_task_plan','resident_task_action','resident_task_delegate','resident_router_reply',
+const decisionTools=new Set(['resident_task_plan','resident_task_action','resident_task_delegate','resident_delegate','resident_router_reply',
  'resident_channel_send','resident_router_settle','resident_self_check_review','resident_task_lookup_async'])
 
 /** Trust only the global Router's committed records. No arguments, raw tool

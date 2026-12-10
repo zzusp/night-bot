@@ -1,7 +1,7 @@
 import {join} from 'node:path'
 import {memoryHost,scriptedSkillGeneration} from './memory-host.js'
 import {nativeTestTimeout} from './native-lifecycle.js'
-import {GLOBAL_ROUTER_SESSION,residentActionName} from '../../src/channels/router-identity.js'
+import {GLOBAL_ROUTER_SESSION,residentActionName,controlLookupFields} from '../../src/channels/router-identity.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../../src/channels/router-self-check.js'
 import {openResidentStore} from '../../packages/dingtalk-core/store.js'
 import {openDynamicTaskStore} from '../../packages/dingtalk-core/dynamic-task-store.js'
@@ -11,9 +11,27 @@ export const requestText = body => body.messages.flatMap(message => typeof messa
   ? [message.content] : (message.content ?? []).filter(part => part.type === 'text').map(part => part.text))
 export const controlDependency=(taskId,{operationId,dependencyId,completionEventId,decision,evidence})=>({tool:'resident_delegate',args:{kind:'dependency',taskId,dependencyDecision:{operationId,dependencyId,completionEventId,decision,evidence}}})
 export const controlFollowUp=({taskId,taskVersion:_,...followUp})=>({tool:'resident_delegate',args:{kind:'follow-up',taskId,followUp}})
-export const routerCallName=call=>call?.name==='resident_delegate'?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
+export const routerCallName=call=>call?.name==='resident_delegate'||call?.name==='resident_lookup'
+  ?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
 export const routerResultName=row=>residentActionName(row.name,row.args)
 export const requestTools = body => body.tools?.map(tool => tool.function.name) ?? []
+// Older scenario scripts still express business operations by semantic name.
+// Translate their scripted requests, not the observed catalogue or journal.
+export function controlFixtureDecision(body,decision){
+  if(!decision)return decision
+  const tools=new Map(body.tools?.map(tool=>[tool.function.name,tool.function.parameters?.properties]))
+  const control=tools.get('resident_delegate'),lookup=tools.get('resident_lookup')
+  const convert=call=>{
+    if(call.tool==='resident_task_action'&&control?.taskAction){
+      const {kind,taskId,...taskAction}=call.args
+      return {...call,tool:'resident_delegate',args:{kind,taskId,taskAction}}
+    }
+    const field=Object.keys(controlLookupFields).find(key=>controlLookupFields[key]===call.tool)
+    return field&&lookup?.[field]?{...call,tool:'resident_lookup',args:{[field]:call.args}}:call
+  }
+  return decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(convert)}:convert(decision)
+}
+
 export function requestEnvelope(body, prefix) {
   for (const text of requestText(body).toReversed()) {
     const line = text.split('\n').find(value => value.startsWith(prefix))
@@ -42,7 +60,7 @@ export async function residentRouterHost(t, decide, options = {}) {
   // Persistent Router tests should not accidentally compact a scripted model's
   // fixed transcript. Compression itself has a dedicated small-window test.
   const configured=options.hostOptions?.hostConfig
-  const f = await memoryHost(t, body=>scriptedSkillGeneration(body)??decide(body), {...options.hostOptions,strictModelDecisions:options.strictModelDecisions,hostConfig:config=>{
+  const f = await memoryHost(t, async body=>scriptedSkillGeneration(body)??controlFixtureDecision(body,await decide(body)), {...options.hostOptions,strictModelDecisions:options.strictModelDecisions,hostConfig:config=>{
     config.providers.fixture.models[0].contextWindow=262144
     return typeof configured==='function'?configured(config):configured??{}
   }}), sent = [], readbacks = [], results = []

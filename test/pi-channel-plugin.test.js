@@ -14,7 +14,7 @@ import {apply as applyDws,channelIngressControl} from '../src/channels/plugins/d
 import {apply as applyApplication,inject} from '../src/application.js'
 import {randomUUID} from 'node:crypto'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {memoryScope} from '../src/memory/scope.js'
 import {hash} from '../src/memory/format.js'
 import {modelToolValues} from './fixtures/routing-official-model.js'
@@ -556,7 +556,7 @@ for(const quoteMode of ['other-recipient','explicit','default'])test('default ap
   const schemaRejected=new Map(f.requests.flatMap(body=>body.messages).filter(message=>message.role==='tool'&&/atOpenDingTalkIds|replyToSource/.test(String(message.content))&&/unexpected|unrecognized|additional|schema|invalid|validation/i.test(String(message.content))).map(message=>[message.tool_call_id,message]))
   assert.equal(schemaRejected.size,replyToSource?3:1,'legacy field and non-true quote options are rejected by official schema before tools/result')
   assert.equal(rejected.length+schemaRejected.size,replyToSource?11:5,'all unauthorized variants fail without additional deliveries')
-  assert.ok(results.some(row=>row.name==='resident_source_get'&&!row.result.isError));assert.ok(results.some(row=>row.name==='resident_task_plan'&&!row.result.isError));assert.equal(f.errors.length,0)
+  assert.ok(results.some(row=>routerResultName(row)==='resident_source_get'&&!row.result.isError));assert.ok(results.some(row=>row.name==='resident_task_plan'&&!row.result.isError));assert.equal(f.errors.length,0)
   const taskNative=await f.host.ctx.sessionPersistence.readNative(task.sessionId,{requireComplete:true})
   await f.close();f.config.reflection={enabled:false};await f.boot()
   await f.host.ctx.plugin({inject,apply:ctx=>applyApplication(ctx,appConfig)});app=f.host.ctx.get('application')
