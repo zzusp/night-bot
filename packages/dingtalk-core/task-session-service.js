@@ -1443,10 +1443,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     })
   }
   function observeOutcomeGaps(){
-    if(closed)return
+    if(closed||residentRouter.isProviderPaused?.())return
     return outcomeGapFlight??=(async()=>{
       const page=await query('router.outcome-gaps.observe',{after:outcomeGapAfter,currentOnly:true})
-      if(closed)return
+      if(closed||residentRouter.isProviderPaused?.())return
       const priorCursor=outcomeGapAfter
       outcomeGapAfter=page.next
       const gaps=page.gaps.filter(gap=>!residentRouter.isProcessingEvent(gap.id))
@@ -1462,7 +1462,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       .finally(()=>{outcomeGapFlight=undefined})
   }
   function routerSelfCheck(now=Date.now()){
-    if(closed||config.globalRouter!==true||now<nextSelfCheckAt)return Promise.resolve()
+    if(closed||config.globalRouter!==true||residentRouter.isProviderPaused?.()||now<nextSelfCheckAt)return Promise.resolve()
     return selfCheckFlight??=(async()=>{
       const result=(await command('router.self-check.tick',{now,processingEventIds:residentRouter.processingEventIds()})).result
       nextSelfCheckAt=result.nextAt??now+ROUTER_TASK_REMINDER_INTERVAL
