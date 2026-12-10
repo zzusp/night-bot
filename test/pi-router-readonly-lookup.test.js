@@ -6,7 +6,7 @@ import {residentOperationId} from '../src/channels/resident-router-business.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {appendFile,readFile,writeFile} from 'node:fs/promises'
+import {appendFile,mkdir,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {decodePiJournal,piJournalFilename} from '../src/runtime/pi-journal.js'
@@ -1308,29 +1308,32 @@ test('focused history reads pre-compaction receipts only from the committed bran
  assert.equal(next.nextCursor,null)
 })
 
-test('native Router compaction projects an exact-scope work preview once', {timeout:nativeTestTimeout(90000)},async t=>{
+test('native Router compaction restores roles, contact index and exact-scope work once', {timeout:nativeTestTimeout(90000)},async t=>{
  const inMemory=SettingsManager.inMemory
  t.mock.method(SettingsManager,'inMemory',function(settings,...options){
   const overrides=settings?.compaction?.modelOverrides
   return inMemory.call(this,overrides?.['fixture/m']?{...settings,compaction:{...settings.compaction,modelOverrides:{...overrides,'fixture/m':{...overrides['fixture/m'],keepRecentTokens:200}}}}:settings,...options)
  })
  const marker='压缩后回查到的当前在办事项'
- let h,reads=0,compactions=0,previews=0
+ const roles='Router、Control 与 Work（压缩后继续工作的用法）'
+ const contact='[林示例](people/林示例.md) — 测试环境维护'
+ const privateProfile='Contact profile body, not for compaction recall.'
+ const samples=[]
+ let h,reads=0,compactions=0
  h=await residentRouterHost(t,async body=>{
   if(!requestTools(body).includes('resident_router_settle')){
    if(JSON.stringify(body).includes('NIGHT_ROLE_SUMMARY=router'))compactions++
    return {text:'Retain only the known work references.'}
   }
   const packet=input(body),prompt=system(body)
-  if(prompt.includes(marker)){
-   previews++
-   assert.ok(packet.events.some(event=>event.kind==='router.self-check'||event.taskId==='compaction-work-local'),JSON.stringify(packet.events.map(event=>[event.kind,event.taskId])))
-   assert.match(prompt,/compaction-work-local/)
-   assert.doesNotMatch(prompt,/compaction-work-other/)
-  }
+  samples.push({prompt,events:packet?.events??[]})
   if(done(body))return {text:'Settled'}
   return call('resident_router_settle',{operationId:'settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)})
  },{config:{globalRouter:true},wrapStore:store=>({...store,query(q){if(q.kind==='router.compacted-work')reads++;return store.query(q)}})})
+ const paths=h.host.ctx.runtimePaths,contacts=join(paths.data??paths.state,'contacts')
+ await mkdir(join(contacts,'people'),{recursive:true})
+ await writeFile(join(contacts,'index.md'),contact+'\n')
+ await writeFile(join(contacts,'people','林示例.md'),privateProfile)
  for(const id of ['register','background','evidence']){
   await h.receive(channelMessage(id,{text:(id+' synthetic context ').repeat(500)}))
   await h.service.whenIdle()
@@ -1353,11 +1356,31 @@ test('native Router compaction projects an exact-scope work preview once', {time
  await h.service.routerSelfCheck(Date.now())
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
  await h.service.whenIdle()
- assert.equal(previews,1)
+ if(!samples.some(sample=>sample.prompt.includes(roles))){
+  await h.receive(channelMessage('first-request-after-compaction'))
+  await h.service.whenIdle()
+ }
+ const guides=samples.filter(sample=>sample.prompt.includes(roles))
+ const previews=samples.filter(sample=>sample.prompt.includes(marker))
+ assert.equal(guides.length,1,'one request gets the collaboration guide')
+ assert.ok(previews.length<=1)
+ if(previews.length){
+  assert.equal(guides[0],previews[0])
+  assert.ok(guides[0].events.some(event=>event.kind==='router.self-check'||event.taskId==='compaction-work-local'))
+  assert.match(guides[0].prompt,/compaction-work-local/)
+ }
+ assert.match(guides[0].prompt,/Control 是按需启动的内部会话。用 resident_lookup/)
+ assert.match(guides[0].prompt,/用 resident_delegate 传确定的任务和动作/)
+ assert.match(guides[0].prompt,/Work 是执行会话.*交回原 Work/)
+ assert.match(guides[0].prompt,/派发回执只表示 Work 接到了，不等于做完/)
+ assert.doesNotMatch(guides[0].prompt,/compaction-work-other/)
+ assert.ok(guides[0].prompt.includes(contact),'contact index from the current workspace')
+ assert.ok(samples.every(sample=>!sample.prompt.includes(privateProfile)))
+ assert.equal(samples.filter(sample=>sample.prompt.includes(contact)).length,1)
  assert.equal(reads,1)
  await h.receive(channelMessage('after-compaction'))
  await h.service.whenIdle()
- assert.equal(previews,1)
+ assert.equal(samples.filter(sample=>sample.prompt.includes(roles)||sample.prompt.includes(contact)||sample.prompt.includes(marker)).length,1)
  assert.equal(reads,1,'later normal requests must not read the preview')
  assert.deepEqual(await h.query('task.get',{taskId:'compaction-work-local'}),before)
  assert.equal(h.sent.length,0)

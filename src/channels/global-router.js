@@ -10,6 +10,7 @@ import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,refreshA
 import {routerPacketViews,sameRouterPacket} from './router-lifecycle.js'
 import {sourceStageTiming} from './source-stage-timing.js'
 import {scopeOf} from '../native-scope.js'
+import {routerContactFiles} from './router-contact-files.js'
 
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,isGlobalRouter} from './router-identity.js'
 export {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
@@ -175,10 +176,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           if(current!==turn)throw fail('ROUTER_SCOPE_REQUIRED')
           return result
         },
-        compactedWorkRecall:async actor=>{
+        compactedRouterRecall:async actor=>{
           const turn=await assertCurrent(actor)
-          const work=await query('router.compacted-work',{conversationId:turn.row.id,eventIds:turn.packet.source.eventIds})
-          return current===turn?work:[]
+          const [work,contacts]=await Promise.allSettled([
+            query('router.compacted-work',{conversationId:turn.row.id,eventIds:turn.packet.source.eventIds}),
+            routerContactFiles(ctx.get('runtimePaths')).readIndex(),
+          ])
+          if(current!==turn)return {}
+          if(work.status==='rejected'||contacts.status==='rejected')ctx.logger?.warn?.('ROUTER_COMPACTION_RECALL_UNAVAILABLE')
+          return {work:work.value,contacts:contacts.value}
         },
         authorizeInput:async(packet,actor)=>{
           const turn=current
