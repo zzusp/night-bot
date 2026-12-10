@@ -366,6 +366,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(modelUnavailable)reviewAfterAdvance.add(row.id)
       }
     }
+    if(providerPaused)return
     for(const {row,batch,packet} of interrupted){
       const eventIds=batch.filter(event=>event.taskId).map(event=>event.id)
       if(!eventIds.length)continue

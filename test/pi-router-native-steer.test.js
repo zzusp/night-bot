@@ -243,7 +243,7 @@ for(const {restart,error,errorStatus} of [
 ])test('Router pauses new deliveries until its provider recovers'+(restart?' after a quota failure and restart':''),{timeout:nativeTestTimeout(55000)},async t=>{
  const first=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- let healthy=false,failures=0,probes=0
+ let healthy=false,failures=0,probes=0,checks=[]
  const handled=[]
  const h=await residentRouterHost(t,request=>{
    if(requestText(request).includes('Reply OK.')){
@@ -261,14 +261,24 @@ for(const {restart,error,errorStatus} of [
    handled.push(...events.map(e=>e.source?.messageId))
    return {tool:'resident_router_settle',args:{operationId:'outage-recovery-'+events[0].id,eventIds:events.map(e=>e.id),
      noTaskDispositions:events.map(e=>({eventId:e.id,outcome:'not-assigned',sourceQuote:e.source.text,reason:'Fixture read'}))}}
- },{config:{globalRouter:true},strictModelDecisions:true})
+ },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:raw=>new Proxy({...raw},{get(target,key){
+   const value=Reflect.get(target,key)
+   if(key==='query'||key==='command')return args=>{
+     if(['router.self-check.tick','router.outcome-gaps.observe','router.outcome-inspection','task.inspect'].includes(args.kind))checks.push(args.kind)
+     return value.call(target,args)
+   }
+   return typeof value==='function'?value.bind(target):value
+ }})})
  const original=channelMessage('outage-first')
  const scope=h.host.ctx.channels.identity(original).sessionId
  await h.receive(original)
  await first.promise
  release.resolve()
  await h.service.whenIdle()
+ const checksBeforePause=checks.length
  if(restart)await h.restart({wait:true,restoreIdleRouters:true})
+ await h.service.routerSelfCheck(Date.now()+120000)
+ assert.equal(checks.length,checksBeforePause,'no inspection or self-check while paused')
  await h.receive(channelMessage('outage-second'))
  await h.receive(channelMessage('outage-third'))
  await h.service.whenIdle()

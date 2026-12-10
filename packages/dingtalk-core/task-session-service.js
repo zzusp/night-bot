@@ -2065,10 +2065,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       }
       finally {
         if (drained) await command('task.drained', { binding }, `task-drained:${taskId}:${binding.leaseEpoch}`)
-        if(!closed){
+        if(!closed&&!residentRouter.isProviderPaused?.()){
           // The turn has stopped and drained; inspect its terminal evidence now.
           const current=await requireTask(taskId)
-          if(taskInspectionReason(current,{standalone:config.globalRouter===true})&&!runMilestoneParked){
+          if(!residentRouter.isProviderPaused?.()&&taskInspectionReason(current,{standalone:config.globalRouter===true})&&!runMilestoneParked){
             try{
               const receipt=await command('task.inspect',{taskId,expected:inspectionVersion(current),standalone:config.globalRouter===true})
               if(receipt.result?.inspected&&!current.metadata?.routerOwned&&!current.conversationId&&!current.groupId)void kickGroup(selfCheckTaskScope(current)).catch(()=>{})
@@ -2283,15 +2283,16 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   let nextInspectionAt=0,routerOutcomeAlerts=new Set()
   async function inspectTasks({force=false}={}){
     const now=Date.now()
-    if(closed||!force&&now<nextInspectionAt)return
+    if(closed||residentRouter.isProviderPaused?.()||!force&&now<nextInspectionAt)return
     nextInspectionAt=now+(config.inspectionIntervalMs??300000)
     const outcomes=await query('router.outcome-inspection',{overdueBefore:new Date(now-outcomeOverdueMs).toISOString()})
-    if(closed)return
+    if(closed||residentRouter.isProviderPaused?.())return
     const active=new Set(outcomes.map(item=>item.id))
     for(const id of routerOutcomeAlerts)if(!active.has(id))failures.delete(id)
     for(const item of outcomes)failures.set(item.id,item)
     routerOutcomeAlerts=active
     for(const task of await query('task.list')){
+      if(closed||residentRouter.isProviderPaused?.())return
       const m=currentTaskMilestone(task)
       if(m?.waitForDelivery&&m.notificationId&&m.checkpointLease===task.leaseEpoch&&task.sessionFailure?.code!=='TASK_SESSION_DRAIN_FAILED'
         ||!taskInspectionReason(task,{inflight:inflightTasks.has(task.taskId),standalone:config.globalRouter===true}))continue
@@ -2337,7 +2338,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   async function recover({waitForRouter=true,restoreIdleRouters=false}={}) {
     if (closed) return { failures: [] }
     // Technical recovery is independent of the task reminder clock.
-    await inspectTasks()
+    if(config.globalRouter!==true)await inspectTasks()
     if (recovering) return recovering
     if(config.globalRouter!==true)ctx.get?.('reflection')?.scan()
     return recovering = (async () => {
@@ -2403,6 +2404,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       await readonlyLookups.recover()
       for(const event of await query('router.schedule.origin.pending'))queueScheduleOrigin(event.id)
       await residentRouter.recover({wait:waitForRouter,restoreIdleRouters})
+      if(config.globalRouter===true)await inspectTasks()
       if(restoreIdleRouters&&config.globalRouter===true){
         taskReminderTimer??=setInterval(()=>{
           void routerSelfCheck().catch(error=>ctx.logger?.warn?.(error.code??'ROUTER_TASK_REMINDER_FAILED'))
