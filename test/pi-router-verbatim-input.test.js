@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile,readdir} from 'node:fs/promises'
 import {join} from 'node:path'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {executionContext} from '../src/tasks/execution-context.js'
 import {hash} from '../src/memory/format.js'
@@ -57,7 +57,7 @@ test('real Router create and live supplements pass only a faithful handoff and a
  await eventually(async()=> (await h.query('task.get',{taskId:'faithful'})).contextRevision===1,'first live supplement')
  await h.receive(channelMessage('delta-two',{text:rawDelta2}))
  await eventually(async()=> (await h.query('task.get',{taskId:'faithful'})).contextRevision===2,'second live supplement')
- await eventually(()=>h.results.filter(row=>row.name==='resident_task_action'&&!row.result.isError).length===2,'both Router supplement calls committed');release.resolve();await seen.promise;await h.service.whenIdle()
+ await eventually(()=>h.results.filter(row=>routerResultName(row)==='resident_task_action'&&!row.result.isError).length===2,'both Router supplement calls committed');release.resolve();await seen.promise;await h.service.whenIdle()
  const tasks=await h.query('task.list');assert.ok(calls.length>=2);assert.equal(tasks.length,1)
  const [task]=tasks;assert.equal(task.sourceRefs.length,3);assert.equal(task.metadata.routerInputPolicy,'faithful-handoff-v1')
  assert.deepEqual(task.metadata.routerHandoffs.map(row=>row.text),handoffs)
@@ -161,7 +161,7 @@ test('an unresolved old Router resume does not block new same-task action from a
  const task=await h.query('task.get',{taskId})
  assert.equal(task.sessionId,firstSession)
  assert.deepEqual(task.metadata.routerHandoffs.map(row=>row.text),['Read the initial logs only.',freshHandoff])
- const decisions=h.results.filter(row=>row.name==='resident_task_action')
+ const decisions=h.results.filter(row=>routerResultName(row)==='resident_task_action')
  assert.deepEqual(decisions.map(row=>Boolean(row.result.isError)),[true,false])
  assert.match(JSON.stringify(decisions[0].result),/ROUTER_PRIOR_EFFECT_UNRESOLVED/)
  const router=(await h.query('router.list'))[0],native=await h.host.ctx.sessionPersistence.readNative(router.activeSessionId,{requireComplete:true})
@@ -213,7 +213,7 @@ test('a task-only correction is retained on the original Work but not in shared 
  assert.equal(turns,1)
  await h.receive(channelMessage('only-this-task-correction',{text:'纠正：这一次看周二，不是周一。这条只适用于当前任务。'}));await h.service.whenIdle()
  assert.equal(turns,2)
- assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),[false])
+ assert.deepEqual(h.results.filter(row=>routerResultName(row)==='resident_task_action').map(row=>row.result.isError===true),[false])
  await h.restart()
  const tasks=await h.query('task.list')
  assert.equal(tasks.length,1)

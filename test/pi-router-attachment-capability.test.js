@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {piJournalFilename} from '../src/runtime/pi-journal.js'
 import {backupTask,validateTaskArchive} from '../src/tasks/archive.js'
 import {ledgerDigest,validateTaskLedger} from '../src/tasks/ledger-archive.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName,routerCallName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {taskNotificationRecovery} from '../packages/dingtalk-core/notification-delivery.js'
 import {blockUnsupportedAttachment,withoutAttachmentPromise} from '../packages/dingtalk-core/group-notification.js'
@@ -15,7 +15,7 @@ import {blockUnsupportedAttachment,withoutAttachmentPromise} from '../packages/d
 const contents='# 现场核对草稿\n合成测试内容。\n'
 const reply='核对已完成，见附件。'
 const call=(tool,args)=>({tool,args})
-const result=(body,name)=>body.messages.at(-1)?.role==='tool'&&body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name===name
+const result=(body,name)=>body.messages.at(-1)?.role==='tool'&&routerCallName(body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function)===name
 
 test('attachment preflight never replaces a claimed send or an existing receipt',()=>{
  assert.equal(withoutAttachmentPromise(reply),'核对已完成。\n\n文件已保留，当前会话不支持发送附件。')
@@ -456,7 +456,7 @@ test('Router delivers a reported original after a later revision completes with 
  assert.deepEqual(attempts,[])
  await receive('send-prior-version-file','请把之前留下的原文件发到本群。')
  assert.equal(h.results.findLast(row=>row.name==='resident_router_reply').result.error,undefined,JSON.stringify(h.results.findLast(row=>row.name==='resident_router_reply').result))
- assert.deepEqual(h.results.findLast(row=>row.name==='resident_task_query').result.value.reportedFileHistory,[{path:reportedPath,requirementRevision:original.requirementRevision}])
+ assert.deepEqual(h.results.findLast(row=>routerResultName(row)==='resident_task_query').result.value.reportedFileHistory,[{path:reportedPath,requirementRevision:original.requirementRevision}])
  const delivered=await parts('send-prior-version-file')
  assert.equal(delivered.length,2)
  assert.ok(delivered.every(row=>row.state==='delivered'&&row.sendAttemptCount===1&&row.requirementRevision===current.requirementRevision))

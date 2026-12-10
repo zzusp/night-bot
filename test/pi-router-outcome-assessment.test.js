@@ -140,7 +140,7 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
      assert.equal(saved.result.isError,false,JSON.stringify(saved.result))
      currentPlanAccepted=true
     }else if(last==='resident_task_query'){
-     const {task,timing}=h.results.findLast(row=>row.name==='resident_task_query').result.value
+     const {task,timing}=h.results.findLast(row=>routerResultName(row)==='resident_task_query').result.value
      assert.equal(timing.nextStep,undefined,'the first-run plan is not current after rework')
      return controlFollowUp({operationId:'register-missing-sample',taskId:task.taskId,
       taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:waitingPlan})
@@ -183,7 +183,7 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
   assert.equal(finished.control,'active','tracking the missing sample does not close or deliver the result')
  }
  assert.equal(finished.sessionId,originalSessionId)
- assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),memoryDenied?[]:[false])
+ assert.deepEqual(h.results.filter(row=>routerResultName(row)==='resident_task_action').map(row=>row.result.isError===true),memoryDenied?[]:[false])
  const native=await h.host.ctx.sessionPersistence.readNative(GLOBAL_ROUTER_SESSION,{requireComplete:true})
  assert.ok(firstResultEventId)
  assert.equal(native.entries.filter(entry=>entry.customType==='night.business-input'&&entry.details?.source?.eventIds?.includes(firstResultEventId)).length,1,'the first outcome is not sent to Pi twice')
@@ -248,7 +248,7 @@ for(const waiting of [false,true])test('silent ordinary Work '+(waiting?'tracks 
  assert.equal(task.sessionId,before.sessionId)
  assert.equal(task.requirementRevision,before.requirementRevision+(waiting?0:1))
  assert.equal(task.status,'completed')
- assert.deepEqual(h.results.filter(row=>row.name==='resident_task_action').map(row=>row.result.isError===true),waiting?[]:[false])
+ assert.deepEqual(h.results.filter(row=>routerResultName(row)==='resident_task_action').map(row=>row.result.isError===true),waiting?[]:[false])
  if(waiting){
   const conversationId=await h.query('router.work-scope',{taskId})
   assert.deepEqual(h.results.filter(row=>routerResultName(row)==='resident_progress_follow_up').map(row=>row.result.isError===true),[false])

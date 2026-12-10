@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {atomicWrite} from '../src/runtime/files.js'
 import {memoryScope} from '../src/memory/scope.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 
 test('retrospective skill publication during Router assessment preserves one admitted batch and drains four later messages',{timeout:nativeTestTimeout(90000)},async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve())
@@ -67,7 +67,7 @@ test('retrospective skill publication during Router assessment preserves one adm
  assert.equal(learnedScopes.get(routerSessionId),'conversation-router','real Router resolves the learned skill in a batch')
  assert.ok(learnedScopes.has(task.sessionId),'the real task execution session resolves the learned skill in a batch')
  assert.equal((await h.query('router.inbox',{conversationId})).length,0)
- assert.equal(h.results.filter(result=>result.name==='resident_task_query'&&!result.result.isError).length,1,'the completed query tool must not be replayed')
+ assert.equal(h.results.filter(result=>routerResultName(result)==='resident_task_query'&&!result.result.isError).length,1,'the completed query tool must not be replayed')
  const journal=await h.host.ctx.sessionPersistence.readNative(routerSessionId,{requireComplete:true})
  const inputs=journal.entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details.source.kind==='conversation-router')
  assert.ok(inputs.length>=2,'the assessment and queued later inputs use separate original admissions')

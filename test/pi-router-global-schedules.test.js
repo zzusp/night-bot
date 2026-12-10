@@ -962,20 +962,25 @@ test('a dependency recheck authorizes only the bound Control decision, not a sen
  const tools={register:tool=>registered.set(tool.name,tool),get:()=>null,view:()=>({restrictableNames:new Set()}),restrict(){},guard:fn=>{guard=fn}}
  const binding={conversationId:'room',sessionId:'router',generation:1,global:true}
  const edge={id:'edge',taskId:'dependent',prerequisiteTaskId:'before'}
- const event={id:'recheck',kind:'router.dependency-recheck',taskId:edge.taskId,conversationId:binding.conversationId,state:'pending',dependencyRecheck:{dependencyId:edge.id,completionEventId:'result',prerequisiteTaskId:'before'}}
+ const event={id:'recheck',kind:'router.dependency-recheck',taskId:edge.taskId,conversationId:binding.conversationId,state:'pending',initialAssessment:true,dependencyRecheck:{dependencyId:edge.id,completionEventId:'result',prerequisiteTaskId:'before'}}
  const model={source:{kind:'conversation-router',conversationId:binding.conversationId,eventIds:[event.id],dependencyRecheckOnly:true}}
- const query=async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?[event]:kind==='router.dependencies'?[edge]:kind==='router.rotations'?[]:null
+ const query=async kind=>kind==='router.get'?{generation:1,phase:'active'}:kind==='router.batch-events'?[event]:kind==='router.dependencies'?[edge]:kind==='router.dependency-recheck.task'?{taskId:'before',completionEventId:'result'}:kind==='router.rotations'?[]:null
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
   query,command:async(kind,args)=>{writes.push({kind,args});return {result:{dependency:{state:'satisfied'}}}},
-  dispatchTemporaryWork:()=>assert.fail('Not a Work handoff'),runControlTaskAction:async(args,run)=>{assert.equal(args.taskId,edge.taskId);return {result:await run()}}
+  dispatchTemporaryWork:()=>assert.fail('Not a Work handoff'),discussLookup:()=>assert.fail('Only the event-bound task read is permitted'),
+  runControlTaskAction:async(args,run)=>{assert.ok([edge.taskId,edge.prerequisiteTaskId,'unrelated'].includes(args.taskId));return {result:await run()}}
  })
- assert.ok(!registered.has('resident_dependency_evaluate'))
+ assert.ok(!registered.has('resident_dependency_evaluate')&&!registered.has('resident_task_query'))
  const agent={id:binding.sessionId,admission:{current:()=>({messages:[model]})},piSession:{sessionManager:{getBranch:()=>[]}}}
  const args={kind:'dependency',taskId:edge.taskId,dependencyDecision:{operationId:'untrusted-hint',dependencyId:edge.id,completionEventId:'result',decision:'satisfied',evidence:['proof']}}
  const invoke=value=>registered.get('resident_delegate').execute(value,{agent})
  assert.equal(guard({agent,name:'resident_router_reply'}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
  assert.equal(guard({agent,name:'resident_delegate',arguments:{kind:'close'}}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
  assert.equal(guard({agent,name:'resident_delegate',arguments:args}),undefined)
+ const allowedRead={taskRecord:{taskId:edge.prerequisiteTaskId,detail:'full'}}
+ assert.equal(guard({agent,name:'resident_lookup',arguments:allowedRead}),undefined)
+ assert.deepEqual((await registered.get('resident_lookup').execute(allowedRead,{agent})).taskId,edge.prerequisiteTaskId)
+ await assert.rejects(registered.get('resident_lookup').execute({taskRecord:{taskId:'unrelated',detail:'full'}},{agent}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
  await assert.rejects(invoke({...args,dependencyDecision:{...args.dependencyDecision,completionEventId:'old-result'}}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
  await assert.rejects(invoke({...args,taskId:'another-task'}),{code:'ROUTER_DEPENDENCY_SCOPE'})
  assert.equal(writes.length,0)

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {memoryScope} from '../src/memory/scope.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
@@ -33,7 +33,7 @@ test('global Router handles ordinary task status and personal memory through the
   if(event.source?.messageId==='native-progress'){
    if(latest==='resident_router_reply')return finish()
    if(latest==='resident_task_query'){
-    const lookups=h.results.filter(row=>row.name==='resident_task_query'),lookup=lookups.at(-1)
+    const lookups=h.results.filter(row=>routerResultName(row)==='resident_task_query'),lookup=lookups.at(-1)
     assert.equal(lookup.result.isError,false,JSON.stringify(lookup.result))
     assert.equal(lookup.result.value.task.title,'Existing status')
     return call('resident_router_reply',{operationId:'native-fast-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,text:'Existing status checked.'})

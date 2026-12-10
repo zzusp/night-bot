@@ -68,7 +68,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
     if(!event||taskIds.some(id=>!ids.includes(id)))throw fail('ROUTER_SELF_CHECK_SCOPE')
     return event
   }
-  const noCurrentCheck=()=>({status:'not-executed',reason:'这条提醒不在本轮待办，未翻页、未提交核查。不要用旧提醒重试；用 resident_task_query 按任务 ID 查看当前情况。'})
+  const noCurrentCheck=()=>({status:'not-executed',reason:'这条提醒不在本轮待办，未翻页、未提交核查。不要用旧提醒重试；按任务 ID 查看当前情况。'})
   return [
     {name:'resident_historical_review_record',description:'仅在手工历史复核轮使用。按本轮任务逐条登记保留等待或证据不足；说明实际等待条件、现有证据缺口或未能执行的原因，不填正文、凭据或猜测。已交付、确认关闭和沿原任务续办用原任务动作，不在这里代填。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','state','reason'],properties:{eventId:text(300),taskId:text(300),state:{enum:['waiting','blocked']},reason:text(1024)}},

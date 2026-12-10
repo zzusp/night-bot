@@ -1,6 +1,6 @@
 import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
-import {isGlobalRouter,residentActionName} from './router-identity.js'
+import {isGlobalRouter,residentActionName,residentActionArgs} from './router-identity.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
@@ -120,8 +120,8 @@ export function receiptedOtherTaskContinuation(native,scope,taskId){
   const proof=receiptedRouterTurn(native,scope)
   if(proof?.turn.eventIds.length!==1||proof.effects.length!==1)return
   const [{call,message}]=proof.effects
-  const args=call.arguments,result=message.details?.nativeResult?.value?.result
-  if(call.name!=='resident_task_action'||typeof args?.taskId!=='string'||args.taskId===taskId
+  const args=residentActionArgs(call.name,call.arguments),result=message.details?.nativeResult?.value?.result
+  if(residentActionName(call.name,call.arguments)!=='resident_task_action'||typeof args?.taskId!=='string'||args.taskId===taskId
     ||typeof args.operationId!=='string'||!args.operationId
     ||!(args.kind==='reopen'&&args.sameGoal===true||args.kind==='resume'&&args.humanRequestId===undefined)
     ||message.isError!==false||result?.task?.taskId!==args.taskId||typeof result.wakeId!=='string')return

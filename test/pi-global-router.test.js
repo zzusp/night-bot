@@ -303,7 +303,7 @@ for(const replan of [false,true])test('a due review callback chooses continuatio
    taskVersion:[original.requirementRevision,original.controlRevision,original.contextRevision??0],nextStep:step})
  await h.service.routerSelfCheck(nextAt);await h.service.whenIdle()
  await eventually(()=>callbackId,'the real due reminder produces a callback');await h.service.whenIdle()
- const actions=h.results.filter(row=>row.name==='resident_task_action')
+ const actions=h.results.filter(row=>routerResultName(row)==='resident_task_action')
  assert.equal(actions.length,1)
  const after=await h.query('task.get',{taskId})
  assert.equal(after.sessionId,original.sessionId)
@@ -1975,7 +1975,7 @@ test('the shared Router can recover a no-effect message after a different channe
        calls++;return {text:'Stop after the reply was refused before sending'}
      }
      if(calls===0&&lastCall(body)==='tool_search')return call('resident_router_reply',{operationId:'no-effect-rejected',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,text:'Internal marker: '+recoveringSource.sourceId})
-     if(calls===0)return call('tool_search',{query:'resident_task_query',limit:1})
+     if(calls===0)return call('tool_search',{query:'resident_lookup',limit:1})
      if(lastCall(body)!=='resident_router_reply'){
        calls++;return call('resident_router_reply',{operationId:'no-effect-recovered',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,replyPurpose:'direct-answer',text:'The original request is now answered.'})
      }
@@ -3532,7 +3532,7 @@ test('mixed Router batch returns an actionable result for a historical self-chec
  for(const [name,args] of [['resident_self_check_tasks',{}],['resident_self_check_review',{taskIds:[old.taskId],mode:'summary'}]]){
    const result=await registered.get(name).execute({eventId:old.id,...args},exec)
    assert.equal(result.status,'not-executed')
-   assert.match(result.reason,/resident_task_query/)
+   assert.match(result.reason,/按任务 ID 查看当前情况/)
  }
  assert.deepEqual(operations,[])
 })

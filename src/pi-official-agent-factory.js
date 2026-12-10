@@ -1,3 +1,4 @@
+import {residentActionName,residentTaskRead} from './channels/router-identity.js'
 import {GLOBAL_ROUTER_SESSION,isGlobalRouter} from './channels/router-identity.js'
 import {routerCallNotStarted} from './runtime/router-preexecution-proof.js'
 import {sessionNameAuditKinds} from './pi-session-names.js'
@@ -241,7 +242,7 @@ export class OfficialAgentFactory {
      if(caller?.message?.role!=='assistant'||caller.message.stopReason!=='toolUse')throw fail('PI_ROUTER_RESUME_CHECKPOINT_INVALID')
      const queries=caller.message.content.filter(block=>block.type==='toolCall')
      const queryIds=new Set(queries.map(call=>call.id)),resultIds=new Set(results.map(entry=>entry.message.toolCallId))
-     if(queries.length!==results.length||queryIds.size!==queries.length||resultIds.size!==results.length||queries.some(call=>!resultIds.has(call.id))||results.some(result=>{const call=queries.find(call=>call.id===result.message.toolCallId);return result.message.isError?!routerCallNotStarted(entries,{sessionId:id,packetId:packet.id,assistant:caller,call,result}):result.message.toolName!=='resident_task_query'||call.name!=='resident_task_query'}))throw fail('PI_ROUTER_RESUME_EFFECT_UNRESOLVED')
+     if(queries.length!==results.length||queryIds.size!==queries.length||resultIds.size!==results.length||queries.some(call=>!resultIds.has(call.id))||results.some(result=>{const call=queries.find(call=>call.id===result.message.toolCallId);return result.message.isError?!routerCallNotStarted(entries,{sessionId:id,packetId:packet.id,assistant:caller,call,result}):result.message.toolName!==call.name||!residentTaskRead(call.name,call.arguments)}))throw fail('PI_ROUTER_RESUME_EFFECT_UNRESOLVED')
     }else if(terminal.role!=='assistant'||!['error','aborted','stop'].includes(terminal.stopReason))throw fail('PI_ROUTER_RESUME_CHECKPOINT_INVALID')
     // 未配对或错误工具结果不能凭 idle 推断外部效果已结算。
     const suffix=branch.slice(branch.indexOf(input)+1),calls=new Map(),unknownCalls=[]
@@ -264,7 +265,7 @@ export class OfficialAgentFactory {
     if(isolationOnly){
      const eventIds=new Set(packet.source.eventIds)
      const canIsolate=({name,arguments:args})=>{
-      if(['resident_task_action','resident_router_reply','resident_task_query'].includes(name))return true
+      if(['resident_task_action','resident_router_reply','resident_task_query'].includes(residentActionName(name,args)))return true
       if(name==='platform_schedule_list')return isDeepStrictEqual(args,{})
       // Settlement touches only the local ledger. Keep the paired failure in the
       // old journal; never turn it into a receipt or widen the frozen batch.

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 
 function taskInput(body){for(const text of requestText(body).toReversed()){try{const input=JSON.parse(text);if(input.task)return input}catch{}}}
@@ -52,7 +52,7 @@ test('default Router creates A then B, rejects preliminary completion, reworks o
           const previous=await h.query('router.evaluations',{taskId:'b-e2e'})
           if(!previous.some(row=>row.completionEventId===event.taskEventId)){
             const decision=revision===1?'continue':'satisfied';evaluations.push({revision,decision})
-            const {dependencyCompletion}=h.results.findLast(row=>row.name==='resident_task_query'&&!row.result.isError).result.value
+            const {dependencyCompletion}=h.results.findLast(row=>routerResultName(row)==='resident_task_query'&&!row.result.isError).result.value
             assert.equal(dependencyCompletion.completionEventId,event.taskEventId)
             assert.equal(dependencyCompletion.prerequisiteRequirementRevision,revision)
             return call('resident_dependency_evaluate',{operationId:'evaluate-a-'+revision,dependencyId:dependency.id,
@@ -75,7 +75,7 @@ test('default Router creates A then B, rejects preliminary completion, reworks o
   t.diagnostic(JSON.stringify({taskTurns,evaluations,errors:h.errors.map(error=>error?.message),toolErrors:h.results.filter(row=>row.result.isError),a:{status:a.status,revision:a.requirementRevision,drained:a.drained},b:{status:b.status,drained:b.drained}}))
   const planned=h.results.find(row=>row.name==='resident_task_plan'&&!row.result.isError).result.value
   assert.ok(planned.result.tasks.every(task=>task.projection==='summary'&&task.request===undefined),'plan returns compact receipts, not accumulated full input')
-  const revised=h.results.find(row=>row.name==='resident_task_action'&&!row.result.isError).result.value
+  const revised=h.results.find(row=>routerResultName(row)==='resident_task_action'&&!row.result.isError).result.value
   assert.equal(revised.result.task.projection,'summary');assert.equal(revised.result.task.request,undefined)
   assert.equal(a.request,aHandoff,'same-goal rework keeps the original task brief')
   const originalSource=(await h.query('source.list')).find(row=>row.messageId==='ordered-work');assert.match(originalSource.text,/First verify synthetic A/,'original user evidence remains intact')
@@ -103,7 +103,7 @@ test('default Router creates A then B, rejects preliminary completion, reworks o
   assert.equal(admitted.task.sessionId,b.sessionId)
   assert.deepEqual(await h.query('execution.list'),[],'one task keeps one direct execution session, not a split team')
   assert.equal((await h.query('wake.list',{taskId:'b-e2e'})).filter(wake=>wake.kind==='dependency.satisfied').length,1)
-  assert.ok(h.results.some(row=>row.name==='resident_task_query'&&!row.result.isError&&row.result.value?.task?.completion?.result?.evidence?.includes('proof:verified')),'Router reads complete current execution evidence through the actual full-detail tool')
+  assert.ok(h.results.some(row=>routerResultName(row)==='resident_task_query'&&!row.result.isError&&row.result.value?.task?.completion?.result?.evidence?.includes('proof:verified')),'Router reads complete current execution evidence through the actual full-detail tool')
 })
 
 for(const continueTask of [true,false,'router-outage','router-busy','self-check'])test('an unexpected task turn exit reaches the existing Router once; continuation='+continueTask,{timeout:nativeTestTimeout(60000)},async t=>{
@@ -199,7 +199,7 @@ for(const continueTask of [true,false,'router-outage','router-busy','self-check'
     assert.deepEqual(await reminders(),[],'a saved future plan does not generate an early reminder')
     assert.equal(turns,1)
     await tick(dueAt)
-    const action=await eventually(()=>h.results.find(row=>row.name==='resident_task_action'),'due reminder resumes the stopped task')
+    const action=await eventually(()=>h.results.find(row=>routerResultName(row)==='resident_task_action'),'due reminder resumes the stopped task')
     assert.equal(action.result.isError,false,JSON.stringify(action.result))
     await eventually(async()=> (await h.query('task.get',{taskId:'inspect-e2e'})).status==='completed','original task reaches completion without a new message')
     await h.service.whenIdle()
@@ -326,4 +326,88 @@ test('Control records the Router dependency decision on the original task after 
  assert.equal((await h.query('task.get',{taskId:dependent})).status,'completed')
  assert.deepEqual((await h.query('router.evaluations',{taskId:dependent})).map(r=>r.decision),['satisfied'])
  assert.equal(h.sent.length,0)
+})
+
+
+test('global Router exposes Control only for task read and result-backed continuation',{timeout:nativeTestTimeout(60000)},async t=>{
+ const taskId='control-retired-task'
+ const retired=['resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate']
+ const goal='Verify the original fixture without changing its goal.'
+ const continuation='Verify the missing setting and report the result in the same task.'
+ let h,originalSession,turns=0,planned=false,stage=0,readStage=0
+ h=await residentRouterHost(t,async body=>{
+  const names=requestTools(body)
+  if(names.includes('task_result')){
+   const task=taskInput(body).task
+   if(originalSession)assert.equal(task.sessionId,originalSession)
+   originalSession=task.sessionId
+   turns++
+   return call('task_result',{decision:{action:'complete',summary:turns===1?'Missing one verification':'Original fixture verified',evidence:['proof:'+turns],limitations:turns===1?['Configuration not checked']:[]}})
+  }
+  const packet=requestEnvelope(body,'Router 请求：')
+  if(!packet||!names.includes('resident_router_settle'))return {text:'No work'}
+  assert.ok(names.includes('resident_lookup')&&names.includes('resident_delegate'))
+  for(const name of retired)assert.ok(!names.includes(name),name+' is retired')
+  const guidance=body.messages.filter(row=>row.role==='system'||row.role==='developer').map(row=>row.content).join('\n')
+  const descriptions=body.tools.map(tool=>tool.function.description).join('\n')
+  for(const name of retired){
+   assert.ok(!guidance.includes(name),name+' is not suggested by Router guidance')
+   assert.ok(!descriptions.includes(name),name+' is not suggested in public tool descriptions')
+  }
+  assert.match(guidance,/resident_lookup.*taskSearch/)
+  assert.match(guidance,/resident_delegate.*taskAction/)
+  if(!planned){
+   const source=packet.events.find(event=>event.source).source
+   if(readStage===0){readStage++;return call('resident_lookup',{sourceHistory:{keyword:'original fixture',limit:5}})}
+   if(readStage===1){readStage++;return call('resident_lookup',{sourceRecord:{sourceId:source.sourceId}})}
+   if(readStage===2){readStage++;return call('resident_lookup',{taskSearch:{kind:'search',keywords:['fixture']}})}
+   planned=true
+   return call('resident_task_plan',{operationId:'retired-control-plan',sourceId:source.sourceId,messageVersion:source.version,
+    tasks:[{taskId,handoff:goal,title:'Exact original fixture',objective:goal,requirements:[goal]}],dependencies:[]})
+  }
+  const result=packet.events.find(event=>event.kind==='task.completed'&&event.taskId===taskId)
+  if(result&&turns===1&&stage<5){
+   const current=stage++
+   if(current===0)return call('resident_lookup',{taskRecord:{taskId,detail:'summary'}})
+   if(current===1)return call('resident_lookup',{taskRecord:{taskId,detail:'full'}})
+   if(current===2)return call('resident_lookup',{taskRecord:{taskId,detail:'outcome-sources',outcomeEventId:result.taskEventId}})
+   if(current===3)return call('resident_delegate',{kind:'reopen',taskId,taskAction:{operationId:'retired-control-wrong-outcome',sameGoal:true,continuationOutcomeId:'wrong-outcome',continuation}})
+   return call('resident_delegate',{kind:'reopen',taskId,taskAction:{operationId:'retired-control-continue',sameGoal:true,continuationOutcomeId:result.taskEventId,continuation}})
+  }
+  if(result&&turns===2&&!h.results.some(row=>row.name==='resident_delegate'&&row.args.kind==='close'))
+   return call('resident_delegate',{kind:'close',taskId,eventId:result.id,reason:'The original internal verification is complete.'})
+  if(body.messages.at(-1)?.role==='tool'&&h.results.at(-1)?.name==='resident_router_settle')return {text:'Handled'}
+  return call('resident_router_settle',{operationId:'retired-control-settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)})
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('control-retired',{text:goal}))
+ await h.service.whenIdle()
+ assert.equal(stage,5)
+ assert.equal(readStage,3)
+ for(const field of ['sourceHistory','sourceRecord','taskSearch']){
+  const row=h.results.find(row=>row.name==='resident_lookup'&&Object.hasOwn(row.args,field))
+  assert.equal(row?.result.isError,false,JSON.stringify(row?.result))
+ }
+ assert.equal(turns,2)
+ const router=h.host.ctx.agents.get('router-global-v1').piSession
+ const registered=router.getAllTools().map(tool=>tool.name)
+ for(const name of retired)assert.ok(!registered.includes(name),name+' is not available for Pi tool discovery')
+ const task=await h.query('task.get',{taskId})
+ assert.equal(task.sessionId,originalSession)
+ assert.equal(task.requirementRevision,2)
+ for(const detail of ['summary','full','outcome-sources']){
+  const row=h.results.find(row=>row.name==='resident_lookup'&&row.args.taskRecord?.detail===detail)
+  assert.ok(row,detail)
+  assert.equal(row.result.isError,false,JSON.stringify(row.result))
+  if(detail==='outcome-sources')assert.ok(Object.hasOwn(row.result.value,'items'),JSON.stringify(row.result.value))
+  else assert.equal(row.result.value.task.taskId,taskId)
+ }
+ const denied=h.results.find(row=>row.name==='resident_delegate'&&row.args.taskAction?.operationId==='retired-control-wrong-outcome')
+ assert.equal(denied.result.isError,true)
+ assert.match(JSON.stringify(denied.result),/ROUTER_OUTCOME_CONTINUATION_SCOPE|ROUTER_TASK_INPUT_SCOPE/)
+ const resumed=h.results.find(row=>row.name==='resident_delegate'&&row.args.taskAction?.operationId==='retired-control-continue')
+ assert.equal(resumed.result.isError,false,JSON.stringify(resumed.result))
+ assert.equal(resumed.result.value.result.task.taskId,taskId)
+ assert.ok(!h.results.some(row=>row.sessionId==='router-global-v1'&&retired.includes(row.name)))
+ const journal=await h.host.ctx.sessionPersistence.readNative(task.sessionId,{requireComplete:true})
+ assert.ok(journal.audit.some(row=>row.domain==='admission'&&row.kind==='enqueued'&&row.payload.content.some(block=>block.text?.includes(continuation))))
 })

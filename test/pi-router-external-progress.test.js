@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema,externalProgressTools} from '../src/channels/router-external-progress.js'
-import {controlFollowUp,routerCallName,residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerCallName,residentRouterHost,channelMessage,requestEnvelope,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {readInProgressProcess} from '../src/channels/external-progress-reader-process.js'
 import {openWebLedger} from '../packages/web-console/server/ledger.js'
@@ -324,7 +324,7 @@ test('Router registers a generic reader, checks it in the background, and contin
  await eventually(()=>continuations.length===1,'Router resumes the original Work after the external read')
  await h.service.whenIdle()
  await eventually(()=>seen.size===205,'all 205 observations arrive in bounded receipts')
- const acceptedAction=h.results.find(row=>row.name==='resident_task_action'&&!row.result.isError&&row.result.value?.result?.task?.taskId===tasks[0])?.result.value
+ const acceptedAction=h.results.find(row=>routerResultName(row)==='resident_task_action'&&!row.result.isError&&row.result.value?.result?.task?.taskId===tasks[0])?.result.value
  assert.equal((accepted??acceptedAction)?.result.task.taskId,tasks[0])
  assert.equal(readFileSync(started,'utf8'),'read\n')
  assert.deepEqual(continuations,[[tasks[0],'Verify ready candidate A; candidate B is not part of this task.']])

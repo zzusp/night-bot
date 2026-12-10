@@ -68,6 +68,9 @@ jobs:
       - run: pnpm check
       - run: node --test test/observer-pagination.test.js
       - run: node --test test/pi-router-ab-result-recovery.test.js
+      - run: >-
+          node --test --test-name-pattern 'global Router exposes Control only|Web operator shares the channel Router|a dependency recheck authorizes only the bound Control decision'
+          test/pi-router-task-e2e.test.js test/pi-router-web-operator.test.js test/pi-router-global-schedules.test.js
       - run: node --experimental-test-module-mocks --test test/pi-resource-temperature.test.js test/memory-body-timestamp-repair.test.js
       - run: node --test --test-name-pattern 'task view exposes only the current follow-up fields|task list HTTP defaults to ten rows|unified Router indexes committed rows' packages/web-console/test/server.test.js
       - run: node --test packages/web-console/test/resident-router-tool-activity.test.js packages/web-console/test/resident-activity-presentation.test.js
