@@ -25,9 +25,9 @@ export function routerModelUnavailable(message){
     &&(/\bmodel_unavailable\b/i.test(message.errorMessage??'')||classifyPiFailure(message)?.code==='CONTEXT_WINDOW_EXCEEDED')
 }
 
-export function failedRouterPacket(native,scope){
+export function failedRouterPacket(native,scope,{includeAborted=false}={}){
   const terminal=committedRouterTurn(native,scope)?.entries.findLast(entry=>entry.type==='message'&&entry.message.role!=='system')
-  return routerModelUnavailable(terminal?.message)
+  return routerModelUnavailable(terminal?.message)||includeAborted&&terminal?.message.role==='assistant'&&terminal.message.stopReason==='aborted'
 }
 
 export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireInterrupted=false}={}){

@@ -475,11 +475,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     AND json_extract(body,'$.taskId')=? AND json_extract(body,'$.sourceId')=? AND json_extract(body,'$.messageVersion')=?
     ORDER BY json_extract(body,'$.arrangementRevision') DESC LIMIT 1`)
   const reviewHoldId=row=>row?.deliveryHold?.handoffId??(row?.sharedHold?'shared:'+hash(row.sharedHold):undefined)
-  function retryableNoDecision(row){
-    if(row.deliveryHold||row.sharedHold?.sessionId!==GLOBAL_ROUTER_SESSION||!row.sharedHold.packetId)return false
-    const reviews=row.heldReviews?.filter(review=>review.handoffId===reviewHoldId(row))??[]
-    return reviews.length===1&&reviews[0].decision==='no-decision'
-  }
+  const technicalModelRecovery=row=>!row.deliveryHold&&row.sharedHold?.sessionId===GLOBAL_ROUTER_SESSION&&!!row.sharedHold.packetId
+    &&!row.heldReviews?.some(review=>review.technicalModelRecovery===true)
   function heldSource(row){
     if(row?.state!=='pending'||row.kind!=='source.message'||!reviewHoldId(row)||typeof row.sourceId!=='string'||!row.sourceId.trim())return
     const source=read('sources',row.sourceId,true)
@@ -3468,6 +3465,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||reviewHoldId(row)!==a.handoffId||!heldSource(row))fail('ROUTER_HELD_REVIEW_STALE')
       if(a.reviewCount!==(row.heldReviews?.length??0))fail('ROUTER_HELD_REVIEW_STALE')
       const evidence=heldEvidence(row)
+      if(a.technicalModelRecovery===true&&(a.decision!=='continue'||!technicalModelRecovery(row)))fail('ROUTER_HELD_REVIEW_STALE')
       if(a.decision==='processed'){
         if(typeof a.coverage!=='string'||!a.coverage.trim()||a.coverage.length>1000)fail('ROUTER_HELD_REVIEW_COVERAGE_REQUIRED')
         if(a.evidenceHash!==hash(evidence))fail('ROUTER_HELD_REVIEW_STALE')
@@ -3485,7 +3483,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           delete row.sharedHold
         }
       }else if(!['defer','no-decision'].includes(a.decision))fail('ROUTER_ARGUMENT_INVALID')
-      const review={handoffId:a.handoffId,generation:a.generation,decision:a.decision,...a.decision==='processed'?{evidenceId:a.evidenceId,coverage:a.coverage.trim()}:{},recordedAt:new Date().toISOString()}
+      const review={handoffId:a.handoffId,generation:a.generation,decision:a.decision,...a.technicalModelRecovery===true?{technicalModelRecovery:true}:{},...a.decision==='processed'?{evidenceId:a.evidenceId,coverage:a.coverage.trim()}:{},recordedAt:new Date().toISOString()}
       ;(row.heldReviews??=[]).push(review)
       write('router_inbox',row);return changed({review})
     }
@@ -4047,7 +4045,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(q.kind==='router.action')return read('router_actions',`router-action:${hash([required(q.conversationId),required(q.operationId)])}`,true)
     if(q.kind==='router.list')return rows('conversations')
     if(q.kind==='router.operator.request'){const event=rows('router_inbox').find(row=>row.conversationId===q.conversationId&&row.kind==='operator.message'&&row.operator?.requestId===q.requestId&&row.operator.actorId===q.actorId);return event?{requestId:q.requestId,eventId:event.id,status:'accepted',webOnly:true}:null}
-    if(q.kind==='router.pending-conversations')return [...new Set([...rows('router_inbox').filter(row=>row.state==='pending'&&(row.selfCheck?.readyAt??0)<=Date.now()&&(!row.sharedHold&&!row.deliveryHold||heldSource(row)&&(!row.heldReviews?.some(review=>review.handoffId===reviewHoldId(row))||q.includeFailedReview===true&&retryableNoDecision(row)))).map(row=>row.conversationId),...rows('conversations').filter(row=>row.phase!=='active').map(row=>row.id)])]
+    if(q.kind==='router.pending-conversations')return [...new Set([...rows('router_inbox').filter(row=>row.state==='pending'&&(row.selfCheck?.readyAt??0)<=Date.now()&&(!row.sharedHold&&!row.deliveryHold||heldSource(row)&&(!row.heldReviews?.some(review=>review.handoffId===reviewHoldId(row))||q.includeFailedReview===true&&technicalModelRecovery(row)))).map(row=>row.conversationId),...rows('conversations').filter(row=>row.phase!=='active').map(row=>row.id)])]
     if(q.kind==='router.schedule-visible')return q.scheduleIds.flatMap(scheduleId=>{
       const grant=scheduleGrant(scheduleId)
       return !grant||grant.conversationId===q.conversationId?[{scheduleId,targetTaskId:grant?.taskId??null}]:[]
@@ -4283,8 +4281,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const source=heldSource(row)
         if(!source)continue
         const reviews=row.heldReviews?.filter(review=>review.generation===conversation.generation&&review.handoffId===reviewHoldId(row))??[]
-        if(q.retryNoDecision===true){
-          if(!retryableNoDecision(row))continue
+        if(q.technicalModelRecovery===true){
+          if(!technicalModelRecovery(row))continue
         }else if(!q.includeReviewed&&reviews.length)continue
         return {row,source,handoffId:reviewHoldId(row),reviewCount:row.heldReviews?.length??0,evidence:heldEvidence(row),mayRelease:mayReleaseHold(row)}
       }
