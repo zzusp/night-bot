@@ -273,6 +273,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     current=turn
     const stop=owner.session.subscribe(event=>{
       if(event.type==='tool_execution_start')turn.inference=false
+      if(event.type==='message_start'&&event.message?.role==='assistant')kickSteer(turn)
     })
     return {turn,unbind(){clearTimeout(turn.yieldTimer);stop();current=undefined}}
   }
@@ -695,7 +696,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         for(const event of inbox){
           if(ready.length&&batchGroup(ready[0])!==batchGroup(event))break pages
           if(!outcomeAssessment||await outcomeAssessment.ready(conversationId,event))ready.push(event)
-          if(ready.length===(isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:30))break pages
+          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:30))break pages
         }
         if(!page?.next)break
         page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground',...page.next})
@@ -817,12 +818,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         const first=eligible[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
         const boundary=eligible.findIndex(event=>!sameLane(event))
         const cohort=boundary<0?eligible:eligible.slice(0,boundary)
-        const batch=routerModelBatch(row,cohort.slice(0,isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:MAX_STEER_BATCH_SIZE),MAX_STEER_BATCH_SIZE)
+        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:MAX_STEER_BATCH_SIZE),MAX_STEER_BATCH_SIZE)
         // A foreground arrival during the ledger read must not be hidden by
         // the background packet we just selected. Re-rank with the fresh head.
         if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
         const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
-        turn.overflow=cohort.length>MAX_STEER_BATCH_SIZE
+        turn.overflow=!isUserMessage(first)&&cohort.length>MAX_STEER_BATCH_SIZE
         turn.offeringSteer=true
         turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
         try{
