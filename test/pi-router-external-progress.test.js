@@ -1,4 +1,3 @@
-import {residentActionName} from '../src/channels/router-identity.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -8,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {createExternalProgressJobs,createExternalProgressLedger,externalProgressSchema,externalProgressTools} from '../src/channels/router-external-progress.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerCallName,residentRouterHost,channelMessage,requestEnvelope,requestText,eventually} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {readInProgressProcess} from '../src/channels/external-progress-reader-process.js'
 import {openWebLedger} from '../packages/web-console/server/ledger.js'
@@ -185,7 +184,7 @@ test('an older lease cannot use its late evidence to continue but Router can sti
 const call=(tool,args={})=>({tool,args})
 const lastCall=body=>{
  const call=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function:undefined
- return call?.name==='resident_delegate'?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
+ return routerCallName(call)
 }
 const workInput=body=>requestText(body).flatMap(text=>{try{const row=JSON.parse(text);return row?.task?.taskId?[row]:[]}catch{return []}}).at(-1)
 
@@ -365,7 +364,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
     handoff:'Verify the latest candidate and deliver it.',deliveryAt:fixtureDelivery,nextStep:{action:'Verify the candidate',owner:'Work',expectedAt:fixtureDelivery,estimated:false,waitKind:'scheduled'}}]})}
   if(row.kind==='task.completed'&&row.taskId===parent&&row.taskEvent.result.action==='blocked'){
    originalFinished=true
-   if(!last)return call('resident_progress_follow_up',{operationId:'set-review-time',taskId:parent,...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
+   if(!last)return controlFollowUp({operationId:'set-review-time',taskId:parent,...recurring?{}:{nextAt:fixtureReview},nextStep:{action:'Find replacement evidence',owner:'Router',expectedAt:fixtureReview,estimated:true,waitingFor:'The original candidate stopped',waitKind:'scheduled'}})
    return settle()
   }
   if(row.kind==='router.self-check'){

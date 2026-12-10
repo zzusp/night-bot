@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {residentRouterHost,channelMessage,eventually,requestEnvelope,requestTools,requestText} from './fixtures/resident-router-host.js'
+import {controlFollowUp,routerResultName,residentRouterHost,channelMessage,eventually,requestEnvelope,requestTools,requestText} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 for(const action of ['complete','detailed','scoped-recovery','end-to-end-recovery','unconfirmed-dependency','partial-status','blocked','wait','natural-stop','policy-refusal','silent'])test('execution final-only Router delivery: '+action,{timeout:nativeTestTimeout(30000)},async t=>{
@@ -54,9 +54,8 @@ for(const action of ['complete','detailed','scoped-recovery','end-to-end-recover
   if(outcome&&partialStatus&&replied&&h.results.at(-1)?.name==='resident_router_reply'){
    const row=requestText(body).flatMap(text=>text.split('\n')).find(line=>line.startsWith('{"asOf":')&&line.includes('"sourceTaskLinks"'))
    const t=JSON.parse(row).taskIndex.tasks.find(row=>row.taskId===outcome.taskId)
-   return {tool:'resident_progress_follow_up',args:{operationId:'partial-follow-up',taskId:t.taskId,
-    taskVersion:[t.requirementRevision,t.controlRevision,t.contextRevision??0],
-    nextStep:{action:'查导出模块的提测回执',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'scheduled'}}}
+   return controlFollowUp({operationId:'partial-follow-up',taskId:t.taskId,
+    nextStep:{action:'查导出模块的提测回执',owner:'Router',expectedAt:'2099-01-01T00:00:00Z',estimated:true,waitKind:'scheduled'}})
   }
   if(outcome&&reports&&!replied){
    replied=true
@@ -175,7 +174,7 @@ for(const action of ['complete','detailed','scoped-recovery','end-to-end-recover
  }
  if(partialStatus){
   const replyIndex=h.results.findIndex(row=>row.name==='resident_router_reply')
-  const followUpIndex=h.results.findIndex(row=>row.name==='resident_progress_follow_up')
+  const followUpIndex=h.results.findIndex(row=>routerResultName(row)==='resident_progress_follow_up')
   assert.ok(replyIndex>=0&&followUpIndex>replyIndex)
   assert.equal(h.results[followUpIndex].result.isError,false)
   assert.equal(h.results.some(row=>row.name==='resident_task_delivered'||row.name==='resident_delegate'&&row.result.value?.result?.result?.task?.completion?.goalDeliveredAt),false)

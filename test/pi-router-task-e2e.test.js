@@ -305,6 +305,7 @@ test('Control records the Router dependency decision on the original task after 
   }
   const packet=requestEnvelope(body,"Router 请求：")
   if(!packet||last==='resident_router_settle')return {text:'Settled'}
+  assert.ok(!tools.includes('resident_dependency_evaluate'))
   const event=packet.events.find(e=>e.kind==='task.completed'&&e.taskId===prerequisite)
   const source=packet.events.find(e=>e.source?.messageId==='control-dependency')?.source
   if(source&&!last)return call('resident_task_plan',{operationId:'control-ordered',sourceId:source.sourceId,messageVersion:source.version,
