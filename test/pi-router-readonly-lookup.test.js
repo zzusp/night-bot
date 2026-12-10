@@ -664,7 +664,7 @@ for(const legacy of [false,true])test(legacy
  const notices=(await h.query('notification.list')).filter(n=>n.payload?.sourceId===source.sourceId)
  assert.equal(notices.length,1);assert.equal(notices[0].state,'delivered');assert.ok(notices[0].receipt)
  assert.deepEqual(h.sent.map(e=>e.text),[answer]);assert.equal(reads,1)
- assert.equal(h.results.filter(row=>row.name==='resident_lookup'&&!!row.args?.background&&!row.result.isError).length,1)
+ assert.equal(h.results.filter(row=>(row.name==='resident_delegate'&&!!row.args?.lookup?.background)||(row.name==='resident_lookup'&&!!row.args?.background)&&!row.result.isError).length,1)
  assert.equal(after.activeSessionId,router.activeSessionId);assert.equal(after.generation,router.generation);assert.equal(after.timeoutContinuation,undefined)
  assert.deepEqual(await h.query('task.get',{taskId}),before);assert.deepEqual(await h.query('execution.list'),executions)
  const {entries}=await h.host.ctx.sessionPersistence.readNative(after.activeSessionId,{requireComplete:true})
@@ -704,7 +704,7 @@ test('Router does not substitute a similar local task for a pasted answer from a
  await eventually(()=>h.sent.length===1,'Router asks for the original task')
  await h.service.whenIdle()
  assert.match(h.sent[0].text,/原任务链接/)
- assert.equal(h.results.some(row=>row.name==='resident_lookup'&&!!row.args?.background),false)
+ assert.equal(h.results.some(row=>(row.name==='resident_delegate'&&!!row.args?.lookup?.background)||(row.name==='resident_lookup'&&!!row.args?.background)),false)
 })
 
 test('Router reuses a verified A03 receipt and can page a search for a different explicit target',{timeout:nativeTestTimeout(45000)},async t=>{
@@ -747,7 +747,7 @@ test('Router reuses a verified A03 receipt and can page a search for a different
    assert.ok(result.tasks.some(task=>task.taskId===b))
    return lookup(b)
   }
-  const receipt=h.results.findLast(row=>row.name==='resident_lookup'&&!!row.args?.background)
+  const receipt=h.results.findLast(row=>(row.name==='resident_delegate'&&!!row.args?.lookup?.background)||(row.name==='resident_lookup'&&!!row.args?.background))
   assert.equal(receipt.result.isError,false)
   return settle({noTaskDispositions:[{eventId:e.id,outcome:'async-query',lookupId:receipt.result.value.lookupId,sourceQuote:e.source.text,reason:'Read the task identified by Router'}]})
  })
@@ -1149,7 +1149,8 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
    if(releaseFact)assert.ok([system(body),...requestText(body)].some(text=>text.includes('拿到结果再给最终答复')), 'a verifiable release fact must go back to evidence when the snapshot is incomplete')
    if(e.lookupResult.state==='completed')lookupResult=e.lookupResult
    assert.ok(!body.tools.some(tool=>tool.function.name==='resident_task_lookup_async'))
-   const spec=body.tools.find(tool=>tool.function.name==='resident_lookup').function.parameters.properties.background
+   const delegate=body.tools.find(tool=>tool.function.name==='resident_delegate')?.function.parameters.properties.lookup
+   const spec=(delegate??body.tools.find(tool=>tool.function.name==='resident_lookup').function.parameters).properties.background
    if(spec.properties.historyEventId)assert.match(spec.properties.historyEventId.description,/日期安排.*不续查执行证据/);
    assert.equal(e.lookupResult.olderEvidenceTaskIds,undefined,'continuation targets stay out of the model input')
    if(insufficient&&!releaseFact&&e.lookupResult.state==='completed')assert.equal(e.lookupResult.historyNotExhausted,true)
@@ -1192,7 +1193,7 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
     assert.match(JSON.stringify(h.results.findLast(row=>routerResultName(row)==='resident_task_lookup_context').result.value),new RegExp(taskId))
     return call('resident_lookup',{background:{operationId:'lookup-corrected-report',sourceId:e.sourceId,messageVersion:e.messageVersion,taskIds:[taskId],lookupFocus:focus,...investigate?{alongsideWork:true}:{}}})
    }
-   const receipt=h.results.findLast(row=>row.name==='resident_lookup'&&!!row.args?.background).result
+   const receipt=h.results.findLast(row=>(row.name==='resident_delegate'&&!!row.args?.lookup?.background)||(row.name==='resident_lookup'&&!!row.args?.background)).result
    assert.equal(receipt.isError,false)
    return settle({noTaskDispositions:[{eventId:e.id,outcome:'async-query',lookupId:receipt.value.lookupId,sourceQuote:e.source.text,reason:'核对更正后的历史问题'}]})
   }
@@ -1227,7 +1228,7 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
   assert.equal(h.sent.filter(row=>row.text===(insufficient?unknown:known)).length,1)
  }
  assert.equal(lookupPages,1,'Router does not launch a second historical lookup')
- assert.equal(h.results.filter(row=>row.name==='resident_lookup'&&!!row.args?.background).length,1)
+ assert.equal(h.results.filter(row=>(row.name==='resident_delegate'&&!!row.args?.lookup?.background)||(row.name==='resident_lookup'&&!!row.args?.background)).length,1)
  assert.equal(h.sent.filter(row=>row.text==='以为你问的是测试报表。').length,1)
 })
 
@@ -1374,7 +1375,7 @@ test('native Router compaction restores roles, contact index and exact-scope wor
   assert.ok(guides[0].events.some(event=>event.kind==='router.self-check'||event.taskId==='compaction-work-local'))
   assert.match(guides[0].prompt,/compaction-work-local/)
  }
- assert.match(guides[0].prompt,/Control 是按需启动的内部会话。用 resident_lookup/)
+ assert.match(guides[0].prompt,/Control 是按需启动的内部会话。用 resident_delegate/)
  assert.match(guides[0].prompt,/用 resident_delegate 传确定的任务和动作/)
  assert.match(guides[0].prompt,/Work 是执行会话.*交回原 Work/)
  assert.match(guides[0].prompt,/派发回执只表示 Work 接到了，不等于做完/)
@@ -1406,6 +1407,6 @@ test('mixed arrangement query is rejected before dispatch with a native not-star
   const conversationId=h.host.ctx.channels.identity(message).sessionId;
   const router=await h.query('router.get',{conversationId});
   const journal=await h.host.ctx.sessionPersistence.readNative(router.activeSessionId,{requireComplete:true});
-  assert.equal(journal.audit.filter(x=>x.domain==='router-tool'&&x.kind==='not-started'&&x.payload?.toolName===name).length,1);
+  assert.equal(journal.audit.filter(x=>x.domain==='router-tool'&&x.kind==='not-started'&&x.payload?.toolName==='resident_delegate').length,1);
  }finally{await h.close();}
 });

@@ -27,6 +27,10 @@ export function controlFixtureDecision(body,decision){
       return {...call,tool:'resident_delegate',args:{kind,taskId,taskAction}}
     }
     const field=Object.keys(controlLookupFields).find(key=>controlLookupFields[key]===call.tool)
+    if(control?.lookup&&(call.tool==='resident_lookup'||field&&control.lookup.properties?.[field])){
+      const {lookupSessionId,...selection}=field?{[field]:call.args}:call.args
+      return {...call,tool:'resident_delegate',args:{kind:'lookup',lookup:selection,...lookupSessionId?{lookupSessionId}:{}}}
+    }
     return field&&lookup?.[field]?{...call,tool:'resident_lookup',args:{[field]:call.args}}:call
   }
   return decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(convert)}:convert(decision)

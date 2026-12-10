@@ -33,6 +33,22 @@ test('historical settle projects a successful same-generation receipt and reques
   await assert.rejects(routerSessionView({...options,guard:async()=>{throw Object.assign(new Error('revoked'),{code:'SESSION_PAGE_STALE'})}}),{code:'SESSION_PAGE_STALE'})
 })
 
+test('Control inbox decision preserves same-scope receipt projection without its original payload',async()=>{
+  const detail={operationId:'PRIVATE_OP',eventIds:['PRIVATE_EVENT'],noTaskDispositions:[
+    {eventId:'PRIVATE_EVENT',outcome:'context-only',reason:'PRIVATE_REASON'}]}
+  const envelope={result:{conversation:{id:router.id,generation:7,cursor:42}}}
+  const delegate='resident_delegate',inbox={kind:'inbox-decision',inboxDecision:detail}
+  const page=await routerSessionView(makeOptions([call('yes',delegate,inbox),result('yes',delegate,envelope),
+    call('wrong',delegate,{...inbox,taskId:'PRIVATE_TASK'}),result('wrong',delegate,envelope),
+    call('fail',delegate,inbox),result('fail',delegate,envelope,true)]))
+  const [success,wrong,failure]=rows(page)
+  assert.equal(success.toolName,'resident_delegate.inboxDecision')
+  assert.deepEqual(JSON.parse(success.text),{settled:true,requestedEventCount:1,dispositions:{'context-only':1}})
+  assert.equal(wrong.toolName,delegate)
+  assert.equal(failure.toolName,success.toolName)
+  assert.doesNotMatch(JSON.stringify(page),/PRIVATE_|resident_router_settle|cursor/)
+})
+
 test('partial settlement exposes a pending count without publishing task or event IDs',async()=>{
   const input={operationId:'PRIVATE_OPERATION',eventIds:['PRIVATE_OK','PRIVATE_WAIT']}
   const receipt={conversation:{id:router.id,generation:7,cursor:42},pendingTaskOutcomes:[

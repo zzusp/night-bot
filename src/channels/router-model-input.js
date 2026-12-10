@@ -1,3 +1,4 @@
+import {residentLookupArgs} from './router-identity.js'
 import {completionResultView} from './router-task-context.js'
 import {routerTriageConclusion} from './triage-conclusion.js'
 import {conversationSource} from './message-safety.js'
@@ -142,16 +143,19 @@ function mapRouterPacketLookups(message,mapLookup){
  * only the fresh active lookup results and historical callback metadata. */
 export function redactHistoricalRouterLookups(messages,isCurrent){
   let current=false
-  const backgroundIds=new Set()
+  const lookupIds=new Set(),backgroundIds=new Set()
   return messages.map(message=>{
     if(routerPacketMessage(message)){
       current=isCurrent(message.details.packetId,message.details.source)
       if(!current)return mapRouterPacketLookups(message,event=>lookupMetadata(event.lookupResult,'historical'))
     }
     if(message.role==='assistant')for(const block of message.content??[])
-      if(block.type==='toolCall'&&block.name==='resident_lookup'&&block.arguments?.background!==undefined)backgroundIds.add(block.id)
-    if(!current&&message.role==='toolResult'&&['resident_inbox_query','resident_inbox_link_task','resident_lookup'].includes(message.toolName)
-      &&!(message.toolName==='resident_lookup'&&backgroundIds.has(message.toolCallId)))
+      if(block.type==='toolCall'){
+        const lookup=residentLookupArgs(block.name,block.arguments)
+        if(lookup){lookupIds.add(block.id);if(lookup.background!==undefined)backgroundIds.add(block.id)}
+      }
+    if(!current&&message.role==='toolResult'&&(['resident_inbox_query','resident_inbox_link_task','resident_lookup'].includes(message.toolName)||lookupIds.has(message.toolCallId))
+      &&!backgroundIds.has(message.toolCallId))
       return {...message,content:[{type:'text',text:'历史收件查询结果已省略；需要时按当前来源重新核对。'}]}
     return message
   })

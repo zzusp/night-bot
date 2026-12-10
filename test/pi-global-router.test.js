@@ -401,7 +401,7 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
   assert.equal(done.state,'consumed');assert.equal(done.followUpDisposition.decision,'waiting')
  }
  if(mode==='close-verified-internal-handoff'){
-  const [closed]=h.results.filter(row=>row.name==='resident_delegate')
+  const [closed]=h.results.filter(row=>routerResultName(row)==='resident_task_close')
   assert.equal(closed?.result.isError,false)
   const current=await h.query('task.get',{taskId})
   assert.equal(current.status,'closed')
@@ -477,7 +477,7 @@ test('one unresolved due receipt cannot hold a sibling or new ordinary source',{
  assert.equal(a.state,'pending');assert.ok(a.sharedHold)
  assert.equal(b.state,'consumed');assert.equal(b.followUpDisposition.decision,'waiting')
  assert.ok(!b.sharedHold)
- assert.ok(h.results.some(row=>row.name==='resident_router_settle'&&!row.result.isError
+ assert.ok(h.results.some(row=>routerResultName(row)==='resident_router_settle'&&!row.result.isError
   &&row.result.value?.result?.pendingTaskOutcomes?.some(item=>item.eventId===a.id&&item.reason==='ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED')))
  assert.equal(h.sent.length,0)
 })
@@ -714,7 +714,7 @@ test('one official Pi Router persists across channels and restart while filterin
   await h.receive({...a,messageId:'a-next',text:'go back to first group'});await h.service.whenIdle()
   assert.match(seen.get('a-next'),/violet-174/)
   assert.doesNotMatch(seen.get('a-next'),/blue-176/)
-  assert.ok(h.results.filter(x=>x.name==='resident_router_settle').every(x=>x.sessionId===GLOBAL_ROUTER_SESSION))
+  assert.ok(h.results.filter(x=>routerResultName(x)==='resident_router_settle').every(x=>x.sessionId===GLOBAL_ROUTER_SESSION))
 })
 
 test('cross-channel assistant/tool output and mixed compaction summaries never reach a scoped prompt',()=>{
@@ -1975,7 +1975,7 @@ test('the shared Router can recover a no-effect message after a different channe
        calls++;return {text:'Stop after the reply was refused before sending'}
      }
      if(calls===0&&lastCall(body)==='tool_search')return call('resident_router_reply',{operationId:'no-effect-rejected',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,text:'Internal marker: '+recoveringSource.sourceId})
-     if(calls===0)return call('tool_search',{query:'resident_lookup',limit:1})
+     if(calls===0)return call('tool_search',{query:'resident_delegate',limit:1})
      if(lastCall(body)!=='resident_router_reply'){
        calls++;return call('resident_router_reply',{operationId:'no-effect-recovered',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,replyPurpose:'direct-answer',text:'The original request is now answered.'})
      }
@@ -3161,7 +3161,7 @@ test('daily evidence reads actual committed Router decisions', {timeout:nativeTe
  const cutoff=Date.now(),day=new Date(started).toISOString().slice(0,10)
  const facts=await collectRouterDay({persistence:h.host.ctx.sessionPersistence,day,timezone:'UTC',cutoff})
  assert.ok(facts.some(fact=>fact.kind==='router-input'))
- assert.ok(facts.some(fact=>fact.kind==='router-tool-result'&&fact.text.includes('resident_router_settle')))
+ assert.ok(facts.some(fact=>fact.kind==='router-tool-result'&&fact.text.includes('resident_delegate')))
 })
 
 test('daily review uses a recorded completion even when the task was reopened before review',{timeout:nativeTestTimeout(45000)},async t=>{

@@ -1,3 +1,4 @@
+import {residentLookupArgs} from '../../../src/channels/router-identity.js'
 // This is presentation projection, not an authorization grant. Call only after
 // the normal session/generation checks and (for output) unique call/name pairing.
 // Memory/Skills bodies keep their independent read boundary. The actual Router
@@ -13,8 +14,9 @@ const router = identity => object(identity) && identity.taskId == null
 const projected = (toolName, value) => ({toolName, text: JSON.stringify(value, null, 2), redacted: true})
 
 export function specializedToolInput(name, args, identity) {
-  const mode = name === 'resident_lookup' && object(args?.background) ? lookupMode : name === lookupName ? lookupName : undefined
-  const input = mode === lookupMode ? args?.background : args
+  const lookup = residentLookupArgs(name,args)
+  const mode = object(lookup?.background) ? lookupMode : name === lookupName ? lookupName : undefined
+  const input = mode === lookupMode ? lookup.background : args
   if (!mode || !router(identity) || !object(input)) return null
   const ids = input.taskIds
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3
@@ -24,7 +26,7 @@ export function specializedToolInput(name, args, identity) {
 }
 
 export function specializedToolOutput(name, raw, identity, background = false) {
-  const mode = name === 'resident_lookup' && background ? lookupMode : name === lookupName ? lookupName : undefined
+  const mode = (name === 'resident_lookup'||name === 'resident_delegate') && background ? lookupMode : name === lookupName ? lookupName : undefined
   if (!mode || !router(identity) || !object(raw)
     || raw.readOnly !== true || !lookupStates.has(raw.status)) return null
   // A returned pending receipt is not a completed lookup or a completed task.

@@ -61,8 +61,8 @@ test('readonly lookup returns to Router and Router delivers to the explicitly na
     if(!event||last==='resident_router_settle')return {text:'Done'}
     if(event.source?.messageId==='status')original=event
     if(!lookup&&original){
-      const request=body.messages.findLast(row=>row.role==='assistant'&&row.tool_calls?.some(call=>call.function.name==='resident_lookup'))
-        ?.tool_calls.find(call=>call.function.name==='resident_lookup')
+      const request=body.messages.findLast(row=>row.role==='assistant'&&row.tool_calls?.some(call=>call.function.name==='resident_delegate'&&JSON.parse(call.function.arguments).lookup?.background))
+        ?.tool_calls.find(call=>call.function.name==='resident_delegate'&&JSON.parse(call.function.arguments).lookup?.background)
       const receipt=body.messages.findLast(row=>row.role==='tool'&&row.tool_call_id===request?.id)
       if(receipt){
         lookup=JSON.parse(receipt.content).lookupId

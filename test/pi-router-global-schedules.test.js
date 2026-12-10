@@ -977,10 +977,10 @@ test('a dependency recheck authorizes only the bound Control decision, not a sen
  assert.equal(guard({agent,name:'resident_router_reply'}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
  assert.equal(guard({agent,name:'resident_delegate',arguments:{kind:'close'}}),'ROUTER_DEPENDENCY_RECHECK_READ_ONLY')
  assert.equal(guard({agent,name:'resident_delegate',arguments:args}),undefined)
- const allowedRead={taskRecord:{taskId:edge.prerequisiteTaskId,detail:'full'}}
- assert.equal(guard({agent,name:'resident_lookup',arguments:allowedRead}),undefined)
- assert.deepEqual((await registered.get('resident_lookup').execute(allowedRead,{agent})).taskId,edge.prerequisiteTaskId)
- await assert.rejects(registered.get('resident_lookup').execute({taskRecord:{taskId:'unrelated',detail:'full'}},{agent}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
+ const allowedRead={kind:'lookup',lookup:{taskRecord:{taskId:edge.prerequisiteTaskId,detail:'full'}}}
+ assert.equal(guard({agent,name:'resident_delegate',arguments:allowedRead}),undefined)
+ assert.deepEqual((await invoke(allowedRead)).taskId,edge.prerequisiteTaskId)
+ await assert.rejects(invoke({kind:'lookup',lookup:{taskRecord:{taskId:'unrelated',detail:'full'}}}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
  await assert.rejects(invoke({...args,dependencyDecision:{...args.dependencyDecision,completionEventId:'old-result'}}),{code:'ROUTER_DEPENDENCY_RECHECK_SCOPE'})
  await assert.rejects(invoke({...args,taskId:'another-task'}),{code:'ROUTER_DEPENDENCY_SCOPE'})
  assert.equal(writes.length,0)

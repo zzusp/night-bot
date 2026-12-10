@@ -34,6 +34,7 @@ const descriptors: Record<string, Descriptor> = {
   resident_router_reply: {kind: 'resident', label: '发送回复'},
   resident_operator_reply: {kind: 'resident', label: '网页答复'},
   resident_router_settle: {kind: 'resident', label: '结清事件'},
+  'resident_delegate.inboxDecision': {kind: 'resident', label: '入箱处置'},
   resident_web_attachment: {kind: 'resident', label: '查看附件'},
   platform_task_query: {kind:'structured',label:'查询平台任务'},
   platform_config_query: {kind:'structured',label:'查看平台配置'},
@@ -83,7 +84,7 @@ export function specializedToolSummary(toolName: string, output?: {
     if (!value) return null;
     if (toolName === 'resident_task_action' && (value.accepted === false || value.received === false)) return {label:'未接纳',tone:'warning'};
     if (toolName === 'resident_task_plan' && residentPlan(value,true)) return {label:'安排已记录',tone:'success'};
-    if (toolName === 'resident_router_settle') {
+    if (toolName === 'resident_router_settle' || toolName === 'resident_delegate.inboxDecision') {
       const settlement = residentSettlement(value,true);
       if (settlement) return settlement.pendingTaskOutcomeCount ? {label:'有事件待处置',tone:'warning'} : {label:'已结清',tone:'success'};
     }
@@ -157,7 +158,7 @@ export function specializedToolPresentation({toolName, phase, text, offset = 0, 
     const action = phase === 'input' ? residentTaskAction(value) : status === 'completed' ? residentTaskAction(undefined,value) : null;
     if (action) return {...descriptor, fields:[], action};
   }
-  if (toolName === 'resident_router_settle' && (phase === 'input' || status === 'completed')) {
+  if ((toolName === 'resident_router_settle' || toolName === 'resident_delegate.inboxDecision') && (phase === 'input' || status === 'completed')) {
     const settlement=residentSettlement(value,phase==='output');
     if(settlement)return {...descriptor,fields:[],settlement};
   }
