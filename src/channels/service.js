@@ -268,6 +268,7 @@ export default class Channels extends Service {
     return {
       recover:()=>handled(Promise.all([...active.values()].map(entry=>entry.ready))),
       beforeIngress:(id,ingress)=>invokeAll('beforeIngress',ingress?[id,ingress]:[id]),
+      waitForOwnSendReceipt:(id,ingress)=>invokeAll('waitForOwnSendReceipt',[id,ingress],[active.get(ingress.channelId)].filter(Boolean)),
       notificationChanged:notification=>invokeAll('notificationChanged',[notification]),
       start:(id,...args)=>{
         if(closed)return Promise.resolve()

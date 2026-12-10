@@ -197,3 +197,27 @@ test('an old send without a message or lookup ID does not hold an authenticated 
   assert.deepEqual(outbox, [])
   await observer.close()
 })
+
+test('only a verified same-account message can wait for its conversation send receipt', async () => {
+  const scope = {channelId:'dws',conversationId:'native',senderId:'account'}
+  const notification = {id:'send-race',kind:'cross-channel-reply',state:'starting',payload:{conversationId:'group'}}
+  const observer=createNativeDwsObserver({operations:new Map(),residentStore:{getGroup:()=>undefined},resolveNotificationScope:()=>scope})
+  observer.notificationChanged(notification)
+  for(const [key,value] of [['channelId','other-plugin'],['conversationId','another-native-conversation'],['senderId','human']]){
+    assert.equal(observer.waitForOwnSendReceipt('group',{...scope,[key]:value}),undefined)
+  }
+  assert.equal(observer.waitForOwnSendReceipt('another-group',scope),undefined)
+  const waiting=observer.waitForOwnSendReceipt('group',scope)
+  assert.ok(waiting instanceof Promise)
+  let done=false
+  waiting.then(()=>{done=true})
+  await Promise.resolve()
+  assert.equal(done,false)
+  observer.notificationChanged({...notification,state:'delivered',receipt:{messageId:'message'}})
+  await waiting
+  assert.equal(done,true)
+  assert.equal(observer.waitForOwnSendReceipt('group',scope),undefined)
+  observer.notificationChanged({...notification,state:'unknown'})
+  assert.equal(observer.waitForOwnSendReceipt('group',scope),undefined)
+  await observer.close()
+})
