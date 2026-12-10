@@ -331,7 +331,7 @@ test('Control records the Router dependency decision on the original task after 
 
 test('global Router exposes Control only for task read and result-backed continuation',{timeout:nativeTestTimeout(60000)},async t=>{
  const taskId='control-retired-task'
- const retired=['resident_lookup','resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate']
+ const retired=['resident_lookup','resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_settle']
  const goal='Verify the original fixture without changing its goal.'
  const continuation='Verify the missing setting and report the result in the same task.'
  let h,originalSession,turns=0,planned=false,stage=0,readStage=0
@@ -345,8 +345,8 @@ test('global Router exposes Control only for task read and result-backed continu
    return call('task_result',{decision:{action:'complete',summary:turns===1?'Missing one verification':'Original fixture verified',evidence:['proof:'+turns],limitations:turns===1?['Configuration not checked']:[]}})
   }
   const packet=requestEnvelope(body,'Router 请求：')
-  if(!packet||!names.includes('resident_router_settle'))return {text:'No work'}
-  assert.ok(names.includes('resident_delegate')&&!names.includes('resident_lookup'))
+  if(!packet||!names.includes('resident_delegate'))return {text:'No work'}
+  assert.ok(!names.includes('resident_lookup')&&names.includes('resident_delegate'))
   for(const name of retired)assert.ok(!names.includes(name),name+' is retired')
   const guidance=body.messages.filter(row=>row.role==='system'||row.role==='developer').map(row=>row.content).join('\n')
   const descriptions=body.tools.map(tool=>tool.function.description).join('\n')
@@ -376,9 +376,9 @@ test('global Router exposes Control only for task read and result-backed continu
   }
   if(result&&turns===2&&!h.results.some(row=>row.name==='resident_delegate'&&row.args.kind==='close'))
    return call('resident_delegate',{kind:'close',taskId,eventId:result.id,reason:'The original internal verification is complete.'})
-  if(body.messages.at(-1)?.role==='tool'&&h.results.at(-1)?.name==='resident_router_settle')return {text:'Handled'}
-  return call('resident_router_settle',{operationId:'retired-control-settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)})
- },{config:{globalRouter:true},strictModelDecisions:true})
+  if(body.messages.at(-1)?.role==='tool'&&h.results.at(-1)?.args?.kind==='inbox-decision')return {text:'Handled'}
+  return call('resident_delegate',{kind:'inbox-decision',inboxDecision:{operationId:'retired-control-settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)}})
+ },{config:{globalRouter:true},strictModelDecisions:true,hostOptions:{rawInboxDecision:true}})
  await h.receive(channelMessage('control-retired',{text:goal}))
  await h.service.whenIdle()
  assert.equal(stage,5)

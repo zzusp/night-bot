@@ -25,7 +25,7 @@ for(const purpose of ['direct-answer','task-update'])test('Router only skips the
  assert.equal(h.sent.length,1)
  const reply=h.results.find(row=>row.name==='resident_router_reply')
  assert.equal(reply.result.value.sourceProcessed,purpose==='direct-answer'?true:undefined)
- assert.equal(h.results.some(row=>row.name==='resident_router_settle'),purpose==='task-update')
+ assert.equal(h.results.some(row=>row.name==='resident_delegate'&&row.args?.kind==='inbox-decision'),purpose==='task-update')
  assert.equal(turns,purpose==='direct-answer'?1:2)
  const group=h.host.ctx.channels.identity(message).sessionId??scopeId
  const events=await h.query('router.batch-events',{conversationId:group,eventIds:[eventId]})

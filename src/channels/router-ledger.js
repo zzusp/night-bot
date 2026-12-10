@@ -298,6 +298,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     write('router_inbox',row)
     return row
   }
+  function consumeInbox(conversation,row,operationId){
+    row.state='consumed';row.operationId=operationId;row.processedGeneration=conversation.generation;row.processedCursor=++conversation.cursor
+    write('router_inbox',row)
+  }
+  function finishInbox(conversation){
+    if(conversation.timeoutContinuation?.eventIds.every(id=>read('router_inbox',id,true)?.state==='consumed'))delete conversation.timeoutContinuation
+    write('conversations',conversation)
+  }
   // An audience link is deliberately not a task source/approval, peer link,
   // or group membership. The Work stays in its original scope.
   const audienceId=source=>`reuse-audience:${hash([source.groupId,source.sourceId,source.version])}`
@@ -3212,7 +3220,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     })
     if (kind === 'router.task-action') return operation(a,()=>{
       if(a.assessmentRef)assertAssessmentEffect(a.assessmentRef,a.conversationId,'continue',a.action.taskId)
-      conversationOf(a);const task=read('tasks',a.action?.taskId)
+      const conversation=conversationOf(a),task=read('tasks',a.action?.taskId)
       if(a.useCurrentTask===true){
         a={...a,action:{...a.action,expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,
           ...(a.kind==='task.resume'&&a.action.humanRequestId!==undefined?{expectedContextRevision:task.contextRevision??0}:{}),
@@ -3275,9 +3283,18 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           write('router_inbox',event)
         }
         recordEventInput(event,task,a.operationId,wakeId)
-        taskEvent({id:'task-changed:'+commandId,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,
+        const change=taskEvent({id:'task-changed:'+commandId,kind:'task.changed',taskId:task.taskId,operationId:a.operationId,
           ...internal?{}:{sourceId:source.sourceId,messageVersion:source.version}})
-        return changed({...result.result,...wakeId?{wakeId}:{}})
+        const sourceProcessed=!internal&&a.taskInput.sourceHandled===true&&conversation.sharedSessionId===GLOBAL_ROUTER_SESSION
+          &&sourceEvent.directRouter===true&&sourceEvent.state==='pending'
+        if(sourceProcessed){
+          consumeInbox(conversation,sourceEvent,a.operationId)
+          if(change?.kind==='task.changed'&&change.taskId===task.taskId&&change.conversationId===conversation.id
+            &&change.state==='pending'&&!change.dependencyChange&&!change.trackOutcome&&!change.sharedHold&&!change.deliveryHold)
+            consumeInbox(conversation,change,a.operationId)
+          finishInbox(conversation)
+        }
+        return changed({...result.result,...wakeId?{wakeId}:{},...sourceProcessed?{sourceProcessed:true}:{}})
       }
       const source=sourceOf({...a,sourceId:a.sourceId??task.sourceRefs[0],messageVersion:a.messageVersion??read('sources',a.sourceId??task.sourceRefs[0]).version},true)
       if(taskScope(task)!==source.groupId)fail('ROUTER_CONVERSATION_SCOPE')
@@ -3681,13 +3698,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           row.noTaskDisposition=decision
         }
         if(row.kind==='router.intake-evidence')row.intakeDisposition=availableIntakeEvidence(row)?'seen-as-evidence':'unavailable'
-        row.state='consumed';row.operationId=a.operationId;row.processedGeneration=conversation.generation;row.processedCursor=++conversation.cursor;write('router_inbox',row)
+        consumeInbox(conversation,row,a.operationId)
         if(event?.kind==='task.completed'&&!unfinishedDependencyResult(event.result))
           for(const edge of dependentEdges(event.taskId))
             if(isAchievedWorkOutcome(event)||edge.lateCompletionEventId===event.id)enqueueInitialDependency(edge,row.id)
       }
-      if(conversation.timeoutContinuation?.eventIds.every(id=>read('router_inbox',id,true)?.state==='consumed'))delete conversation.timeoutContinuation
-      write('conversations',conversation);return changed({conversation,...pendingTaskOutcomes.length?{pendingTaskOutcomes}:{},
+      finishInbox(conversation);return changed({conversation,...pendingTaskOutcomes.length?{pendingTaskOutcomes}:{},
         ...reuseConversations.size?{reuseConversations:[...reuseConversations]}:{},...peerDecisionTaskIds.size?{peerDecisionTaskIds:[...peerDecisionTaskIds]}:{}})
     })
     if(kind==='router.handoff.recover'){

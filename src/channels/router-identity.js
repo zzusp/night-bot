@@ -22,7 +22,11 @@ export const controlLookupField=(name,args)=>{
 export const residentTaskRead=(name,args)=>name==='resident_task_query'||controlLookupField(name,args)==='taskRecord'
 export const residentTaskDecision=(name,args)=>name==='resident_task_action'
   ||name==='resident_delegate'&&args?.taskAction!==undefined
-export const residentActionArgs=(name,args)=>name==='resident_delegate'&&args?.taskAction!==undefined
+export const residentInboxDecision=(name,args)=>name==='resident_router_settle'
+  ||name==='resident_delegate'&&args?.kind==='inbox-decision'&&args.inboxDecision&&typeof args.inboxDecision==='object'
+  &&!Array.isArray(args.inboxDecision)&&Object.keys(args).every(key=>['kind','inboxDecision','lookupSessionId'].includes(key))
+export const residentActionArgs=(name,args)=>name==='resident_delegate'&&args?.kind==='inbox-decision'
+  ?args.inboxDecision:name==='resident_delegate'&&args?.taskAction!==undefined
   ?{...args.taskAction,taskId:args.taskId,kind:args.kind}:controlLookupField(name,args)?residentLookupArgs(name,args)[controlLookupField(name,args)]:residentLookupArgs(name,args)??args
 
-export const residentActionName=(name,args)=>controlLookupFields[controlLookupField(name,args)]??(residentLookupArgs(name,args)?'resident_lookup':residentTaskDecision(name,args)?'resident_task_action':name==='resident_delegate'?({close:'resident_task_close',delivered:'resident_task_delivered','follow-up':'resident_progress_follow_up',dependency:'resident_dependency_evaluate'}[args?.kind]??name):name)
+export const residentActionName=(name,args)=>residentInboxDecision(name,args)?'resident_router_settle':controlLookupFields[controlLookupField(name,args)]??(residentLookupArgs(name,args)?'resident_lookup':residentTaskDecision(name,args)?'resident_task_action':name==='resident_delegate'?({close:'resident_task_close',delivered:'resident_task_delivered','follow-up':'resident_progress_follow_up',dependency:'resident_dependency_evaluate'}[args?.kind]??name):name)

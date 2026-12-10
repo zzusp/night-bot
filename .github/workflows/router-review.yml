@@ -26,6 +26,7 @@ on:
       - 'packages/web-console/test/evolution-inventory.test.js'
       - 'packages/dingtalk-core/**'
       - 'test/pi-global-router.test.js'
+      - 'test/pi-router-inbox-decision.test.js'
       - 'test/pi-router-verbatim-input.test.js'
       - 'test/pi-unified-memory.test.js'
       - 'test/pi-resident-router.test.js'
@@ -67,7 +68,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: node --test test/observer-pagination.test.js
-      - run: node --test test/pi-router-ab-result-recovery.test.js
+      - run: node --test test/pi-router-ab-result-recovery.test.js test/pi-router-inbox-decision.test.js
       - run: >-
           node --test --test-name-pattern 'global Router exposes Control only|Web operator shares the channel Router|a dependency recheck authorizes only the bound Control decision'
           test/pi-router-task-e2e.test.js test/pi-router-web-operator.test.js test/pi-router-global-schedules.test.js

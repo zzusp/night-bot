@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {memoryScope} from '../src/memory/scope.js'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,eventually,routerResultName} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,eventually,routerResultName,routerCallName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
@@ -9,7 +9,7 @@ const path='memory/categories/preferences/entries/rounding.md'
 const text='Remember this as my own preference: round chart labels to one decimal place.'
 const body='<!-- memory: personal -->\nSummary: Round my chart labels to one decimal place.\n\n**Why:** I use one decimal in review.\n\n**How to apply:** Format chart labels for my reports with one decimal.'
 const base='hot-query-existing'
-const latestCall=req=>req.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name
+const latestCall=req=>routerCallName(req.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function)
 
 test('global Router handles ordinary task status and personal memory through the native hot menu',{timeout:nativeTestTimeout(35000)},async t=>{
  let h
@@ -35,7 +35,7 @@ test('global Router handles ordinary task status and personal memory through the
    if(latest==='resident_task_query'){
     const lookups=h.results.filter(row=>routerResultName(row)==='resident_task_query'),lookup=lookups.at(-1)
     assert.equal(lookup.result.isError,false,JSON.stringify(lookup.result))
-    assert.equal(lookup.result.value.task.title,'Existing status')
+    assert.equal((lookup.result.value.result?.task??lookup.result.value.task).title,'Existing status')
     return call('resident_router_reply',{operationId:'native-fast-reply',sourceId:event.sourceId,messageVersion:event.messageVersion,text:'Existing status checked.'})
    }
    return call('resident_task_query',{taskId:base})

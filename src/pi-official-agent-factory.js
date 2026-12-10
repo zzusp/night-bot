@@ -1,4 +1,4 @@
-import {residentActionName,residentTaskRead} from './channels/router-identity.js'
+import {residentActionArgs,residentActionName,residentInboxDecision,residentTaskRead} from './channels/router-identity.js'
 import {GLOBAL_ROUTER_SESSION,isGlobalRouter} from './channels/router-identity.js'
 import {routerCallNotStarted} from './runtime/router-preexecution-proof.js'
 import {sessionNameAuditKinds} from './pi-session-names.js'
@@ -269,9 +269,11 @@ export class OfficialAgentFactory {
       if(name==='platform_schedule_list')return isDeepStrictEqual(args,{})
       // Settlement touches only the local ledger. Keep the paired failure in the
       // old journal; never turn it into a receipt or widen the frozen batch.
-      return name==='resident_router_settle'&&Array.isArray(args?.eventIds)&&args.eventIds.length>0
-        &&args.eventIds.every(eventId=>eventIds.has(eventId))
-        &&(args.inspectionReviews===undefined||isDeepStrictEqual(args.inspectionReviews,[]))
+      if(!residentInboxDecision(name,args))return false
+      const decision=residentActionArgs(name,args)
+      return Array.isArray(decision?.eventIds)&&decision.eventIds.length>0
+        &&decision.eventIds.every(eventId=>eventIds.has(eventId))
+        &&(decision.inspectionReviews===undefined||isDeepStrictEqual(decision.inspectionReviews,[]))
      }
      if(unknownCalls.some(call=>!canIsolate(call)))throw fail('PI_ROUTER_RESUME_EFFECT_UNRESOLVED')
     }
@@ -362,8 +364,8 @@ export class OfficialAgentFactory {
      }
      if(calls.size!==1)return false
      const {call,entryId}=calls.values().next().value
-     if(call.name!=='resident_router_settle'||entryId!==last.id)return false
-     const args=call.arguments
+     if(!residentInboxDecision(call.name,call.arguments)||entryId!==last.id)return false
+     const args=residentActionArgs(call.name,call.arguments)
      if(!args||Array.isArray(args)||typeof args.operationId!=='string'||!args.operationId||Object.keys(args).some(key=>!['eventIds','operationId','noTaskDispositions','peerRequestDecisions'].includes(key))||!isDeepStrictEqual(args.eventIds,packet.source.eventIds))throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
      const receipts=entries.filter(entry=>entry.type==='custom'&&entry.customType==='night.audit').map(entry=>entry.data)
      if(unresolvedNativeJobReceipts(receipts,id).length||receipts.some(receipt=>receipt.domain==='task'&&receipt.kind==='effect-intent'))throw fail('PI_ROUTER_RESUME_EFFECT_UNRESOLVED')
