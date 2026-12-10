@@ -11,7 +11,7 @@ export const lookupConversationDescription='Ask the short-lived read-only lookup
 
 export function createLookupConversations({idleMs=5*60_000,now=Date.now,setTimer=setTimeout,clearTimer=clearTimeout}={}){
  const sessions=new Map()
- let closed=false
+ let closed=false,closing
  const error=code=>Object.assign(new Error(code),{code})
  function turn(scope,{lookupSessionId,focus,...selection},run){
   if(closed)return Promise.reject(error('ROUTER_LOOKUP_CLOSED'))
@@ -40,5 +40,13 @@ export function createLookupConversations({idleMs=5*60_000,now=Date.now,setTimer
   current.tail=result.catch(()=>{})
   return result
  }
- return {turn,close(){closed=true;for(const row of sessions.values())if(row.timer!==undefined)clearTimer(row.timer);sessions.clear()}}
+ return {turn,close(){
+  return closing??=(async()=>{
+   closed=true
+   const pending=[...sessions.values()]
+   for(const row of pending)if(row.timer!==undefined)clearTimer(row.timer)
+   await Promise.all(pending.map(row=>row.tail))
+   sessions.clear()
+  })()
+ }}
 }

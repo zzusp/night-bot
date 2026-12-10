@@ -371,11 +371,11 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
   },
   close(){return closing??=(async()=>{
    closed=true
-   conversations.close()
+   const conversationDrain=conversations.close()
    for(const timer of delayedSelfChecks.values())clearTimer(timer)
    delayedSelfChecks.clear()
    // Wait for submissions, but only report failures settling already accepted work.
-   const drains=await Promise.allSettled([ordinary.close(),selfChecks.close(),Promise.allSettled([...submitting])])
+   const drains=await Promise.allSettled([conversationDrain,ordinary.close(),selfChecks.close(),Promise.allSettled([...submitting])])
    const errors=[...drains.flatMap(result=>result.status==='rejected'?[result.reason]:[]),...lateDrainErrors]
    if(errors.length)throw new AggregateError(errors,'ROUTER_LOOKUP_DRAIN_FAILED')
   })()},
