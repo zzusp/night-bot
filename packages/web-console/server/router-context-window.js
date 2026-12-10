@@ -38,18 +38,20 @@ function classifiedRows(counts,total) {
 
 const unavailable={status:'unavailable'}
 
-function globalRequestContextWindow(session) {
+function requestContextWindow(session,windowFor,basis) {
  const sample=routerRequestUsage(session)
- if (!sample) return nativeContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens)
- const {model,estimatedInputTokens,counts,at,measured,result}=sample
+ if (!sample) return nativeContextWindow(session,windowFor)
+ const {model,estimatedInputTokens,counts,at,measured,result,lastOverflow}=sample
  let budget
- try{budget=officialConversationContextBudget(model,'ROUTER').budgetTokens}catch{return unavailable}
+ try{budget=windowFor(model)}catch{return unavailable}
  const providerInput=measured?{tokens:measured.inputTokens,at:measured.at,sameRequest:measured.requestId===sample.requestId}:undefined
  const overflow=result?.upstreamInputTokens>0&&result?.upstreamInputLimit>0
   ?{tokens:result.upstreamInputTokens,limit:result.upstreamInputLimit}:undefined
- return {status:'ready',basis:'router-request-estimate',tokens:estimatedInputTokens,contextWindow:budget,modelWindow:model.contextWindow,
-  categories:classifiedRows(counts,estimatedInputTokens),requestAt:at,providerInput,overflow}
+ return {status:'ready',basis,tokens:estimatedInputTokens,contextWindow:budget,modelWindow:model.contextWindow,
+  categories:classifiedRows(counts,estimatedInputTokens),requestAt:at,providerInput,overflow,...lastOverflow?{lastOverflow}:{}}
 }
+
+const globalRequestContextWindow=session=>requestContextWindow(session,model=>officialConversationContextBudget(model,'ROUTER').budgetTokens,'router-request-estimate')
 
 export function globalRouterContextWindow(agents){
  const actor=agents?.get?.(GLOBAL_ROUTER_SESSION),session=actor?.piSession,meta=actor?.metadata
@@ -85,7 +87,7 @@ export async function taskContextWindow(readTask, agents, taskId, {persistence,d
  if(!current||current.taskId!==taskId)return null
  if(current.groupId!==task.groupId||(current.session?.sessionId??current.sessionId)!==sessionId||
     (current.session?.sessionBound??current.sessionBound)!==bound||agents?.get?.(sessionId)!==actor||actor?.lifecycle?.signal.aborted)return unavailable
- return actor?nativeContextWindow(session,model=>model.contextWindow):result
+ return actor?requestContextWindow(session,model=>model.contextWindow,'work-request-estimate'):result
 }
 
 // Reconstruct only the selected, strictly committed Pi context. This is not

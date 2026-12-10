@@ -12,10 +12,13 @@ export function captureRouterRequestUsage(session, measurement) {
  if (measurement.phase === 'request') {
   const {requestId, at, model, messages, estimatedInputTokens} = measurement
   requests.set(session, {requestId, at, model: {id: model.id, provider: model.provider, contextWindow: model.contextWindow},
-   estimatedInputTokens, counts: estimateBreakdown(messages), measured: previous?.measured})
+   estimatedInputTokens, counts: estimateBreakdown(messages), measured: previous?.measured, lastOverflow: previous?.lastOverflow})
  } else if (previous?.requestId === measurement.requestId) {
   const {at, inputTokens, upstreamInputTokens, upstreamInputLimit, requestShape} = measurement
-  requests.set(session, {...previous, result: {at, upstreamInputTokens, upstreamInputLimit, requestShape},
+  const lastOverflow = upstreamInputTokens>0&&upstreamInputLimit>0
+   ? {tokens:upstreamInputTokens,limit:upstreamInputLimit,estimatedInputTokens:previous.estimatedInputTokens,at,...requestShape?{requestShape}:{}}
+   : previous.lastOverflow
+  requests.set(session, {...previous,lastOverflow, result: {at, upstreamInputTokens, upstreamInputLimit, requestShape},
    measured: inputTokens === undefined ? previous.measured : {requestId: measurement.requestId, at, inputTokens}})
  }
 }

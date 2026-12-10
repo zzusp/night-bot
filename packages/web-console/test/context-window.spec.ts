@@ -123,3 +123,19 @@ test('Router labels current outgoing estimate separately from the previous provi
  await expect(card).toContainText('上一成功请求实际输入：66.6k');
  await expect(card).toContainText('供应商拒绝：309.7k / 272k');
 });
+
+
+test('Work shows current supplier usage and the earlier overflow separately after compaction',async({page})=>{
+ const at='2026-12-09T16:00:36.986Z'
+ await page.route('**/api/tasks/task-research/context-window',route=>route.fulfill({json:{
+  status:'ready',basis:'work-request-estimate',tokens:47000,contextWindow:262144,requestAt:at,
+  categories:[{key:'messages',tokens:47000}],providerInput:{tokens:46311,at,sameRequest:true},
+  lastOverflow:{tokens:276014,limit:272000,estimatedInputTokens:122379,at:'2026-12-09T15:58:55.107Z'}
+ }}))
+ await page.goto('/#/tasks/task-research')
+ await page.getByLabel('访问令牌',{exact:true}).fill(FIXTURE_TOKEN)
+ await page.getByRole('button',{name:'连接工作空间',exact:true}).click()
+ const card=page.locator('.task-context-window')
+ await expect(card).toContainText('本次供应商实际输入：46.3k')
+ await expect(card).toContainText('上次供应商拒绝：当次估算 122.4k，实报 276k / 272k')
+})

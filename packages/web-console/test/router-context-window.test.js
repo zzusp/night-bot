@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {routerContextWindow, globalRouterContextWindow} from '../server/router-context-window.js'
+import {routerContextWindow, globalRouterContextWindow, taskContextWindow} from '../server/router-context-window.js'
 import {captureRouterRequestUsage} from '../../../src/runtime/router-request-usage.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from '../../../src/channels/router-identity.js'
 function fixture(){
@@ -67,4 +67,31 @@ test('global Router distinguishes the selected outgoing request from the precedi
  view=globalRouterContextWindow(agents)
  assert.deepEqual(view.overflow,{tokens:309665,limit:272000})
  assert.equal(view.tokens,134715)
+})
+
+
+test('live Work pairs supplier input and retains the rejected request after recovery',async()=>{
+ const {actor,agents}=fixture(), s=actor.piSession
+ actor.metadata.agentPreset='night-bot-task'
+ const read=async()=>({taskId:'work',sessionId:s.sessionId,sessionBound:true})
+ const at='2026-12-09T16:00:00.000Z'
+ const sample=(requestId,estimatedInputTokens)=>captureRouterRequestUsage(s,{phase:'request',requestId,at,model:s.model,estimatedInputTokens,
+  messages:[{role:'user',content:'never expose this content',timestamp:1}]})
+ const get=()=>taskContextWindow(read,agents,'work')
+ assert.equal((await get()).basis,'pi-context-estimate')
+ sample('failed',122379)
+ captureRouterRequestUsage(s,{phase:'result',requestId:'failed',at,upstreamInputTokens:276014,upstreamInputLimit:272000})
+ let view=await get()
+ assert.equal(view.basis,'work-request-estimate')
+ assert.equal(view.contextWindow,1000000)
+ assert.deepEqual(view.overflow,{tokens:276014,limit:272000})
+ sample('recovery',47000)
+ captureRouterRequestUsage(s,{phase:'result',requestId:'recovery',at,inputTokens:46311})
+ view=await get()
+ assert.equal(view.overflow,undefined)
+ assert.deepEqual(view.lastOverflow,{tokens:276014,limit:272000,estimatedInputTokens:122379,at})
+ assert.deepEqual(view.providerInput,{tokens:46311,at,sameRequest:true})
+ assert.doesNotMatch(JSON.stringify(view),/never expose|failed|recovery/)
+ actor.metadata.agentPreset='other'
+ assert.equal((await get()).status,'unavailable')
 })
