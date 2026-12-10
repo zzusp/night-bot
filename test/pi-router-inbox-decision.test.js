@@ -6,7 +6,7 @@ import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestToo
 test('Control accepts one complete source handoff and leaves unrelated decisions to Router',{timeout:nativeTestTimeout(60000)},async t=>{
  const taskId='original-work',sources=new Map(),handled=new Set(),outcomes=new Set()
  const workInputs=[],conflicts=[],runtimeEvents=[],sourceStateAfterAccept=new Map()
- let h
+ let h,completeSourceExtraInference=0
  const inboxDecision=(eventIds,extra={})=>({tool:'resident_delegate',args:{kind:'inbox-decision',
    inboxDecision:{operationId:'inbox:'+eventIds.join(','),eventIds,...extra}}})
  h=await residentRouterHost(t,async body=>{
@@ -38,8 +38,7 @@ test('Control accepts one complete source handoff and leaves unrelated decisions
     if(row.text==='Background, no action')return inboxDecision([event.id],{noTaskDispositions:[{eventId:event.id,outcome:'context-only',reason:'For awareness only'}]})
    }
    if(body.messages.at(-1)?.role==='tool'&&h.results.at(-1)?.args?.taskAction?.sourceHandled){
-    const [proof]=await h.query('router.batch-events',{conversationId:batch.conversationId,eventIds:[sources.get('Hand off all of this request').event.id]})
-    assert.equal(proof.state,'consumed','source is consumed in the Work acceptance transaction')
+    completeSourceExtraInference++
     return {text:'No second operation needed for this source'}
    }
    const live=[]
@@ -70,6 +69,7 @@ test('Control accepts one complete source handoff and leaves unrelated decisions
  assert.ok(workInputs.some(text=>text.includes('Hand off all of this request')))
  assert.ok(h.results.some(row=>row.args?.taskAction?.sourceHandled&&JSON.stringify(row.result).includes('"sourceProcessed":true')))
  assert.deepEqual(conflicts,[])
+ assert.equal(completeSourceExtraInference,0,'a sole completed handoff does not invoke the model again to acknowledge it')
  assert.ok(!runtimeEvents.some(event=>event.kind==='task.changed'),'the exact handoff notification was consumed without a second Router turn')
  await h.receive(channelMessage('reply-needed',{text:'Hand off, then reply separately'}));await h.service.whenIdle()
  await h.receive(channelMessage('no-reply',{text:'Background, no action'}));await h.service.whenIdle()

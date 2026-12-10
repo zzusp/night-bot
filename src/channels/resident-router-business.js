@@ -1046,6 +1046,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     delegate.parameters.properties.inboxDecision=inboxDecision.parameters
     delegate.description+=' 入箱处置用 kind=inbox-decision，仅传 inboxDecision（不填 taskId）：用 eventIds 和 operationId 登记确切事件。按实际决定填 noTaskDispositions（无任务、澄清、只读回执等）、noReplyOutcomeEventIds（结果确实不回）、followUpDecisions（到期等待或未决）、inspectionReviews（巡查决定）、peerRequestDecisions（复用同伴或不增派）、sharedOutcomes（分别决定各来源的回复或不回）。已有确切动作回执时只填 eventIds 和 operationId。登记入箱不等于任务已交付或消息已送达。'
   }
+  function soleRouterToolCall(exec){
+    const manager=exec.agent.piSession.sessionManager
+    for(let entry=manager.getLeafEntry();entry;entry=entry.parentId?manager.getEntry(entry.parentId):undefined){
+      if(entry.type!=='message'||entry.message.role==='toolResult')continue
+      if(entry.message.role!=='assistant')return false
+      const calls=entry.message.content.filter(block=>block.type==='toolCall')
+      return calls.length===1&&calls[0].id===exec.callId
+    }
+    return false
+  }
   for(const publicTool of publicTools){
     const invoke=async(tool,args,exec)=>{
     const execute=tool.execute
@@ -1406,15 +1416,19 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       return receipt
     }
     const receipt=await execute(args,exec)
+    if(binding.global&&tool.name==='resident_task_action'&&receipt.result?.sourceProcessed===true
+      &&admittedEvents.length===1&&packets.length===1){
+      const [event]=admittedEvents
+      if(event.kind==='source.message'&&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion
+        &&soleRouterToolCall(exec)&&binding.tryConcludeTurn?.()!==false)exec.concludeTurn()
+    }
     if(binding.global&&tool.name==='resident_router_reply'&&args.replyPurpose==='direct-answer'
       &&!args.taskDelivery&&!args.outcomeEventId&&!args.completionEventId&&!args.selfCheckEventId&&!args.teamReview
       &&args.recipientActorIds===undefined&&admittedEvents.length===1&&packets.length===1){
       const [event]=admittedEvents,notice=receipt?.notification
-      const round=exec.agent.piSession.sessionManager.getBranch().findLast(entry=>entry.type==='message'&&entry.message?.role==='assistant'
-        &&entry.message.content?.some(block=>block.type==='toolCall'&&block.id===exec.callId))?.message.content
       if(event.kind==='source.message'&&event.state==='pending'&&event.directRouter&&!event.sharedHold&&!event.deliveryHold
         &&event.sourceId===args.sourceId&&event.messageVersion===args.messageVersion
-        &&round?.filter(block=>block.type==='toolCall').length===1
+        &&soleRouterToolCall(exec)
         &&notice?.kind==='router-reply'&&['prepared','starting','unknown','delivered'].includes(notice.state)
         &&notice.payload?.conversationId===conversationId&&notice.payload.sourceId===event.sourceId
         &&notice.payload.sourceVersion===event.messageVersion&&!notice.payload.completionBinding){
