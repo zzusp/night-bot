@@ -143,3 +143,12 @@ test('only receipted Control dispositions may yield a self-check turn',()=>{
   assert.equal(settledSelfCheckPacket(native(ask(call),result(call.id,call.name)),scope),kind==='note'?undefined:'packet')
  }
 })
+
+test('only the direct lookup variant is observational during Router recovery',()=>{
+ const direct={...tool('direct','resident_lookup'),arguments:{taskId:'existing'}}
+ const durable={...tool('durable','resident_lookup'),arguments:{background:{operationId:'track',sourceId:'source',messageVersion:1,taskIds:['existing']}}}
+ assert.equal(noEffectRouterPacket(native(ask(direct),result(direct.id,direct.name)),scope),'packet')
+ assert.equal(noEffectRouterPacket(native(ask(durable)),scope),undefined)
+ assert.equal(noEffectRouterPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
+ assert.equal(settledSelfCheckPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
+})

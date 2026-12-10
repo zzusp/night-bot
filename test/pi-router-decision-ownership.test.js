@@ -60,7 +60,7 @@ test('a lookup callback can dispatch explicitly requested follow-up using its or
   if(!event||last==='resident_router_settle')return {text:'Done'}
   if(event.source?.messageId==='check-first'){
    source=event
-   if(!last)return call('resident_task_lookup_async',{operationId:'lookup',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['fixture-original']})
+   if(!last)return call('resident_lookup',{background:{operationId:'lookup',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['fixture-original']}})
    const {lookupId}=JSON.parse(body.messages.at(-1).content)
    return settle(event,{noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'async-query',lookupId,reason:'Check first'}]})
   }

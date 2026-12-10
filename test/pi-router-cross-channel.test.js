@@ -65,14 +65,14 @@ test('readonly lookup returns to Router and Router delivers to the explicitly na
       return send(event,'示例＆验证进度…',event.lookupResult.summary)
     }
     if(!event.sourceId)return settle(event)
-    if(last==='resident_task_lookup_async'){
+    if(last==='resident_lookup'){
       assert.match(body.messages.at(-1).content,/^\{/,JSON.stringify(event))
       lookup=lastResult(body).lookupId
       const receipt=settle(event,'async-query',{lookupId:lookup})
       receipt.args.eventIds=events.map(row=>row.id)
       return receipt
     }
-    return call('resident_task_lookup_async',{operationId:'find-existing-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-work']})
+    return call('resident_lookup',{background:{operationId:'find-existing-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:['existing-work']}})
   },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','other-connector']})
   await h.host.ctx.channels.registerConversation(resultMessage())
   const scope=await h.host.ctx.channels.registerConversation(channelMessage('origin-fixture'))

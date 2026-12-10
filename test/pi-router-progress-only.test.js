@@ -43,7 +43,7 @@ test('live channel status check delegates to an isolated lookup without suppleme
    if(step===1){
     const context=JSON.parse(body.messages.at(-1).content)
     assert.deepEqual(context.tasks.map(task=>task.taskId),[taskId])
-    return {tool:'resident_task_lookup_async',args:{...source,operationId:'lookup-status',taskIds:[taskId]}}
+    return {tool:'resident_lookup',args:{background:{...source,operationId:'lookup-status',taskIds:[taskId]}}}
    }
    if(step===2){
     lookupId=JSON.parse(body.messages.at(-1).content).lookupId
@@ -64,7 +64,7 @@ test('live channel status check delegates to an isolated lookup without suppleme
   await h.receive(channelMessage('ask',{text:'这个对接还能继续吗？'}))
   await eventually(()=>h.sent.some(row=>row.text===answer),'Router channels the read-only answer',t.signal)
   assert.match(progressPrompt,/resident_task_lookup_context 读本会话成功回执或分页搜索/u)
-  assert.match(progressPrompt,/带准确 taskIds 调用 resident_task_lookup_async/u)
+  assert.match(progressPrompt,/带准确 taskIds 调用 +resident_lookup\(background\)/u)
   assert.doesNotMatch(progressPrompt,/只调用resident_task_lookup_async|不亲自查询或查目录/u)
   assert.ok(progressPrompt.includes('答原任务进展、实际卡点和能否继续'))
   assert.ok(progressPrompt.includes('成功回执和适用 Skill'))
