@@ -999,7 +999,9 @@ test('after restart, Router gets the exact held result without repeating an alre
 test('historical outcome recovery does not wait for native IO or keep checking an unproved hold', {timeout:5000}, async t=>{
  const started=Promise.withResolvers(),blockedRead=Promise.withResolvers()
  let reads=0,commands=0
- const services={agents:{},channels:{assertGroupTarget(){}},sessionPersistence:{readNative(){
+ const services={agents:{},channels:{assertGroupTarget(){}},sessionPersistence:{routerHistoryIndexToken:()=>({}),
+  readNative(){assert.fail('recovery must not rebuild the full Pi snapshot')},
+  readRouterJournal(){
   if(++reads===1){started.resolve();return blockedRead.promise}
   return {header:{},entries:[],audit:[]}
  }}}

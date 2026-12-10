@@ -3,7 +3,7 @@ import {readPiLiveOutput} from './runtime/pi-live-output.js'
 import {GLOBAL_ROUTER_SESSION} from './channels/router-identity.js'
 import {deepFreeze} from './native-values.js'
 import {nativeStore,fileStamp} from './runtime/pi-native-store.js'
-import {decodePiJournal,piJournalFilename,piJournalLines} from './runtime/pi-journal.js'
+import {decodePiJournal,decodePiJournalStream,piJournalFilename,piJournalLines} from './runtime/pi-journal.js'
 import { Service } from '@deepseek-ai/cordis'
 import { SessionManager, buildSessionProjection, convertToLlm } from '@earendil-works/pi-coding-agent'
 import { constants } from 'node:fs'
@@ -79,11 +79,38 @@ async function acquire(path,id) {
  * uncommitted physical tail; no read or writer silently truncates evidence.
  */
 async function load(path,id,codec,requireComplete=false) {
+  if(id===GLOBAL_ROUTER_SESSION){
+    const data=await loadRouterJournal(path,id,codec,requireComplete)
+    verifiedProjection(data)
+    return data
+  }
   const before=await lstat(path).catch(error=>{if(error.code==='ENOENT')throw new SessionPersistenceNotFoundError(id);throw error})
   const bytes=await readFile(path).catch(error=>{if(error.code==='ENOENT')throw new SessionPersistenceNotFoundError(id);throw error})
   const after=await lstat(path)
   if(fileStamp(before)!==fileStamp(after)||before.isSymbolicLink()||!before.isFile()||before.nlink!==1)throw fail('PI_SESSION_CHANGED')
   return {...decode(bytes,id,codec,requireComplete),fileStamp:fileStamp(after),journalDigest:fileStamp(after)+':'+digest(bytes)}
+}
+async function loadRouterJournal(path,id,codec,requireComplete) {
+  const before=await lstat(path).catch(error=>{if(error.code==='ENOENT')throw new SessionPersistenceNotFoundError(id);throw error})
+  if(before.isSymbolicLink()||!before.isFile()||before.nlink!==1)throw fail('PI_SESSION_CHANGED')
+  const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0))
+    .catch(error=>{if(error.code==='ENOENT')throw new SessionPersistenceNotFoundError(id);throw error})
+  try{
+    const opened=await file.stat(), stamp=fileStamp(opened), hash=createHash('sha256')
+    if(stamp!==fileStamp(before)||!opened.isFile()||opened.nlink!==1)throw fail('PI_SESSION_CHANGED')
+    async function* hashed(){
+      for await(const bytes of routerJournalChunks(file,opened.size)){
+        hash.update(bytes)
+        yield bytes
+      }
+    }
+    const result=await decodePiJournalStream(hashed(),id,{codec,requireComplete})
+    if(result.totalBytes!==opened.size||stamp!==fileStamp(await file.stat())||stamp!==fileStamp(await lstat(path)))throw fail('PI_SESSION_CHANGED')
+    return {...result,fileStamp:stamp,journalDigest:stamp+':'+hash.digest('hex')}
+  }finally{await file.close()}
+}
+async function* routerJournalChunks(file,size){
+  if(size)yield* file.createReadStream({autoClose:false,end:size-1,highWaterMark:256*1024})
 }
 function decode(bytes,id,codec,requireComplete=false){
   const result=decodePiJournal(bytes,id,{codec,requireComplete})
@@ -106,6 +133,15 @@ function verifiedProjection(data){
 
 function committedContext(data,projection){
   return {engine:'pi-session-manager',format:data.format,nativeEntryCount:data.entries.length,auditCount:data.audit.length,...projectedContext(clean(projection))}
+}
+
+function nativeReadSnapshot(data,projection,journalDigest) {
+  const nameManager=SessionManager.inMemory(data.header.cwd,undefined,[data.piHeader,...data.entries])
+  const nameEntry=data.entries.findLast(entry=>entry.type==='session_info')
+  return {format:data.format,journalDigest,header:data.header,entries:data.entries,audit:data.audit,
+    sessionName:{name:nameManager.getSessionName(),nameEntryId:nameEntry?.id},
+    auditEntries:data.entries.filter(entry=>entry.type==='custom'&&entry.customType==='night.audit').map((entry,index)=>({entryId:entry.id,parentId:entry.parentId,data:data.audit[index]})),
+    context:committedContext(data,projection)}
 }
 
 export default class PiSessionPersistence extends Service {
@@ -254,10 +290,21 @@ export default class PiSessionPersistence extends Service {
       try {
         const opened=await file.stat()
         if(!same(before,opened)||!opened.isFile()||opened.nlink!==1)throw fail('PI_SESSION_CHANGED')
-        // Read through the same handle without one event-loop round trip per 64KiB.
-        const bytes=await file.readFile()
-        if(bytes.length!==opened.size)throw fail('PI_SESSION_CHANGED')
-        const hash=digest(bytes)
+        let hash
+        if(id===GLOBAL_ROUTER_SESSION){
+          const checksum=createHash('sha256')
+          let length=0
+          for await(const chunk of routerJournalChunks(file,opened.size)){
+            length+=chunk.length
+            checksum.update(chunk)
+          }
+          if(length!==opened.size)throw fail('PI_SESSION_CHANGED')
+          hash=checksum.digest('hex')
+        }else{
+          const bytes=await file.readFile()
+          if(bytes.length!==opened.size)throw fail('PI_SESSION_CHANGED')
+          hash=digest(bytes)
+        }
         await this.checkedFile(id)
         if(this.path(id)!==path||!same(opened,await file.stat())||!same(opened,await lstat(path)))throw fail('PI_SESSION_CHANGED')
         return fileStamp(opened)+':'+hash
@@ -290,6 +337,14 @@ export default class PiSessionPersistence extends Service {
     options.signal?.throwIfAborted();if(this.closed)throw fail('PI_PERSISTENCE_CLOSED')
     await this.checkedFile(id)
     const path=this.path(id),codec=this.ctx.get('portablePaths')
+    if(id===GLOBAL_ROUTER_SESSION){
+      const data=await loadRouterJournal(path,id,codec,options.requireComplete===true)
+      const after=await this.checkedFile(id)
+      if(this.path(id)!==path||data.fileStamp!==fileStamp(after))throw fail('PI_SESSION_CHANGED')
+      options.signal?.throwIfAborted()
+      if(this.closed)throw fail('PI_PERSISTENCE_CLOSED')
+      return nativeReadSnapshot(data,verifiedProjection(data),data.journalDigest)
+    }
     const before=await lstat(path)
     const bytes=await readFile(path).catch(error=>{if(error.code==='ENOENT')throw new SessionPersistenceNotFoundError(id);throw error})
     const after=await lstat(path)
@@ -308,12 +363,7 @@ export default class PiSessionPersistence extends Service {
     const projection=verifiedProjection(data)
     if(data.format!=='pi-native-v1')throw fail('PI_SESSION_NATIVE_UPGRADE_REQUIRED')
     options.signal?.throwIfAborted()
-    const nameManager=SessionManager.inMemory(data.header.cwd,undefined,[data.piHeader,...data.entries])
-    const nameEntry=data.entries.findLast(entry=>entry.type==='session_info')
-    const snapshot={format:data.format,journalDigest,header:data.header,entries:data.entries,audit:data.audit,
-      sessionName:{name:nameManager.getSessionName(),nameEntryId:nameEntry?.id},
-      auditEntries:data.entries.filter(entry=>entry.type==='custom'&&entry.customType==='night.audit').map((entry,index)=>({entryId:entry.id,parentId:entry.parentId,data:data.audit[index]})),
-      context:committedContext(data,projection)}
+    const snapshot=nativeReadSnapshot(data,projection,journalDigest)
     if(data.committedBytes===bytes.length&&bytes.length<=READ_CACHE_BYTES){
       while(this.readCacheBytes+bytes.length>READ_CACHE_BYTES){
         const oldest=this.readCache.keys().next().value

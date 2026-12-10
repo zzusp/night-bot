@@ -1295,11 +1295,6 @@ const globalBase={sessionId:GLOBAL_ROUTER_SESSION,scope:'global-router-transcrip
 const globalIdentity={sessionId:GLOBAL_ROUTER_SESSION,conversationId:GLOBAL_ROUTER_SCOPE,generation:1,fullRouterHistory:true}
 const validGlobalIdentity=({header})=>header.runtimeOwner==='conversation-router'&&header.conversationId===GLOBAL_ROUTER_SCOPE&&header.generation===1
 const globalRouterProjection=options=>projection({...options,notStarted:true,base:globalBase,identity:globalIdentity,validIdentity:validGlobalIdentity})
-export async function prepareGlobalRouterHistory(persistence,secrets){
-  const indexToken=persistence?.routerHistoryIndexToken?.()
-  if(indexToken&&persistence.readRouterJournal)await updateRouterIndex({persistence,secrets,authority:indexToken,
-    identity:globalIdentity,validIdentity:validGlobalIdentity,secretKey:digest(JSON.stringify(secrets)),executionActivity:true,resourceDetails:true})
-}
 export const globalRouterSessionView=options=>readPage(globalRouterProjection,options)
 export const globalRouterSessionMessageView=options=>readBody(globalRouterProjection,options)
 export const routerSessionView=options=>readPage(routerProjection,options)
