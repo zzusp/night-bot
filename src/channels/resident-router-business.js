@@ -703,10 +703,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       parameters:{type:'object',additionalProperties:false,required:['operationId','taskId','sourceId','messageVersion','requestSourceId','requestMessageVersion'],properties:{...identity,taskId:string,requestSourceId:string,requestMessageVersion:integer,retryUnavailable:{type:'boolean'},saveOriginal:{type:'boolean'}}},
       execute:async(args,exec)=>{
         const request={sourceId:args.requestSourceId,messageVersion:args.requestMessageVersion}
-        const retryBoundSource=args.retryUnavailable===true&&args.saveOriginal!==true&&args.sourceId===args.requestSourceId
-          &&args.messageVersion===args.requestMessageVersion
-        if(retryBoundSource)await taskMessage(request,exec)
-        else await taskMessage(request,exec)
+        await taskMessage(request,exec)
         exec.signal.throwIfAborted()
         return submitMaterials({...args,conversationId,generation,operationId:residentOperationId(conversationId,args.operationId)})
       }},
