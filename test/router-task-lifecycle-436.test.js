@@ -430,7 +430,7 @@ test('a late reply quoting a delivered question locates and reopens the same clo
  let origin,runs=0,sessionId,lateSource
  const question='请补验收记录。'
  const h=await residentRouterHost(t,async body=>{
-  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  const last=body.messages.at(-1)?.role==='tool'?routerCallName(body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function):null
   if(requestTools(body).includes('task_result')){
    if(last==='task_result')return {text:'已登记'}
    const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
@@ -646,7 +646,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
    {tool:'resident_router_settle',args:{operationId:'seed:'+event.id,eventIds:[event.id],
     ...event.source?{noTaskDispositions:[{eventId:event.id,outcome:'not-assigned',reason:'Fixture startup, not assigned.',sourceQuote:event.source.text}]}:{}}}
   if(last?.role==='tool'&&JSON.stringify(last).includes('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')){
-   const called=body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name
+   const called=routerCallName(body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function)
    denied.add(called)
   }
   if(last?.role==='tool'&&body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')
@@ -654,7 +654,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
   if(!checkStarted){checkStarted=true;entered.resolve();await release.promise}
   if(!denied.has('resident_task_action'))return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
   if(!denied.has('resident_router_reply'))return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
-  if(!denied.has('resident_delegate'))return {tool:'resident_delegate',args:{kind:'close',eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
+  if(!denied.has('resident_task_close'))return {tool:'resident_delegate',args:{kind:'close',eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
   return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
  },{config:{globalRouter:true}})
  const input=channelMessage('operator-read-only-fixture')
@@ -678,7 +678,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.equal(router?.hasQueuedMessages(),false,'ordinary input must not enter the read-only native turn as steer')
  release.resolve()
  await h.service.whenIdle()
- assert.deepEqual([...denied].sort(),['resident_delegate','resident_router_reply','resident_task_action'])
+ assert.deepEqual([...denied].sort(),['resident_router_reply','resident_task_action','resident_task_close'])
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])
@@ -688,7 +688,7 @@ test('Control records follow-up: a task notification reaches original Work befor
  const taskId='notification-work',notified='The sample is still unavailable after the release notice.'
  let source,sessionId,rounds=0,notificationApplied=false,followed=false,wrongRecipientRejected=false,h
  h=await residentRouterHost(t,async body=>{
-  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
+  const last=body.messages.at(-1)?.role==='tool'?routerCallName(body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function):null
   if(requestTools(body).includes('task_result')){
    if(last==='task_result')return {text:'Done'}
    const input=requestText(body).map(row=>{try{return JSON.parse(row)}catch{return null}}).findLast(row=>row?.task?.taskId)
@@ -740,7 +740,7 @@ test('Control records follow-up: a task notification reaches original Work befor
    await eventually(async()=>(await h.query('notification.get',{notificationId:notice.id}))?.state==='delivered','fixture transport acknowledgment')
    return plan(notice.id)
   }
-  if(last==='resident_delegate'){
+  if(last==='resident_progress_follow_up'){
    const value=JSON.stringify(body.messages.at(-1).content)
    if(value.includes('ROUTER_ASSISTANCE_RECEIPT_UNVERIFIED'))
      return reply('wrong-help','assistance-request','Please provide the release sample.','unrelated-participant')

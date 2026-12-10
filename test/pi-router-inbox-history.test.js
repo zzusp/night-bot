@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,routerCallName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
-const lastTool=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const lastTool=body=>body.messages.at(-1)?.role==='tool'?routerCallName(body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function):undefined
 const settle=(batch,extra)=>call('resident_router_settle',{eventIds:batch.events.map(e=>e.id),operationId:'settle:'+batch.events.map(e=>e.id).join(','),noTaskDispositions:batch.events.filter(e=>e.source).map(e=>({eventId:e.id,outcome:'context-only',sourceQuote:e.source.text,reason:'Synthetic fixture observation'})),...extra})
 
 test('Router distinguishes a cross-group receipt from body access and resolves names within the account', {timeout:nativeTestTimeout(65000)},async t=>{
