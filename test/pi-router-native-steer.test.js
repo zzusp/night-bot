@@ -237,58 +237,64 @@ test('a message arriving after successful settlement starts a new writable Route
  assert.equal((await h.query('router.inbox',{conversationId:scope})).some(row=>row.source?.messageId==='arrival-after-settlement'),false)
 })
 
-for(const restart of [false,true])test('a provider outage does not re-admit an already failed Router message'+(restart?' after restart':''),{timeout:nativeTestTimeout(50000)},async t=>{
+for(const {restart,error,errorStatus} of [
+ {restart:false,error:'__CORTEX_ERR__ model_unavailable',errorStatus:403},
+ {restart:true,error:'__CORTEX_ERR__:{ "error_type": "user_budget_exceeded" }',errorStatus:422},
+])test('Router pauses new deliveries until its provider recovers'+(restart?' after a quota failure and restart':''),{timeout:nativeTestTimeout(55000)},async t=>{
  const first=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- let healthy=false,reviews=0,failures=0
+ let healthy=false,failures=0,probes=0,checks=[]
+ const handled=[]
  const h=await residentRouterHost(t,request=>{
-   const texts=requestText(request).join('\n')
-   const review=texts.lastIndexOf('Router 挂起来源复查：')>texts.lastIndexOf('Router 请求：')&&requestEnvelope(request,'Router 挂起来源复查：')
-   const last=request.messages?.at(-1)
-   if(review){
-     reviews++
-     if(last?.role==='tool')return {text:'Reviewed'}
-     assert.equal(healthy,true)
-     return {tool:'resident_review_held_source',args:{eventId:review.eventId,decision:review.noEffect?'continue':'defer'}}
+   if(requestText(request).includes('Reply OK.')){
+     assert.deepEqual(requestTools(request),[])
+     probes++
+     return healthy?{text:'OK'}:{error,errorStatus}
    }
    const events=requestEnvelope(request,'Router 请求：')?.events
-   if(!events?.length||last?.role==='tool')return {text:'Done'}
+   if(!events?.length||request.messages?.at(-1)?.role==='tool')return {text:'Done'}
    if(!healthy){
      failures++
-     const failed={error:'__CORTEX_ERR__ model_unavailable',errorStatus:403}
-     if(failures===1){first.resolve();return release.promise.then(()=>failed)}
-     return failed
+     first.resolve()
+     return release.promise.then(()=>({error,errorStatus}))
    }
+   handled.push(...events.map(e=>e.source?.messageId))
    return {tool:'resident_router_settle',args:{operationId:'outage-recovery-'+events[0].id,eventIds:events.map(e=>e.id),
      noTaskDispositions:events.map(e=>({eventId:e.id,outcome:'not-assigned',sourceQuote:e.source.text,reason:'Fixture read'}))}}
- },{config:{globalRouter:true},strictModelDecisions:true})
+ },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:raw=>new Proxy({...raw},{get(target,key){
+   const value=Reflect.get(target,key)
+   if(key==='query'||key==='command')return args=>{
+     if(['router.self-check.tick','router.outcome-gaps.observe','router.outcome-inspection','task.inspect'].includes(args.kind))checks.push(args.kind)
+     return value.call(target,args)
+   }
+   return typeof value==='function'?value.bind(target):value
+ }})})
  const original=channelMessage('outage-first')
  const scope=h.host.ctx.channels.identity(original).sessionId
  await h.receive(original)
  await first.promise
- await h.receive(channelMessage('outage-second'))
- const session=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).piSession
- await eventually(()=>session.agent.hasQueuedMessages(),'second input queued before the failure')
  release.resolve()
  await h.service.whenIdle()
+ const checksBeforePause=checks.length
+ if(restart)await h.restart({wait:true,restoreIdleRouters:true})
+ await h.service.routerSelfCheck(Date.now()+120000)
+ assert.equal(checks.length,checksBeforePause,'no inspection or self-check while paused')
+ await h.receive(channelMessage('outage-second'))
  await h.receive(channelMessage('outage-third'))
  await h.service.whenIdle()
- const held=await h.query('router.inbox',{conversationId:scope})
- assert.equal(held.length,3)
- assert.ok(held.every(row=>row.sharedHold&&!row.reviewedPacketIds?.length))
- const admissions=id=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).piSession.sessionManager.getEntries().filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'
+ const pending=await h.query('router.inbox',{conversationId:scope})
+ assert.equal(pending.length,3)
+ const entries=()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).piSession.sessionManager.getEntries()
+ const admissions=id=>entries().filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'
    &&entry.details?.source?.kind==='conversation-router'&&entry.details.source.eventIds.includes(id)).length
- assert.deepEqual(held.map(row=>admissions(row.id)),[1,1,1])
- assert.equal(reviews,0)
- const previouslyReviewed=await h.query('router.held-review.next',{conversationId:scope,eventId:held[0].id})
- await h.store.command({kind:'router.held-review.record',id:'fixture-previous-provider-failure',args:{
-   conversationId:scope,generation:held[0].sharedHold.generation,eventId:held[0].id,sourceId:previouslyReviewed.source.sourceId,
-   messageVersion:previouslyReviewed.source.version,handoffId:previouslyReviewed.handoffId,reviewCount:0,decision:'defer'}})
+ assert.deepEqual(pending.map(row=>admissions(row.id)),[1,0,0])
+ assert.equal(failures,1)
+ await eventually(()=>probes===1,'one failed non-business probe')
+ assert.deepEqual(pending.map(row=>admissions(row.id)),[1,0,0])
  healthy=true
- if(restart)await h.restart({wait:true,restoreIdleRouters:true})
- else await h.receive(channelMessage('outage-recovered'))
+ await eventually(async()=>await h.query('router.inbox-count',{conversationId:scope})===0,'original and queued inputs processed after recovery')
  await h.service.whenIdle()
- assert.equal(await h.query('router.inbox-count',{conversationId:scope}),0)
- assert.equal(reviews,0,'provable technical recovery does not require a model review')
- assert.deepEqual(held.map(row=>admissions(row.id)),[2,2,2])
+ assert.equal(probes,2)
+ assert.deepEqual(handled,['outage-first','outage-second','outage-third'])
+ assert.deepEqual(pending.map(row=>admissions(row.id)),[1,1,1])
 })

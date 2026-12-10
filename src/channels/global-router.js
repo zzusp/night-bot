@@ -1,4 +1,4 @@
-import {failedRouterPacket,routerModelUnavailable,noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
+import {failedRouterPacket,routerModelUnavailable,routerProviderUnavailable,noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {setImmediate as yieldToHost} from 'node:timers/promises'
@@ -128,7 +128,18 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
   const command=(kind,args,id)=>store.command({kind,args,id:id??kind+':'+hash(args)})
   const errors=new Map(), requests=new Map(), failedPending=new Set(), reviewAfterAdvance=new Set()
   let current,handle,opening,runner,closing,operator,resumeNext,prioritizeUsers=false,foregroundEpoch=0,inboxEpoch=0,closed=false
-  let modelUnavailable=false,modelRecoveryDue=false
+  let modelUnavailable=false,modelRecoveryDue=false,providerPaused=false,providerRetry,providerDelay=5000,providerProbe,stopProviderObserver
+  function pauseProvider(){
+    providerPaused=true
+    for(const job of requests.values())job.resolve()
+    if(providerRetry||closed)return
+    providerRetry=setTimeout(()=>{
+      providerRetry=undefined
+      pump()
+    },providerDelay)
+    providerRetry.unref?.()
+    providerDelay=Math.min(providerDelay*2,300000)
+  }
   let heldOutcomeScan,heldOutcomeRetry,heldOutcomesChecked=false,heldOutcomeDelay=1000
   const check=()=>{if(closed)throw fail('ROUTER_CLOSED')}
   async function open(){
@@ -213,6 +224,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(error.name!=='SessionPersistenceNotFoundError'||error.sessionId!==GLOBAL_ROUTER_SESSION)throw error
         handle=await agents.create({...options,sessionId:GLOBAL_ROUTER_SESSION,meta:{cwd,agentPreset,runtimeOwner:'conversation-router',conversationId:GLOBAL_ROUTER_SCOPE,generation:1}})
       }
+      stopProviderObserver=handle.session.subscribe(event=>{
+        if(event.type==='message_end'&&routerProviderUnavailable(event.message)){
+          modelUnavailable=true
+          if(current)current.steerable=false
+          pauseProvider()
+        }
+      })
+      const last=handle.session.sessionManager.getBranch().findLast(entry=>entry.type==='message'||entry.customType==='night.business-input')
+      if(routerProviderUnavailable(last?.message)){modelUnavailable=true;pauseProvider()}
       return handle
     })().finally(()=>{opening=undefined})
   }
@@ -274,10 +294,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     current=turn
     const stop=owner.session.subscribe(event=>{
       if(event.type==='message_end'&&event.message?.role==='assistant'){
-        if(routerModelUnavailable(event.message)){modelUnavailable=true;turn.steerable=false}
-        else if(['stop','toolUse'].includes(event.message.stopReason)&&event.message.content.length){
-          if(modelUnavailable)modelRecoveryDue=true
-          modelUnavailable=false
+        if(routerModelUnavailable(event.message)){
+          modelUnavailable=true;turn.steerable=false
+        }else if(['stop','toolUse'].includes(event.message.stopReason)&&event.message.content.length){
+          providerRecovered()
         }
       }
       if(event.type==='tool_execution_start')turn.inference=false
@@ -346,6 +366,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(modelUnavailable)reviewAfterAdvance.add(row.id)
       }
     }
+    if(providerPaused)return
     for(const {row,batch,packet} of interrupted){
       const eventIds=batch.filter(event=>event.taskId).map(event=>event.id)
       if(!eventIds.length)continue
@@ -422,7 +443,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         !(entry.type==='custom'&&entry.customType==='night.commit'))last??=entry
       if(entry.type==='message'||entry.customType==='night.business-input')tail??=entry
       if(entry.customType==='night.business-input'){input=entry;break}
-      if(tail?.type==='message'&&tail.message.stopReason!=='aborted'&&last?.customType!=='night.router-resume-claim')return false
+      if(tail?.type==='message'&&tail.message.stopReason!=='aborted'&&!routerProviderUnavailable(tail.message)&&last?.customType!=='night.router-resume-claim')return false
     }
     const packet=owner.agent.admission.lookupPacket(input?.details?.packetId)
     // Pi can append model settings at startup before the claimed turn begins.
@@ -431,7 +452,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       &&leaf?.type==='custom'&&leaf.customType==='night.commit'
       &&last.details?.packetId===packet?.id?last.details:undefined
     if(!packet||packet.source.kind!=='conversation-router'||owner.agent.admission.status(packet.id)!=='admitted'
-      ||!tail||!resumeClaim&&tail.id!==input.id&&tail.message?.stopReason!=='aborted')return false
+      ||!tail||!resumeClaim&&tail.id!==input.id&&tail.message?.stopReason!=='aborted'&&!routerProviderUnavailable(tail.message))return false
     const conversationId=packet.source.conversationId
     try{ctx.get('channels').assertGroupTarget(conversationId)}catch{return false}
     const row=await query('router.get',{conversationId})
@@ -453,7 +474,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(batch.some(event=>event.dependencyReviewState==='waiting'))return false
     if(!matchesRouterPacket(owner,routerPacketViews(row,batch),packet))return false
     const background=backgroundBatch(batch)
-    if(background&&await foregroundQueued(epoch)){
+    if(background&&!routerProviderUnavailable(tail.message)&&await foregroundQueued(epoch)){
       await parkSelfCheck(row,batch,packet)
       return true
     }
@@ -529,6 +550,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     }finally{
       try{await owner.whenIdle()}finally{owner.session.setActiveToolsByName(previousTools);current=undefined}
     }
+    if(providerPaused)return true
     const remaining=await query('router.held-review.next',{conversationId:row.id,eventId:event.id,includeReviewed:true})
     if(remaining?.handoffId===handoffId&&remaining.reviewCount===reviewCount)await record('no-decision')
     return true
@@ -635,6 +657,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const startingForeground=foregroundEpoch
     const owner=await open()
+    if(providerPaused)return false
     const pending=pendingBusinessInputs(owner.agent)[0]
     if(pending?.source.kind==='conversation-router'){
       const events=await query('router.batch-events',{conversationId:pending.source.conversationId,eventIds:pending.source.eventIds})
@@ -777,6 +800,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       try{await finishOffers(turn,owner);await settleSteered(turn,owner,error)}finally{unbind()}
     }
     check()
+    if(providerPaused)return true
     if(turn.inputs.slice(1).some(input=>owner.agent.admission.status(input.packet.id)==='admitted'))return true
     const unreconciled=(await query('router.batch-events',{conversationId,eventIds:batch.map(event=>event.id)})).filter(event=>event.state==='pending')
     if(unreconciled.length){
@@ -815,7 +839,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
   // One unacknowledged SDK steer at a time; the durable inbox owns overflow.
   function kickSteer(turn){
-    if(!turn?.steerable||turn.finishing||turn.steering||closed||!handle?.session.isStreaming||
+    if(providerPaused||!turn?.steerable||turn.finishing||turn.steering||closed||!handle?.session.isStreaming||
       handle.agent.admission.status(turn.inputs.at(-1).packet.id)!=='admitted')return
     const remaining=ROUTER_PROCESSING_WINDOW-turn.inputs.reduce((count,input)=>count+input.batch.length,0)
     if(remaining<=0||turn.inputs.some(input=>input.packet.source.intakeEvidenceOnly===true))return
@@ -883,12 +907,40 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     turn.steering=operation
   }
 
+  function providerRecovered(){
+    if(modelUnavailable)modelRecoveryDue=true
+    modelUnavailable=false
+    providerPaused=false
+    providerDelay=5000
+    clearTimeout(providerRetry)
+    providerRetry=undefined
+  }
+  async function probeProvider(){
+    const controller=new AbortController()
+    providerProbe=controller
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])
+    try{
+      const selection=typeof models==='function'?models():models
+      const resolved=await ctx.nativePiProvider.official.resolve({...selection,signal},{credentials:ctx.get('credentials')})
+      const stream=resolved.modelRuntime.streamSimple(resolved.model,{messages:[{role:'user',content:'Reply OK.',timestamp:Date.now()}],tools:[]},
+        {...resolved.requestOptions,signal,maxTokens:16})
+      for await(const _ of stream)signal.throwIfAborted()
+      const result=await stream.result()
+      if(!closed&&['stop','length'].includes(result.stopReason)&&result.content.length)providerRecovered()
+    }finally{providerProbe=undefined}
+  }
   function pump(){
-    if(runner||operator||closed)return
+    if(runner||operator||closed||providerRetry)return
     runner=(async()=>{
       const checkedHeads=new Map()
       while(requests.size&&!closed){
         await yieldToHost()
+        if(providerPaused){
+          if(providerRetry)break
+          try{await probeProvider()}
+          catch(error){ctx.logger?.warn?.(error.code??'ROUTER_MODEL_RECOVERY_FAILED')}
+          if(providerPaused){pauseProvider();break}
+        }
         if(modelRecoveryDue&&!modelUnavailable&&!resumeNext){
           modelRecoveryDue=false
           try{
@@ -926,7 +978,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         try{more=await drain(id,acceptFreshBatch)}catch(cause){error=cause;errors.set(id,cause)}
         if(!deferred)checkedHeads.clear()
         requests.delete(id)
-        if(!error&&!closed&&(more||job.dirty)){job.dirty=false;job.running=false;requests.set(id,job)}
+        if(!error&&!closed&&(more||job.dirty||providerPaused)){job.dirty=false;job.running=false;requests.set(id,job)}
         else if(error)job.reject(error)
         else job.resolve()
       }
@@ -959,10 +1011,10 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     if(requests.has(id)){
       const job=requests.get(id);if(job.running)job.dirty=true
       kickSteer(current)
-      return job.promise
+      return providerPaused?Promise.resolve():job.promise
     }
     const job=Promise.withResolvers()
-    requests.set(id,job);kickSteer(current);pump();return job.promise
+    requests.set(id,job);kickSteer(current);pump();return providerPaused?Promise.resolve():job.promise
   }
   const hostOnly=()=>{check();if(agents.currentInitiator?.()!==undefined)throw fail('ROUTER_RESUME_HOST_ONLY')}
   function exclusive(fn){
@@ -1021,7 +1073,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     ||current?.inputs?.some(input=>input.packet.source.eventIds.includes(id)))
   const processingEventIds=()=>[...new Set([...(current?.packet?.source?.eventIds??[]),
     ...(current?.inputs??[]).flatMap(input=>input.packet.source.eventIds)])]
-  return {schedule,errors,hasInflight:id=>requests.has(id),isProcessingEvent,processingEventIds,inspectRouterBatch,checkRouterBatch,resumeRouterBatch,
+  return {schedule,errors,isProviderPaused:()=>providerPaused,hasInflight:id=>requests.has(id),isProcessingEvent,processingEventIds,inspectRouterBatch,checkRouterBatch,resumeRouterBatch,
     async whenIdle(){while(runner||operator)await Promise.allSettled([runner,operator].filter(Boolean))},
     async recover({wait=true,restoreIdleRouters=false}={}){
       if(restoreIdleRouters)await open()
@@ -1041,12 +1093,14 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     close(){return closing??=(async()=>{
       closed=true
       clearTimeout(heldOutcomeRetry)
+      clearTimeout(providerRetry)
+      providerProbe?.abort()
       for(const job of requests.values())job.resolve()
       requests.clear()
       await opening?.catch(()=>{})
       const interruption=handle?.interrupt();void interruption?.catch(()=>{})
       await Promise.allSettled([runner,operator,heldOutcomeScan].filter(Boolean))
-      try{await interruption}finally{await handle?.dispose()}
+      try{await interruption}finally{stopProviderObserver?.();await handle?.dispose()}
     })()},
   }
 }

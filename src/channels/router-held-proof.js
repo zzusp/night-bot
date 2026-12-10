@@ -20,9 +20,14 @@ function committedRouterTurn(native,{conversationId,generation,eventId,packetId}
   const end=suffix.findIndex(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input')
   return {id,eventIds:input.details.source.eventIds,entries:end<0?suffix:suffix.slice(0,end)}
 }
-export function routerModelUnavailable(message){
+export function routerProviderUnavailable(message){
   return message?.role==='assistant'&&message.stopReason==='error'
-    &&(/\bmodel_unavailable\b/i.test(message.errorMessage??'')||classifyPiFailure(message)?.code==='CONTEXT_WINDOW_EXCEEDED')
+    &&(/\bmodel_unavailable\b/i.test(message.errorMessage??'')||classifyPiFailure(message)?.code==='QUOTA')
+}
+
+export function routerModelUnavailable(message){
+  return routerProviderUnavailable(message)||message?.role==='assistant'&&message.stopReason==='error'
+    &&classifyPiFailure(message)?.code==='CONTEXT_WINDOW_EXCEEDED'
 }
 
 export function failedRouterPacket(native,scope,{includeAborted=false}={}){
