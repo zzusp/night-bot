@@ -158,7 +158,7 @@ for(const directlyHeld of [false,true])test(`fresh Router scheduling survives a 
   const completion=input.events.find(e=>e.kind==='task.completed'&&e.taskId===taskId)
   if(completion&&heldSource&&runs===2&&!marked){
    marked=true
-   return {tool:'resident_task_delivered',args:{eventId:completion.id,taskId}}
+   return {tool:'resident_delegate',args:{kind:'delivered',eventId:completion.id,taskId}}
   }
   if(event?.source.messageId!=='new-instruction'||step>=5)return settle()
   const task=await h.query('task.get',{taskId}),attempt=step++
@@ -184,7 +184,7 @@ for(const directlyHeld of [false,true])test(`fresh Router scheduling survives a 
  assert.equal(resumed.drained,true)
  assert.equal(resumed.arrangementRevision,2)
  assert.ok(resumed.completion.goalDeliveredAt)
- assert.equal(h.results.find(r=>r.name==='resident_task_delivered')?.result.isError,false)
+ assert.equal(h.results.find(r=>r.name==='resident_delegate')?.result.isError,false)
  const journal=await h.host.ctx.sessionPersistence.readNative(original.sessionId,{requireComplete:true})
  assert.equal(journal.entries.filter(e=>e.type==='message'&&e.message.role==='toolResult'&&e.message.toolName==='task_result'&&!e.message.isError).length,2)
  assert.equal(runs,2);assert.equal(h.sent.length,0)
@@ -528,7 +528,7 @@ test('a prior Router hold cannot prevent recording a current historical review o
   if(event.kind==='router.self-check'&&event.selfCheck?.historicalReview){
    reviewEventId=event.id
    if(!calls.includes('resident_self_check_tasks'))return {tool:'resident_self_check_tasks',args:{eventId:event.id}}
-   if(!calls.includes('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId,taskVersion:[taskBefore.requirementRevision,taskBefore.controlRevision,taskBefore.contextRevision??0],reason:'Do not close while the prior action is still unresolved.'}}
+   if(!calls.includes('resident_delegate'))return {tool:'resident_delegate',args:{kind:'close',eventId:event.id,taskId,reason:'Do not close while the prior action is still unresolved.'}}
    if(!calls.includes('resident_historical_review_record'))return {tool:'resident_historical_review_record',args:{eventId:event.id,taskId,state:'blocked',reason:'The final delivery receipt is missing.'}}
   }
   if(body.messages.at(-1)?.role==='tool'&&body.messages.findLast(m=>m.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')return {text:'Done'}
@@ -544,7 +544,7 @@ test('a prior Router hold cannot prevent recording a current historical review o
  assert.equal(started.counts.pending,1)
  await h.service.whenIdle()
  assert.ok(h.results.some(r=>r.name==='resident_historical_review_record'&&!r.result.isError),JSON.stringify(h.results.map(r=>({name:r.name,error:r.result.isError,code:r.result.details?.nativeResult?.code}))))
- assert.match(JSON.stringify(h.results.find(r=>r.name==='resident_task_close')?.result),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
+ assert.match(JSON.stringify(h.results.find(r=>r.name==='resident_delegate')?.result),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
  const status=await h.query('router.historical-review.status',{digest,taskId})
  assert.equal(status.task.state,'blocked')
  assert.equal(status.counts.pending??0,0)

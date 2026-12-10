@@ -258,7 +258,7 @@ test('due-task reminders skip running tasks and leaves unclassified completions 
  assert.deepEqual((await f.page(await f.tick(now+4*hour))).tasks.map(row=>row.taskId),['unresolved'])
 })
 
-for(const control of [false,true])test((control?'Control applies Router decisions: ':'')+'Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
+test('Control applies Router decisions: Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools}=await import('./fixtures/resident-router-host.js')
  let internalReceipt=false, explicitSource, finalCompletionId, confirmStep=0, controlId, deliveredAt
  const planned=new Set()
@@ -282,23 +282,15 @@ for(const control of [false,true])test((control?'Control applies Router decision
   if(event.kind==='task.completed'&&['internal','linked-internal'].includes(event.taskId)){
    assert.equal(event.suppressChannelOutcome,true)
    internalReceipt=true
-   if(event.taskId==='linked-internal'&&!last)return {tool:control?'resident_delegate':'resident_task_close',args:{
-    ...control?{kind:'close'}:{},eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
+   if(event.taskId==='linked-internal'&&!last)return {tool:'resident_delegate',args:{
+    kind:'close',eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
   }
   if(event.kind==='task.completed'&&event.taskId==='explicit'&&!last)return {tool:'resident_router_reply',args:{
    operationId:'explicit-stage',sourceId:explicitSource.sourceId,messageVersion:explicitSource.messageVersion,
    text:'已核对第一项，最终验收仍待确认。',outcomeEventId:event.taskEventId,replyPurpose:'task-update'}}
-  if(event.source?.messageId==='accept-final'&&!last){
-   const schema=name=>body.tools.find(entry=>entry.function.name===name).function
-   const delivery=schema('resident_task_delivered'),close=schema('resident_task_close')
-   assert.doesNotMatch(delivery.description,/小时轻量扫账/)
-   assert.deepEqual(delivery.parameters.required,['eventId','taskId'])
-   assert.match(delivery.parameters.properties.eventId.description,/同一任务已保存的入箱行 id.*不是 taskEventId.*不要借用另一任务/)
-   assert.ok(!delivery.parameters.required.includes('completionCommandId'))
-   assert.match(close.description,/提醒和复查都可用于定位原任务，先查实当前状态再决定关闭/)
-   assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])
-  }
-  if(control&&event.source?.messageId==='accept-final'){
+  if(event.source?.messageId==='accept-final'){
+   assert.ok(requestTools(body).includes('resident_delegate'))
+   assert.ok(!requestTools(body).some(name=>['resident_task_close','resident_task_delivered'].includes(name)))
    const args={kind:'delivered',taskId:'explicit',eventId:event.id}
    if(confirmStep++===0)return {tool:'resident_delegate',args:{...args,completionCommandId:'wrong-completion'}}
    if(confirmStep===2)return {tool:'resident_delegate',args:{...args,completionCommandId:finalCompletionId}}
@@ -313,11 +305,6 @@ for(const control of [false,true])test((control?'Control applies Router decision
    assert.equal(result.result.result.task.completion.goalDeliveredAt,deliveredAt)
    return {tool:'resident_router_settle',args:{operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   }
-  if(event.source?.messageId==='accept-final'&&!last)return {tool:'resident_task_delivered',args:{
-   taskId:'explicit',eventId:event.id,completionCommandId:finalCompletionId}}
-  if(event.source?.messageId==='accept-final'&&last==='resident_task_delivered')return {tool:'resident_router_settle',args:{
-   operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{
-    eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   return {tool:'resident_router_settle',args:{operationId:'settle-'+event.id,eventIds:packet.events.map(row=>row.id)}}
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('internal',{text:'Fixture information for a Router-initiated internal review.'}));await h.service.whenIdle()
@@ -362,7 +349,7 @@ for(const control of [false,true])test((control?'Control applies Router decision
  await h.receive(channelMessage('accept-final',{text:'我已验收当前调查结果，确认交付。'}))
  await h.service.whenIdle()
  assert.ok((await h.query('task.get',{taskId:'explicit'})).completion.goalDeliveredAt)
- if(control){
+ {
   const calls=h.results.filter(row=>row.name==='resident_delegate')
   assert.equal(calls.length,4)
   assert.equal(calls.filter(row=>row.result.isError).length,1)
@@ -390,7 +377,7 @@ test('Router fills the person from existing task information and closes a case w
    const current=tasks[0]
    if(current.taskId==='unidentified'){
     unidentified=current
-    return {tool:'resident_task_close',args:{eventId:row.id,taskId:unidentified.taskId,
+    return {tool:'resident_delegate',args:{kind:'close',eventId:row.id,taskId:unidentified.taskId,
      taskVersion:[unidentified.requirementRevision,unidentified.controlRevision,unidentified.contextRevision],
      reason:'当前任务记录没有可以确认的执行人，也没有能由现有角色继续的动作。'}}
    }
@@ -668,7 +655,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
   if(!checkStarted){checkStarted=true;entered.resolve();await release.promise}
   if(!denied.has('resident_task_action'))return {tool:'resident_task_action',args:{operationId:'forbidden-resume',taskId:event.taskId,kind:'resume',expectedRequirementRevision:1,expectedControlRevision:1,selfCheckEventId:event.id}}
   if(!denied.has('resident_router_reply'))return {tool:'resident_router_reply',args:{operationId:'forbidden-reply',sourceId:'irrelevant',messageVersion:1,text:'Do not send this fixture.'}}
-  if(!denied.has('resident_task_close'))return {tool:'resident_task_close',args:{eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
+  if(!denied.has('resident_delegate'))return {tool:'resident_delegate',args:{kind:'close',eventId:event.id,taskId:event.taskId,reason:'Do not close this fixture.'}}
   return {tool:'resident_router_settle',args:{operationId:'checked-only',eventIds:[event.id],followUpDecisions:[{eventId:event.id,decision:'unresolved',reason:'No terminal receipt in the bound task.'}]}}
  },{config:{globalRouter:true}})
  const input=channelMessage('operator-read-only-fixture')
@@ -692,7 +679,7 @@ test('operator follow-up is a read-only native turn and a concurrent normal inpu
  assert.equal(router?.hasQueuedMessages(),false,'ordinary input must not enter the read-only native turn as steer')
  release.resolve()
  await h.service.whenIdle()
- assert.deepEqual([...denied].sort(),['resident_router_reply','resident_task_action','resident_task_close'])
+ assert.deepEqual([...denied].sort(),['resident_delegate','resident_router_reply','resident_task_action'])
  assert.deepEqual(await h.query('task.get',{taskId}),task)
  assert.equal(normalSeen,true)
  assert.deepEqual(h.sent.map(row=>row.text),['Ordinary input stayed writable.'])

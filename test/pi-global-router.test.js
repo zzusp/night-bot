@@ -1,3 +1,4 @@
+import {residentActionName} from '../src/channels/router-identity.js'
 import {isRouterPreexecutionFailure} from '../src/runtime/router-preexecution-proof.js'
 import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
@@ -359,8 +360,8 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
    assert.match(text,/独立核实的结果不会结清旧未知效果/)
    assert.match(text,/登记等待前.*现在能做.*必须等外部/)
    assert.match(text,/什么观察结果算满足/)
-   if(mode==='close-verified-internal-handoff'&&last!=='resident_task_close')return call('resident_task_close',{
-    eventId:event.id,taskId,taskVersion:[snap.requirementRevision,snap.controlRevision,snap.contextRevision??0],
+   if(mode==='close-verified-internal-handoff'&&last!=='resident_task_close')return call('resident_delegate',{kind:'close',
+    eventId:event.id,taskId,
     reason:'Both recipients read the verified files and delivered the internal checks; no remaining preparation work.'})
    if(mode==='close-verified-internal-handoff')return settle(input)
    if(mode==='keep-unconfirmed'&&!bareRejected)return call('resident_router_settle',{operationId:'bare-settle',eventIds:[event.id]})
@@ -401,7 +402,7 @@ for(const mode of ['clear-obsolete','update-real-gap','keep-unconfirmed','close-
   assert.equal(done.state,'consumed');assert.equal(done.followUpDisposition.decision,'waiting')
  }
  if(mode==='close-verified-internal-handoff'){
-  const [closed]=h.results.filter(row=>row.name==='resident_task_close')
+  const [closed]=h.results.filter(row=>row.name==='resident_delegate')
   assert.equal(closed?.result.isError,false)
   const current=await h.query('task.get',{taskId})
   assert.equal(current.status,'closed')
@@ -801,7 +802,10 @@ test('isolated intake native turn excludes its text and assistant echo after res
 const call=(tool,args)=>({tool,args})
 const decision=(summary,evidence=[])=>call('task_result',{decision:{action:'complete',summary,evidence,limitations:[]}})
 const taskInput=body=>requestText(body).flatMap(text=>{try{const v=JSON.parse(text);return v.task?.taskId?[v]:[]}catch{return []}}).at(-1)
-const lastCall=body=>body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+const lastCall=body=>{
+ const call=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function:undefined
+ return call?.name==='resident_delegate'?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
+}
 const receipt=body=>{try{return JSON.parse(body.messages.at(-1)?.content)}catch{return null}}
 const peerSend=(taskId,messageId,text)=>call('task_peer_send',{taskId,messageId,text})
 
@@ -1501,7 +1505,7 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
       assert.match(text,/按任务关联性和证据量分组/)
       assert.match(text,/你是任务负责人，负责推进任务直到交付.*该开发的派开发，该测试的派测试，该验收的按标准验收/)
       assert.match(text,/能在当前授权内自己验证、补证或完成的，先用现有工具处理/)
-      assert.match(text,/只等指定消息.*到期前不巡检、不反复催.*仍无回复就由 Router 用 resident_task_close 关闭.*外部进展.*到约定时间用现有只读工具异步核查实际进展/)
+      assert.match(text,/只等指定消息.*到期前不巡检、不反复催.*仍无回复就由 Router 用 关单工具 关闭.*外部进展.*到约定时间用现有只读工具异步核查实际进展/)
       assert.match(text,/直接通知对应人员.*使用已配置且适用的通知 Skill.*不把自检回执当成内置跨会话发送工具的来源/)
       assert.match(text,/确实联系不到对应人员.*才在任务原渠道.*作为兜底.*不把原渠道回复当成已通知到人/)
       assert.match(text,/没有原渠道时记录具体卡点.*确认已发出的回执才记为已通知.*何时跟进/)
@@ -2036,7 +2040,7 @@ test('only delivered standalone work is excluded from historical review; daily c
    }
    if(row&&last==='resident_self_check_tasks'&&!marked){
     marked=true
-    return call('resident_task_delivered',{eventId:row.id,taskId,completionCommandId})
+    return call('resident_delegate',{kind:'delivered',eventId:row.id,taskId,completionCommandId})
    }
    return settle(input)
   }
@@ -2109,11 +2113,10 @@ test('the authenticated historical review applies each decision once, without se
    if(!last||last==='resident_router_reply')return call('resident_self_check_tasks',args)
    if(last==='resident_self_check_tasks'){
     const task=await h.query('task.get',{taskId:ids.deliver})
-    return call('resident_task_delivered',{...args,taskId:ids.deliver,completionCommandId:task.completion.commandId})
+    return call('resident_delegate',{kind:'delivered',...args,taskId:ids.deliver,completionCommandId:task.completion.commandId})
    }
    if(last==='resident_task_delivered'){
-    const task=await h.query('task.get',{taskId:ids.close})
-    return call('resident_task_close',{...args,taskId:ids.close,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],reason:'The original work is no longer pursued.'})
+    return call('resident_delegate',{kind:'close',...args,taskId:ids.close,reason:'The original work is no longer pursued.'})
    }
    if(last==='resident_task_close'){
     planAttempts++
@@ -2715,7 +2718,7 @@ test('fresh ledger gap close is not a replay of a held Router action',async()=>{
  const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
  const close=(taskId,eventId=event.id)=>registered.get('resident_task_close').execute({taskId,eventId,reason:'No remaining work.'},exec)
  const prompt=await describeGap({actor:exec.agent})
- assert.match(prompt,/resident_task_close.*本次断点的 eventId.*internalResultEventId 只用于核对/)
+ assert.match(prompt,/关单工具.*本次断点的 eventId.*internalResultEventId 只用于核对/)
  assert.match(prompt,/"eventId":"live-gap".*"internalResultEventId":"old-receipt"/)
  await assert.rejects(close('b'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
  await assert.rejects(close('a','not-admitted'),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
@@ -3309,8 +3312,7 @@ test('a natural channel request drives Work evidence and Router disposition with
   if(!e)return settle(input)
   if(e.selfCheck?.historicalReview){
    if(e.kind==='router.self-check.completed'&&last!=='resident_task_close'){
-    const task=await h.query('task.get',{taskId})
-    return call('resident_task_close',{eventId:e.id,taskId,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],
+    return call('resident_delegate',{kind:'close',eventId:e.id,taskId,
      reason:'Internal request required no channel delivery and the retained result leaves no further work.'})
    }
    if(last==='resident_self_check_tasks')return call('resident_self_check_review',{eventId:e.id,taskIds:[taskId],methodHints:hints})

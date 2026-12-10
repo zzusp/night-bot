@@ -178,7 +178,7 @@ for(const action of ['complete','detailed','scoped-recovery','end-to-end-recover
   const followUpIndex=h.results.findIndex(row=>row.name==='resident_progress_follow_up')
   assert.ok(replyIndex>=0&&followUpIndex>replyIndex)
   assert.equal(h.results[followUpIndex].result.isError,false)
-  assert.equal(h.results.some(row=>row.name==='resident_task_delivered'),false)
+  assert.equal(h.results.some(row=>row.name==='resident_task_delivered'||row.name==='resident_delegate'&&row.result.value?.result?.result?.task?.completion?.goalDeliveredAt),false)
  }
  assert.equal(task.drained,true);assert.equal(task.status,technical?'active':'completed');assert.equal(task.humanRequests?.length??0,0)
  if(technical){
