@@ -18,7 +18,7 @@ import {captureRouterRequestUsage} from './router-request-usage.js'
  * No global/home resources, alternate message model or model loop is installed.
  * The application must durably admit work before calling session.prompt/steer.
  */
-export async function createNightOfficialSession({ctx,store,resolved,agentDir,registry,maxParallelToolCalls,admission,createAudit,settingsManager,context={},beforeRequest,filterContext,requestBusinessInput,compactedWorkRecall,prepareActor,beforeStoreClose,resolveResources,deferResources=false,measurePhase=(_phase,run)=>run()}) {
+export async function createNightOfficialSession({ctx,store,resolved,agentDir,registry,maxParallelToolCalls,admission,createAudit,settingsManager,context={},beforeRequest,filterContext,scopePreflightContext,requestBusinessInput,compactedWorkRecall,prepareActor,beforeStoreClose,resolveResources,deferResources=false,measurePhase=(_phase,run)=>run()}) {
  if(store?.kind!=='pi-native'||!admission||typeof createAudit!=='function')throw new TypeError('Explicit native store and business admission required')
  let resumedInput
  const actorAdmission=Object.fromEntries(['enqueue','has','status','lookupPacket','pending','current'].filter(key=>typeof admission[key]==='function').map(key=>[key,admission[key].bind(admission)]))
@@ -84,6 +84,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   tools.bindContextDelivery(createOfficialToolContextDelivery({session,actor,fence}))
   if(!deferResources){await bridge.refreshResources();await bridge.reloadResources()}
   if(['channel-triage','conversation-router'].includes(store.header.runtimeOwner))background=createBackgroundCompaction({session,store,admission,signal:actor.lifecycle?.signal,commit:()=>durability.commit(),measurePhase,outputReserveTokens:resolved.requestOptions?.maxTokens,getInitialPromptTokens:()=>bridge.estimateInputPromptTokens(),
+   scopePreflightContext:deferRouterTools?scopePreflightContext:undefined,
    onAdopted:(entryId,elapsedMs)=>observeAdoptedPiCompaction(actor,entryId,elapsedMs),
    isHealthy:()=>!failure&&!durability.failure&&!durability.requestFailure&&!bridge.policyFailure&&!imageBudget?.failure,
    // The next agent_start clears a prior per-request rejection. It must not
@@ -115,7 +116,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
     const claimContent=''
     // 显式续办包含单独的 checkpoint 领取，不跨此控制边界采用旧候选。
     background?.invalidate()
-    await background?.beforeInput([...supplements,{content:claimContent},{content}])
+    await background?.beforeInput([...supplements,{content:claimContent},{content}],packet)
     tools.beginTurn()
     await bridge.refreshResources();await bridge.reloadResources()
     const proof=await beforeStart()

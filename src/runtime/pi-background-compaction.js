@@ -1,6 +1,7 @@
 import {estimateTokens} from '@earendil-works/pi-coding-agent'
 import {getCurrentSystemMessage,toToolDeclaration} from '@earendil-works/pi-ai'
 import {officialConversationContextBudget} from './pi-official-settings.js'
+import {estimateProviderInput} from './pi-provider-request.js'
 
 const conversationStateSection='night_'+Buffer.from('conversation-state').toString('hex')
 // Pi's appendCompaction checkpoints the effective system message. Only the
@@ -10,8 +11,8 @@ const isConversationStatePatch=message=>message.role==='system'&&message.content
 
 /** Disposable native Pi snapshots never own business effects. Adoption appends
  * an official compaction and commits it before admitting another model turn. */
-export function createBackgroundCompaction({session,store,admission,compact,commit,signal,isHealthy=()=>true,isInputHealthy=isHealthy,measurePhase=(_phase,run)=>run(),onError=()=>{},onAdopted=()=>{},outputReserveTokens,getInitialPromptTokens=()=>0}) {
- let candidate,adopting,closed=false,timer,lastAttempt,preflight,initialPromptTokens=0
+export function createBackgroundCompaction({session,store,admission,compact,commit,signal,isHealthy=()=>true,isInputHealthy=isHealthy,measurePhase=(_phase,run)=>run(),onError=()=>{},onAdopted=()=>{},outputReserveTokens,getInitialPromptTokens=()=>0,scopePreflightContext}) {
+ let candidate,adopting,closed=false,timer,lastAttempt,preflight
  const running=new Set()
  const settingsKey=()=>JSON.stringify({model:session.model,thinking:session.thinkingLevel,tools:session.getActiveToolNames(),prompt:session.systemPrompt,settings:session.settingsManager?.getSettings()})
  const canAdopt=()=>!closed&&!signal?.aborted&&isHealthy()&&session.isIdle&&!session.pendingMessageCount&&!session.isRetrying&&!admission.paused
@@ -41,46 +42,53 @@ export function createBackgroundCompaction({session,store,admission,compact,comm
  }
  const budgetFor=()=>officialConversationContextBudget(session.model,'CONVERSATION',{outputReserveTokens})
  const assertLive=()=>{signal?.throwIfAborted();if(closed||!isInputHealthy())throw Object.assign(new Error('Compaction owner unavailable'),{code:'PI_OFFICIAL_ACTOR_NOT_LIVE'})}
- const fixedTokens=(messages=session.sessionManager.buildSessionProjection().messages)=>{
+ const systemFor=messages=>{
   const system=getCurrentSystemMessage(messages)??{role:'system',content:session.systemPrompt??'',timestamp:0}
-  return estimateTokens({...system,toolsAdded:session.agent?.state.tools.map(toToolDeclaration)??system.toolsAdded})+initialPromptTokens
+  return {...system,toolsAdded:session.agent?.state.tools.map(toToolDeclaration)??system.toolsAdded}
  }
- const projectedTokens=()=>{
-  const messages=session.sessionManager.buildSessionProjection().messages
-  return fixedTokens(messages)+messages.reduce((sum,message)=>sum+(message.role==='system'?0:estimateTokens(message)),0)
- }
- const beforeInput=async packet=>{
+ const beforeInput=async (packet,scopePacket=Array.isArray(packet)?undefined:packet)=>{
   if(!packet)invalidate()
   if(adopting)await adopting
   if(preflight)await preflight
   assertLive()
   if(!packet)return
-  if(!session.sessionManager.buildSessionProjection().messages.some(message=>message.role==='system'))initialPromptTokens=await getInitialPromptTokens()
-  else initialPromptTokens=0
-  if(preflight)await preflight
+  const scoped=!!scopePreflightContext&&typeof scopePacket?.source?.conversationId==='string'
+  const projection=()=>{
+   const messages=session.sessionManager.buildSessionProjection().messages
+   return scoped?scopePreflightContext(messages,scopePacket):messages
+  }
+  let messages=projection()
+  const initialPromptTokens=messages.some(message=>message.role==='system')?0:await getInitialPromptTokens()
+  if(preflight){await preflight;messages=projection()}
   assertLive()
   const packets=Array.isArray(packet)?packet:[packet],budget=budgetFor()
-  const incoming=packets.reduce((sum,input)=>sum+estimateTokens({role:'user',content:input.content,timestamp:Date.now()}),0)
+  const inputs=packets.map(input=>({role:'user',content:input.content,timestamp:Date.now()}))
+  const estimate=rows=>scoped?estimateProviderInput({messages:rows}):rows.reduce((sum,message)=>sum+estimateTokens(message),0)
+  const fixedAndIncoming=()=>estimate([systemFor(messages),...inputs])+initialPromptTokens
+  const plannedTokens=()=>estimate([systemFor(messages),...messages.filter(message=>message.role!=='system'),...inputs])+initialPromptTokens
   const available=budget.budgetTokens-budget.outputHeadroomTokens
   const tooLarge=()=>Object.assign(new Error('Message exceeds the available model context; pending input retained'),{code:'PI_CONTEXT_INPUT_TOO_LARGE'})
-  if(fixedTokens()+incoming>available)throw tooLarge()
+  if(fixedAndIncoming()>available)throw tooLarge()
   // 正在运行的 steer 也必须检查单包；压缩只能在 Pi 空闲时进行。
   if(!session.isIdle)return
-  const current=Math.max(session.getContextUsage()?.tokens??0,projectedTokens())
-  if(current+incoming>budget.foregroundTokens){
+  const current=scoped?plannedTokens():Math.max((session.getContextUsage()?.tokens??0)+estimate(inputs),plannedTokens())
+  if(current>budget.foregroundTokens){
    preflight=(async()=>{
     const attempt=candidate
     if(attempt&&canAdopt()&&compatible(attempt.base)){
      await attempt.work
      assertLive()
      if(!session.isIdle)return
-     if(await adopt(attempt,true)&&projectedTokens()+incoming<=available)return
+     if(await adopt(attempt,true)){
+      messages=projection()
+      if(plannedTokens()<=available)return
+     }
     }
     invalidate()
     const settings=session.settingsManager,model=session.model,key=`${model.provider}/${model.id}`
     const previous=settings.getCompactionSettings(model).keepRecentTokens
     // 固定提示及新输入不可压缩；剩余额度由近期历史和摘要共享。
-    const keepRecentTokens=Math.min(previous,Math.floor((available-fixedTokens()-incoming)/2))
+    const keepRecentTokens=Math.min(previous,Math.floor((available-fixedAndIncoming())/2))
     settings.applyOverrides({compaction:{modelOverrides:{[key]:{keepRecentTokens}}}})
     try{await session.compact()}
     catch(error){
@@ -93,8 +101,9 @@ export function createBackgroundCompaction({session,store,admission,compact,comm
     assertLive();await commit()
    })()
    try{await preflight}finally{preflight=undefined}
+   messages=projection()
   }
-  if(projectedTokens()+incoming>available)throw tooLarge()
+  if(plannedTokens()>available)throw tooLarge()
  }
  async function adopt(attempt,forInput=false){
   if(candidate!==attempt||!attempt.result||!(forInput?canAdopt():idle()))return false
