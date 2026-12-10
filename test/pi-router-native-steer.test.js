@@ -4,7 +4,7 @@ import {GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
 import {channelMessage,eventually,requestEnvelope,requestText,requestTools,residentRouterHost} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
-test('Router steers the waiting messages together before the previous request has finished',{timeout:nativeTestTimeout(40000)},async t=>{
+test('Router offers each waiting message after native admission without waiting for the previous reply',{timeout:nativeTestTimeout(40000)},async t=>{
  const first=Promise.withResolvers(), finish=Promise.withResolvers(), collect=Promise.withResolvers(), allowCollect=Promise.withResolvers()
  const second=Promise.withResolvers(), finishSecond=Promise.withResolvers()
  t.after(()=>{finish.resolve();finishSecond.resolve();allowCollect.resolve()})
@@ -53,16 +53,16 @@ test('Router steers the waiting messages together before the previous request ha
  await eventually(()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages(),'next steer after the previous steer was admitted')
  finishSecond.resolve()
  await h.service.whenIdle()
- assert.deepEqual(seen,[['steer-first'],['steer-second','steer-third'],['steer-fourth']])
+ assert.deepEqual(seen,[['steer-first'],['steer-second'],['steer-third'],['steer-fourth']])
  const events=await h.query('router.inbox',{conversationId:scope,limit:10})
  assert.equal(events.length,0)
  assert.equal(h.sent.length,1)
 })
 
-for(const length of [16,20,21,31])test(`backlog (${length}) steers at most 20 and leaves overflow for normal delivery`,{timeout:nativeTestTimeout(65000)},async t=>{
+for(const length of [16,20,21,31])test(`backlog (${length}) delivers each queued message separately in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
  const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
  const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
- const groups=[names.slice(0,20),names.slice(20)].filter(ids=>ids.length)
+ const groups=names.map(id=>[id])
  const gates=new Map(groups.map(ids=>[ids[0],{received:Promise.withResolvers(),release:Promise.withResolvers()}]))
  t.after(()=>{firstRelease.resolve();queryGate.resolve();for(const {release}of gates.values())release.resolve()})
  let seen=[],closeGate=true
@@ -88,7 +88,7 @@ for(const length of [16,20,21,31])test(`backlog (${length}) steers at most 20 an
  for(const [i,group]of groups.entries()){
   const gate=gates.get(group[0])
   assert.deepEqual(await gate.received.promise,group)
-  try{if(i===0&&groups.length>1){await new Promise(resolve=>setTimeout(resolve,120));assert.equal(Boolean(hasQueued()),false)}}
+  try{if(i+1<groups.length)await eventually(hasQueued,'next message queued before current result')}
   finally{gate.release.resolve()}
  }
  await h.service.whenIdle()
