@@ -8,21 +8,30 @@ export function piJournalFilename(id) {
   return digest(id) + '.pi.jsonl'
 }
 
+export function* piJournalLines(bytes) {
+  const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const decoder = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true})
+  const decode = value => {
+    try { return decoder.decode(value) }
+    catch { throw failure('PI_SESSION_JOURNAL_CORRUPT') }
+  }
+  let start=0
+  for(let end; (end=input.indexOf(10,start))!==-1; start=end+1) {
+    yield {raw:decode(input.subarray(start,end)),offset:end+1}
+  }
+  if(start<input.length)decode(input.subarray(start))
+}
+
 /** Decode the exact bytes used by both live persistence and offline evidence.
  * Live readers may observe a torn final batch; offline proofs require the whole
  * physical file to be committed. Neither mode repairs or discards evidence.
  */
 export function decodePiJournal(bytes, id, {codec, requireComplete = false} = {}) {
-  let text
-  try { text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes) }
-  catch { throw failure('PI_SESSION_JOURNAL_CORRUPT') }
-  let offset=0, committedBytes=0, committedCount=0, header, previousCommit=null, batch=[], auditCount=0
+  let committedBytes=0, committedCount=0, header, previousCommit=null, batch=[], auditCount=0
   const entries=[], seen=new Set()
-  for (let start=0,end; (end=text.indexOf('\n',start))!==-1; start=end+1) {
-    const raw=text.slice(start,end)
+  for (const {raw,offset} of piJournalLines(bytes)) {
     let entry
     try { entry=JSON.parse(raw) } catch { throw failure('PI_SESSION_JOURNAL_CORRUPT') }
-    offset+=Buffer.byteLength(raw)+1
     if (!header) {
       if (entry?.type!=='session'||entry.version!==3||entry.id!==id) throw failure('PI_SESSION_FORMAT_UNSUPPORTED')
       header=entry;continue
