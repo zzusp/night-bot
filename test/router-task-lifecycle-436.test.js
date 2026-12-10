@@ -258,9 +258,9 @@ test('due-task reminders skip running tasks and leaves unclassified completions 
  assert.deepEqual((await f.page(await f.tick(now+4*hour))).tasks.map(row=>row.taskId),['unresolved'])
 })
 
-test('Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
+for(const control of [false,true])test((control?'Control applies Router decisions: ':'')+'Router closes an internal investigation with its actual result without closing or delivering the parent',{timeout:40000},async t=>{
  const {residentRouterHost,channelMessage,requestEnvelope,requestTools}=await import('./fixtures/resident-router-host.js')
- let internalReceipt=false, explicitSource, finalCompletionId
+ let internalReceipt=false, explicitSource, finalCompletionId, confirmStep=0, controlId, deliveredAt
  const planned=new Set()
  const h=await residentRouterHost(t,body=>{
   const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(message=>message.role==='assistant')?.tool_calls?.at(-1)?.function?.name:null
@@ -282,8 +282,8 @@ test('Router closes an internal investigation with its actual result without clo
   if(event.kind==='task.completed'&&['internal','linked-internal'].includes(event.taskId)){
    assert.equal(event.suppressChannelOutcome,true)
    internalReceipt=true
-   if(event.taskId==='linked-internal'&&!last)return {tool:'resident_task_close',args:{
-    eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
+   if(event.taskId==='linked-internal'&&!last)return {tool:control?'resident_delegate':'resident_task_close',args:{
+    ...control?{kind:'close'}:{},eventId:event.id,taskId:event.taskId,reason:'Internal review result received; no work remains in this subtask.'}}
   }
   if(event.kind==='task.completed'&&event.taskId==='explicit'&&!last)return {tool:'resident_router_reply',args:{
    operationId:'explicit-stage',sourceId:explicitSource.sourceId,messageVersion:explicitSource.messageVersion,
@@ -297,6 +297,21 @@ test('Router closes an internal investigation with its actual result without clo
    assert.ok(!delivery.parameters.required.includes('completionCommandId'))
    assert.match(close.description,/提醒和复查都可用于定位原任务，先查实当前状态再决定关闭/)
    assert.deepEqual(close.parameters.required,['eventId','taskId','reason'])
+  }
+  if(control&&event.source?.messageId==='accept-final'){
+   const args={kind:'delivered',taskId:'explicit',eventId:event.id}
+   if(confirmStep++===0)return {tool:'resident_delegate',args:{...args,completionCommandId:'wrong-completion'}}
+   if(confirmStep===2)return {tool:'resident_delegate',args:{...args,completionCommandId:finalCompletionId}}
+   const result=JSON.parse(body.messages.at(-1).content)
+   if(confirmStep===3){
+    controlId=result.lookupSessionId
+    deliveredAt=result.result.result.task.completion.goalDeliveredAt
+    assert.ok(controlId&&deliveredAt,JSON.stringify(result))
+    return {tool:'resident_delegate',args:{...args,lookupSessionId:controlId,completionCommandId:finalCompletionId}}
+   }
+   assert.equal(result.lookupSessionId,controlId)
+   assert.equal(result.result.result.task.completion.goalDeliveredAt,deliveredAt)
+   return {tool:'resident_router_settle',args:{operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   }
   if(event.source?.messageId==='accept-final'&&!last)return {tool:'resident_task_delivered',args:{
    taskId:'explicit',eventId:event.id,completionCommandId:finalCompletionId}}
@@ -347,6 +362,13 @@ test('Router closes an internal investigation with its actual result without clo
  await h.receive(channelMessage('accept-final',{text:'我已验收当前调查结果，确认交付。'}))
  await h.service.whenIdle()
  assert.ok((await h.query('task.get',{taskId:'explicit'})).completion.goalDeliveredAt)
+ if(control){
+  const calls=h.results.filter(row=>row.name==='resident_delegate')
+  assert.equal(calls.length,4)
+  assert.equal(calls.filter(row=>row.result.isError).length,1)
+  assert.match(JSON.stringify(calls.find(row=>row.result.isError).result),/ROUTER_TASK_DELIVERY_STALE/)
+  assert.equal((await h.query('task.get',{taskId:'explicit'})).completion.commandId,finalCompletionId)
+ }
  assert.equal(h.sent.length,1,'confirmation does not resend the stage update or invent a delivery')
 })
 
