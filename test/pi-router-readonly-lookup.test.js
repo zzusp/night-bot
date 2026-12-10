@@ -1341,6 +1341,8 @@ test('native Router compaction restores roles, contact index and exact-scope wor
  assert.equal(reads,0)
  assert.ok(samples[0].prompt.includes(contact),'first Router request includes the contact index')
  assert.match(samples[0].prompt,/称呼、@谁、找谁协作/)
+ assert.match(samples[0].prompt,/共享记忆里已经有这条，画像缺这一点也照样补/)
+ assert.match(samples[0].prompt,/不用共享记忆替代/)
  assert.equal(samples.filter(sample=>sample.prompt.includes(contact)).length,1,'normal requests do not keep injecting the index')
  const conversationId=h.host.ctx.channels.identity(channelMessage('register')).sessionId
  for(const [taskId,scope] of [['compaction-work-local',conversationId],['compaction-work-other','foreign-compaction-room']]){
