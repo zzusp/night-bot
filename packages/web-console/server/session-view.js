@@ -155,6 +155,8 @@ const toolOutputs = {
 }
 
 function toolInput(name, args, identity) {
+  const background = name==='resident_lookup'&&args?.background!==undefined ? specializedToolInput(name,args,identity) : null
+  if(background)return background
   const resident = residentRouterActivityInput(name,args,identity) ?? residentMemoryToolInput(name,args,identity) ?? residentTaskToolInput(name,args,identity)
   if (resident) return resident
   if (isResidentRouterActivity(name)) return {toolName:name,text:'此调用缺少可核对的参数；未展示私有内容。',redacted:true}
@@ -279,10 +281,10 @@ function toolOutput(call, message, identity, entry) {
   if (identity.taskId && taskTextTools.has(name)) {
     return {toolName: name, text: text || '工具已返回，未包含文字正文。', redacted: state.hidden, ...!text?{detailState:state.hidden?'withheld':'empty'}:{}}
   }
-  if (name==='resident_task_lookup_async'&&text.length<=65536) {
+  if ((name==='resident_task_lookup_async'||call.backgroundLookup)&&text.length<=65536) {
     let raw
     try {raw=JSON.parse(text)} catch {}
-    const specialized=specializedToolOutput(name,raw,identity)
+    const specialized=specializedToolOutput(name,raw,identity,call.backgroundLookup)
     if(specialized)return specialized
   }
   if (isResidentRouterActivity(name)) {
@@ -564,7 +566,7 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
           // 厂商 ID 可跨轮重用；未配对的重复 ID 不能猜测归属。
           const selected = toolInput(block.name, block.arguments, scope)
           const resultText = businessResultText(block.name, selected.text)
-          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(executionActivity?{entryId:entry.id}:{}), ...(block.name==='resident_router_settle'?{publicInput:selected.text,settlementEvents:residentRouterSettleDetails(block.arguments,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
+          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(block.name==='resident_lookup'&&block.arguments?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(block.name==='resident_router_settle'?{publicInput:selected.text,settlementEvents:residentRouterSettleDetails(block.arguments,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
           add(entry, 'call-' + index + '-' + blockIndex, 'tool', selected.text, {kind: 'tool-call', toolName: selected.toolName, ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), callId, status: 'result-unrecorded'}, message)
           const args = block.arguments
           if (editReceipts && block.name === 'edit' && entry.type === 'message' && entry.message?.role === 'assistant'
