@@ -476,7 +476,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     ORDER BY json_extract(body,'$.arrangementRevision') DESC LIMIT 1`)
   const reviewHoldId=row=>row?.deliveryHold?.handoffId??(row?.sharedHold?'shared:'+hash(row.sharedHold):undefined)
   function heldSource(row){
-    if(row?.state!=='pending'||row.kind!=='source.message'||!reviewHoldId(row))return
+    if(row?.state!=='pending'||row.kind!=='source.message'||!reviewHoldId(row)||typeof row.sourceId!=='string'||!row.sourceId.trim())return
     const source=read('sources',row.sourceId,true)
     if(source?.groupId===row.conversationId&&source.version===row.messageVersion&&source.channel!=='internal'
       &&!source.retracted&&!source.authorizationRevoked&&!source.triageHold&&!source.archiveRestoreHold&&latest(source))return source
