@@ -454,7 +454,7 @@ for(const relation of ['reference','supplement'])test(`Router links a verified s
 for(const live of [false,true])test('temporary conversation delegates to the same '+(live?'running':'stopped')+' Work',{timeout:nativeTestTimeout(65000)},async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- const workId='temporary-delegate-work',note='Use verified fixture record R-7'
+ const workId='temporary-delegate-work',note='Use verified fixture record R-7',extra='Add verified fixture record R-8'
  let workSession,workRuns=0,lookup,controlPackets=0
  const h=await residentRouterHost(t,async body=>{
    const names=requestTools(body),last=lastTool(body)
@@ -464,7 +464,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
      if(last==='task_peer_send')return {text:'Handoff accepted.'}
      controlPackets++
      assert.equal(control.taskId,workId)
-     assert.equal(control.text,note)
+     assert.equal(control.text,controlPackets===1?note:extra)
      return live?{toolBatch:[call('task_peer_send',control),call('task_peer_send',control)]}:call('task_peer_send',control)
    }
    if(names.includes('task_result')){
@@ -478,8 +478,8 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
        entered.resolve();await release.promise
        return call('read',{path:'work/missing-fixture.txt'})
      }
-     assert.ok(requestText(body).some(text=>text.includes(note)))
-     return call('task_result',{decision:{action:'complete',summary:'Original Work consumed R-7',evidence:[],limitations:[]}})
+     assert.ok(requestText(body).some(text=>text.includes(workRuns===3?extra:note)))
+     return call('task_result',{decision:{action:'complete',summary:workRuns===3?'Original Work consumed R-8':'Original Work consumed R-7',evidence:[],limitations:[]}})
    }
    const batch=requestEnvelope(body,'Router 请求：')
    if(!batch||last==='resident_router_settle')return {text:'Done.'}
@@ -490,7 +490,8 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
      return call('resident_task_plan',{operationId:'temporarily-delegate-start',sourceId:source.sourceId,messageVersion:source.version,
        tasks:[{taskId:workId,title:'Verify a fixture record',objective:'Verify R-7',requirements:[],handoff:'Check the existing evidence.'}],dependencies:[]})
    }
-   if(last==='resident_lookup'||last==='resident_delegate')return settle(batch)
+   if(last==='resident_lookup'||last==='resident_delegate'||last==='task_peer_send')return settle(batch)
+   if(source.messageId==='temporary-delegate-append')return call('task_peer_send',{taskId:lookup,messageId:'append-r8',text:extra})
    if(source.messageId==='temporary-delegate-read')return call('resident_lookup',{lookupSessionId:lookup})
    return call('resident_delegate',{taskId:workId,kind:live?'note':'resume',instruction:note})
  },{config:{globalRouter:true},strictModelDecisions:true})
@@ -522,4 +523,13 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  assert.equal(h.results.filter(row=>row.name==='resident_delegate').length,1)
  assert.equal(h.sent.length,0)
  if(live)assert.equal(after.leaseEpoch,before.leaseEpoch)
+ await h.receive(channelMessage('temporary-delegate-append',room))
+ await h.service.whenIdle()
+ const appended=await h.query('task.get',{taskId:workId})
+ assert.equal(appended.sessionId,before.sessionId)
+ assert.equal(appended.completion.summary,'Original Work consumed R-8')
+ assert.equal(controlPackets,2)
+ assert.equal(workRuns,3)
+ const control=h.host.ctx.agents.get('control-'+lookup).piSession.sessionManager.getEntries()
+ assert.equal(control.filter(row=>row.customType==='night.business-input'&&row.details?.source?.kind==='router-control').length,2)
 })

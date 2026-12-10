@@ -1759,8 +1759,9 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
     query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),readLookup,
-    dispatchTemporaryWork:({conversationId,generation,taskId,lookupSessionId,operationId,instruction})=>
-      hostScheduler(()=>readonlyLookups.dispatch('router:'+conversationId,{taskId,lookupSessionId},{taskId,instruction,operationId},async()=>{
+    dispatchTemporaryWork:({conversationId,generation,taskId:requestedTaskId,lookupSessionId,operationId,instruction})=>
+      hostScheduler(()=>readonlyLookups.dispatch('router:'+conversationId,{...requestedTaskId?{taskId:requestedTaskId}:{},lookupSessionId},
+        {taskId:requestedTaskId,instruction,operationId},async taskId=>{
         const task=await requireTask(taskId)
         if(await workScope(task)!==conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
         const source=await query('source.get',{sourceId:outcomeOriginId(task)})

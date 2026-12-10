@@ -297,7 +297,11 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
  }
  return {
   read:(kind,args)=>runRead(()=>query(kind,args)),
-  dispatch:(scope,args,prepared,act)=>conversations.turn(scope,args,({sessionId})=>control.deliver(sessionId,prepared,act)),
+  dispatch:(scope,args,prepared,act)=>conversations.turn(scope,args,({sessionId})=>{
+   const taskId=prepared.taskId??control.target(sessionId)
+   if(!taskId)fail('CONTROL_SESSION_UNAVAILABLE')
+   return control.deliver(sessionId,{...prepared,taskId},()=>act(taskId))
+  },{requireExisting:prepared.taskId===undefined}),
   discuss:(scope,args,read)=>conversations.turn(scope,args,({selection,focus,earlierFocus})=>runRead(async signal=>{
    const records=await read(selection)
    if(!focus)return records

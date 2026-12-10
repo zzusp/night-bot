@@ -20,12 +20,13 @@ export function createLookupConversations({idleMs=5*60_000,now=Date.now,setTimer
  }
  let closed=false,closing
  const error=code=>Object.assign(new Error(code),{code})
- function turn(scope,{lookupSessionId,focus,...selection},run){
+ function turn(scope,{lookupSessionId,focus,...selection},run,{requireExisting=false}={}){
   if(closed)return Promise.reject(error('ROUTER_LOOKUP_CLOSED'))
   let session=sessions.get(lookupSessionId)
   if(session&&session.scope===scope&&!session.active&&session.expiresAt<=now())discard(session)
   if(session?.scope!==scope||!sessions.has(lookupSessionId))session=undefined
   if(!session){
+   if(requireExisting)return Promise.reject(error('CONTROL_SESSION_UNAVAILABLE'))
    session={id:randomUUID(),scope,active:0,tail:Promise.resolve(),selection:{},focuses:[]}
    sessions.set(session.id,session)
   }

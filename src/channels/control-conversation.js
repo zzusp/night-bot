@@ -43,12 +43,18 @@ export function createControlConversations({ctx,models}){
   }
  }
  return {
+  target:id=>sessions.get(id)?.taskId,
   deliver(id,{taskId,instruction:note,operationId},act){
    return agents.withoutInitiator(()=>ctx.get('tools').withoutPermissionExecution(async()=>{
     const row=sessions.get(id)??await open(id)
     const messageId=createHash('sha256').update(operationId).digest('hex')
-    if(row.receipts.has(messageId))return row.receipts.get(messageId)
     const args={taskId,messageId,text:note??'Continue the original task.'}
+    const prior=row.receipts.get(messageId)
+    if(prior){
+     if(!isDeepStrictEqual(args,prior.args))throw fail('CONTROL_MESSAGE_CONFLICT')
+     return prior.receipt
+    }
+    if(row.taskId&&row.taskId!==taskId)throw fail('CONTROL_PEER_TARGET_MISMATCH')
     const packet={id:'control-request:'+messageId,source:{kind:'router-control'},content:[{type:'text',text:'Control request:'+JSON.stringify(args)}]}
     const request={packet,args,act}
     row.request=request
@@ -61,7 +67,8 @@ export function createControlConversations({ctx,models}){
     finally{row.request=undefined}
     if(request.receipt){
      const receipt=await request.receipt
-     row.receipts.set(messageId,receipt)
+     row.taskId=taskId
+     row.receipts.set(messageId,{args,receipt})
      return receipt
     }
     throw failure??fail('CONTROL_HANDOFF_NOT_SENT')

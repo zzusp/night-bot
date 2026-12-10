@@ -542,13 +542,18 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     ...routerMemoryReconciliation(agentCtx,binding,{query,current,currentEvents}),
     ...externalProgress?externalProgressTools({service:externalProgress,conversationId,generation,query,command,current,currentEvents}):[],
     ...routerSelfCheckTools({binding,currentEvents,startLookup:startSelfCheck,query,command}),
-    ...binding.global&&dispatchTemporaryWork?[{name:'resident_delegate',description:'Delegate a next action for an existing task to the temporary execution conversation. Resume keeps the original Work. A note goes into the running session, or wakes that same task if idle. The returned receipt is admission, not completion. Reuse lookupSessionId to continue the same temporary conversation.',parameters:{type:'object',additionalProperties:false,required:['kind','taskId'],properties:{kind:{enum:['resume','note']},taskId:string,lookupSessionId:lookupConversationParameters.properties.lookupSessionId,instruction:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH}}},execute:async({kind,taskId,lookupSessionId,instruction},exec)=>{
+    ...binding.global&&dispatchTemporaryWork?[{name:'task_peer_send',description:'Send an additional internal instruction to the same Control session. Use the controlSessionId returned by resident_delegate as taskId. Reuse the same messageId when retrying the same handoff. The receipt confirms admission, not Work completion.',parameters:{type:'object',additionalProperties:false,required:['taskId','messageId','text'],properties:{taskId:lookupConversationParameters.properties.lookupSessionId,messageId:{type:'string',minLength:1,maxLength:128},text:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH}}},execute:async({taskId:lookupSessionId,messageId,text},exec)=>{
+      await current(exec)
+      const receipt=await dispatchTemporaryWork({conversationId,generation,lookupSessionId,instruction:text,
+        operationId:residentOperationId(conversationId,JSON.stringify(['control-peer',lookupSessionId,messageId]))})
+      return {...receipt,controlSessionId:receipt.lookupSessionId,result:routerTaskReceipt(receipt.result,{continuation:true})}
+    }},{name:'resident_delegate',description:'Delegate a next action for an existing task to the temporary execution conversation. Resume keeps the original Work. A note goes into the running session, or wakes that same task if idle. The returned receipt is admission, not completion. Reuse lookupSessionId to continue the same temporary conversation.',parameters:{type:'object',additionalProperties:false,required:['kind','taskId'],properties:{kind:{enum:['resume','note']},taskId:string,lookupSessionId:lookupConversationParameters.properties.lookupSessionId,instruction:{type:'string',minLength:1,maxLength:MAX_ROUTER_HANDOFF_LENGTH}}},execute:async({kind,taskId,lookupSessionId,instruction},exec)=>{
       await current(exec)
       const packets=(await exec.agent.admission.current())?.messages??[]
       if(kind==='note'&&!instruction)fail('ROUTER_HANDOFF_REQUIRED')
       const receipt=await dispatchTemporaryWork({conversationId,generation,taskId,lookupSessionId,instruction,
         operationId:residentOperationId(conversationId,JSON.stringify(['delegate-work',taskId,kind,instruction,packets.map(row=>row.id)]))})
-      return {...receipt,result:routerTaskReceipt(receipt.result,{continuation:true})}
+      return {...receipt,controlSessionId:receipt.lookupSessionId,result:routerTaskReceipt(receipt.result,{continuation:true})}
     }}]:[],
     ...discussLookup?[{name:'resident_lookup',description:lookupConversationDescription+' Use inbox (Router) for cross-channel received records, and reply (Router) for stored sent text and delivery receipts. Missing receipt is not proof of non-delivery.',parameters:{...lookupConversationParameters,properties:{...lookupConversationParameters.properties,reply:recordedReplyParameters,...binding.global?{inbox:recordedInboxParameters}:{}}},isConcurrencySafe:()=>true,execute:async(args,exec)=>{
       await current(exec)

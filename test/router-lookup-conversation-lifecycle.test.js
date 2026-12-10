@@ -12,9 +12,11 @@ test('a lookup keeps context within the same scope and refreshes five minutes on
   const resumed=await conversations.turn('scope-a',{lookupSessionId:a.lookupSessionId},read)
   assert.deepEqual(resumed,a)
   const unrelated=await conversations.turn('scope-b',{lookupSessionId:a.lookupSessionId},read)
+  await assert.rejects(conversations.turn('scope-b',{lookupSessionId:a.lookupSessionId},read,{requireExisting:true}),{code:'CONTROL_SESSION_UNAVAILABLE'})
   assert.notEqual(unrelated.lookupSessionId,a.lookupSessionId)
   assert.equal(unrelated.result,null)
   time=599_999
+  await assert.rejects(conversations.turn('scope-a',{lookupSessionId:a.lookupSessionId},read,{requireExisting:true}),{code:'CONTROL_SESSION_UNAVAILABLE'})
   const fresh=await conversations.turn('scope-a',{lookupSessionId:a.lookupSessionId},read)
   assert.notEqual(fresh.lookupSessionId,a.lookupSessionId)
   assert.equal(fresh.result,null)
