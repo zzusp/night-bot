@@ -7,10 +7,14 @@ const fail=code=>{throw Object.assign(new Error(code),{code})}
 /** Resolve a tool's actual official assistant branch, never the mutable owner
  * binding or a latest-message projection. */
 export function taskToolInputOrigin(manager,{callId,name,args,taskId,sessionId,atEntryId}){
- const branch=manager.getBranch(atEntryId),assistant=branch.findLast(entry=>entry.type==='message'&&entry.message.role==='assistant')
- const calls=assistant?.message.content.filter(block=>block.type==='toolCall'&&block.id===callId&&block.name===name)
+ const branch=manager.getBranch(atEntryId)
+ const index=branch.findLastIndex(entry=>entry.type==='message'&&entry.message.role==='assistant')
+ return originOnBranch(branch,index,{callId,name,args,taskId,sessionId})
+}
+function originOnBranch(branch,index,{callId,name,args,taskId,sessionId}){
+ const assistant=branch[index],calls=assistant?.message.content.filter(block=>block.type==='toolCall'&&block.id===callId&&block.name===name)
  if(calls?.length!==1||!isDeepStrictEqual(calls[0].arguments,args))fail('TASK_EFFECT_CALL_AMBIGUOUS')
- const callBranch=manager.getBranch(assistant.id)
+ const callBranch=index===branch.length-1?branch:branch.slice(0,index+1)
  const input=callBranch.findLast(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='task-input')
  if(!input||Object.keys(input.details).length!==2)fail('TASK_EFFECT_ORIGIN_INPUT_REQUIRED')
  const binding=taskEffectBinding(input.details.source.taskSession)
@@ -23,17 +27,31 @@ export function taskToolInputOrigin(manager,{callId,name,args,taskId,sessionId,a
 
 /** Resolve a persisted Night v1/v2 attempt against its exact official call.
  * v1 is read without rewriting its receipts or manufacturing an identity. */
-export function taskEffectIntentOrigin(manager,intent,{taskId,sessionId}){
+const isEffectIntent=entry=>entry.type==='custom'&&entry.customType==='night.audit'&&entry.data.domain==='task'&&entry.data.kind==='effect-intent'
+export function taskEffectIntentLookup(manager,identity){
+ const entries=new Map()
+ for(const entry of manager.getEntries())if(isEffectIntent(entry)){
+  const key=entry.data.payload.key, matches=entries.get(key)
+  if(matches)matches.push(entry);else entries.set(key,[entry])
+ }
+ return intent=>resolveEffectIntent(manager,intent,identity,entries.get(intent.key)??[])
+}
+export function taskEffectIntentOrigin(manager,intent,identity){
+ return taskEffectIntentLookup(manager,identity)(intent)
+}
+function resolveEffectIntent(manager,intent,{taskId,sessionId},matches){
  if(intent.version!==undefined&&intent.version!==2)fail('TASK_EFFECT_AUDIT_INVALID')
- const matches=manager.getEntries().filter(entry=>entry.type==='custom'&&entry.customType==='night.audit'&&entry.data.domain==='task'&&entry.data.kind==='effect-intent'&&entry.data.payload.key===intent.key)
  if(matches.length!==1)fail('TASK_EFFECT_INTENT_AMBIGUOUS')
  const entry=matches[0]
  if(!isDeepStrictEqual(entry.data.payload,Object.fromEntries(Object.keys(entry.data.payload).map(key=>[key,intent[key]]))))fail('TASK_EFFECT_AUDIT_INVALID')
- const branch=manager.getBranch(entry.id),calls=branch.flatMap(row=>row.type==='message'&&row.message.role==='assistant'&&(intent.version!==2||row.id===intent.invocation?.callEntryId)?row.message.content.filter(block=>block.type==='toolCall'&&block.id===intent.callId&&block.name===intent.name).map(block=>({entry:row,block})):[])
+ const branch=manager.getBranch(entry.id)
+ const matchingCalls=(row,index)=>row?.type==='message'&&row.message.role==='assistant'?row.message.content.filter(block=>block.type==='toolCall'&&block.id===intent.callId&&block.name===intent.name).map(block=>({index,block})):[]
+ const index=intent.version===2?branch.findLastIndex(row=>row.id===intent.invocation?.callEntryId):-1
+ const calls=intent.version===2?matchingCalls(branch[index],index):branch.flatMap(matchingCalls)
  // Night v1 keys included the actual input revisions and arguments. Providers
  // may reuse call IDs across turns: validate each official candidate first and
  // require a unique full legacy-key match, never guess the latest call.
- const resolved=calls.map(call=>({call,origin:taskToolInputOrigin(manager,{callId:intent.callId,name:intent.name,args:call.block.arguments,taskId,sessionId,atEntryId:call.entry.id})})).filter(({origin})=>intent.version===2||origin.key===intent.key)
+ const resolved=calls.map(call=>({call,origin:originOnBranch(branch,call.index,{callId:intent.callId,name:intent.name,args:call.block.arguments,taskId,sessionId})})).filter(({origin})=>intent.version===2||origin.key===intent.key)
  if(resolved.length!==1)fail('TASK_EFFECT_CALL_AMBIGUOUS')
  const {call,origin}=resolved[0]
  if(intent.version===2){
@@ -46,9 +64,11 @@ export function taskEffectIntentOrigin(manager,intent,{taskId,sessionId}){
 /** Exact unresolved business intents, attested only after the real owner drain. */
 export function unresolvedTaskInputOrigins(manager,intents,identity){
  const inputs=[]
+ let resolve
  for(const intent of intents.values()){
   if(intent.settled)continue
-  const origin=taskEffectIntentOrigin(manager,intent,identity)
+  resolve??=taskEffectIntentLookup(manager,identity)
+  const origin=resolve(intent)
   inputs.push({intentEntryId:origin.intentEntryId,intentDigest:origin.intentDigest,originBinding:origin.binding})
  }
  return inputs

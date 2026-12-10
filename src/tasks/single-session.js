@@ -2,7 +2,7 @@ import {executionTaskBrief,executionContext,retainExecutionPacket,routerHandoffT
 import {classifyPiFailure} from '../pi-provider-events.js'
 import {traceSourcesMetadata} from '../runtime/pi-agent-observation.js'
 import {finishTaskBusinessInputs} from '../runtime/pi-business-notices.js'
-import {taskToolInputOrigin,unresolvedTaskInputOrigins,taskEffectIntentOrigin} from './input-origin.js'
+import {taskToolInputOrigin,unresolvedTaskInputOrigins,taskEffectIntentLookup} from './input-origin.js'
 import {businessBlockerEvidenceRule,technicalEvidenceRule,communicationGuidanceIndex,communicationGuidanceReadTool,communicationReplyPrinciple,conversationSource} from '../channels/message-safety.js'
 import {preflightPiFileMutation,isPiFileObservationalTool,isPiFileMutationNotStarted,isSharedMemoryPath} from '../pi-file-tool-registration.js'
 import {isNativeSearchObservationalTool} from '../native-tool-fs-search.js'
@@ -122,14 +122,15 @@ export function createSingleTaskSessions({ctx,isCurrent,isOwnerCurrent=isCurrent
       const bindInvocationHistory=actor=>{
         if(historyBound)return
         const origins=new Map(),manager=actor.piSession.sessionManager
+        const resolve=intents.size?taskEffectIntentLookup(manager,binding):undefined
         for(const intent of intents.values()){
-          const origin=taskEffectIntentOrigin(manager,intent,binding)
+          const origin=resolve(intent)
           if(seenInvocations.has(origin.invocationKey))throw fail('TASK_EFFECT_INVOCATION_DUPLICATE')
           seenInvocations.add(origin.invocationKey);origins.set(intent.key,origin)
           if(origin.binding.leaseEpoch===binding.leaseEpoch)currentIntents.add(intent.key)
         }
         for(const row of (stored?.auditEntries??[]).filter(row=>row.data.domain==='task'&&row.data.kind==='effect-reconciled')){
-          const receipt=row.data,payload=receipt.payload,origin=origins.get(payload.key),entry=manager.getEntries().find(entry=>entry.id===row.entryId)
+          const receipt=row.data,payload=receipt.payload,origin=origins.get(payload.key),entry=manager.getEntry(row.entryId)
           if(!origin||!entry||entry.type!=='custom'||entry.customType!=='night.audit'||!isDeepStrictEqual(entry.data,receipt)||!manager.getBranch(entry.id).some(item=>item.id===origin.intentEntryId)||['intentEntryId','intentDigest','callEntryId','inputEntryId','packetId','inputDigest','argumentsDigest'].some(key=>payload[key]!==origin[key])||!isDeepStrictEqual(payload.originBinding,origin.binding))throw fail('TASK_EFFECT_RECONCILIATION_IDENTITY_MISMATCH')
         }
         historyBound=true
