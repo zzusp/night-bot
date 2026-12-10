@@ -203,14 +203,21 @@ export function createNativeDwsObserver({ operations, residentStore, notificatio
     finish(operationId) { pending.get(operationId)?.resolve(); pending.delete(operationId) },
     notificationChanged(notification) {
       const key = `notification:${notification.id}`
-      if (notification.state === 'starting' && !notification.ack && !notification.receipt && notification.payload.audience !== 'operator' && resolveNotificationScope(notification)) {
-        if (!pending.has(key)) pending.set(key, { groupId: notification.payload.conversationId, notification: true, ...Promise.withResolvers() })
+      const scope = notification.state === 'starting' && !notification.ack && !notification.receipt && notification.payload.audience !== 'operator' ? resolveNotificationScope(notification) : undefined
+      if (scope) {
+        if (!pending.has(key)) pending.set(key, { groupId: notification.payload.conversationId, notification: true, scope, ...Promise.withResolvers() })
       } else { pending.get(key)?.resolve(); pending.delete(key) }
     },
     async observe(operation) {
       if (operation?.state !== 'succeeded') return
       await observeStatuses(operation)
       await probe(operation)
+    },
+    waitForOwnSendReceipt(groupId, ingress) {
+      const writes = [...pending.values()].filter(item => item.notification && item.groupId === groupId
+        && item.scope.channelId === ingress.channelId && item.scope.conversationId === ingress.conversationId
+        && item.scope.senderId === ingress.senderId)
+      if (writes.length) return bounded(Promise.all(writes.map(item => item.promise)), ingressWaitMs)
     },
     async beforeIngress(groupId, ingress) {
       const startedAt = Date.now()

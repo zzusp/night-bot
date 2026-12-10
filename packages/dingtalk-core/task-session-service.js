@@ -2687,6 +2687,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const ingress=admission?.deferNotificationIdentity===true?{channelId,conversationId,
       senderId:admission.verifiedSender===true?senderId:undefined}:undefined
     const receiptKey={groupId:identity.sessionId,messageId:identity.envelope.messageId}
+    if(ingress?.senderId&&!isOwnNotification(receiptKey)){
+      const receiptInFlight=nativeDws.waitForOwnSendReceipt?.(receiptKey.groupId,ingress)
+      if(receiptInFlight)await receiptInFlight
+    }
     const owned=ingress?.senderId?isOwnNotification(receiptKey):await ownNotificationAtIngress(receiptKey,ingress)
     if(ingress?.senderId)void nativeDws.beforeIngress(receiptKey.groupId,ingress).catch(()=>{})
     if(owned)return {accepted:false,processing:'ignored',reason:'own-notification',channelType:identity.envelope.type,conversationId:identity.envelope.conversationId}
