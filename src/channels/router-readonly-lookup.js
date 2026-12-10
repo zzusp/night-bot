@@ -1,4 +1,5 @@
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,selfCheckPrompt,selfCheckTaskScope} from './router-self-check.js'
+import {randomUUID} from 'node:crypto'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -273,6 +274,24 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
    ...!policyRefused?{...linkEvidence.length?{linkEvidence}:{},...linkEvidenceTruncated?{linkEvidenceTruncated}:{} }:{}}
  }
  return {
+  read(kind,args){
+   return new Promise((resolve,reject)=>{
+    let error
+    const admitted=!closed&&ordinary.enqueue(randomUUID(),{
+     deadlineAt:now()+timeoutMs,
+     async run(signal){
+      try{
+       signal.throwIfAborted()
+       const value=await query(kind,args)
+       signal.throwIfAborted()
+       return value
+      }catch(reason){error=reason;throw reason}
+     },
+     settle:({status,value})=>status==='completed'?resolve(value):reject(error??Object.assign(new Error(status),{code:status==='timed-out'?'ROUTER_LOOKUP_TIMEOUT':'ROUTER_LOOKUP_INTERRUPTED'})),
+    })
+    if(!admitted)reject(Object.assign(new Error('ROUTER_LOOKUP_CLOSED'),{code:'ROUTER_LOOKUP_CLOSED'}))
+   })
+  },
   submit(args){
    if(closed)return Promise.reject(Object.assign(Error('ROUTER_LOOKUP_CLOSED'),{code:'ROUTER_LOOKUP_CLOSED'}))
    const pending=(async()=>{

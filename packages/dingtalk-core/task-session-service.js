@@ -1,4 +1,4 @@
-import {peerWaitReceiptId} from '../../src/tasks/peer-work.js'
+import {peerWaitReceiptId,sameCollaboration} from '../../src/tasks/peer-work.js'
 import {routerPreexecutionFailure} from '../../src/runtime/router-preexecution-proof.js'
 import {createExternalProgressJobs} from '../../src/channels/router-external-progress.js'
 import {createWorkLearningQueue,workLearningCandidate} from '../../src/memory/work-learning.js'
@@ -1368,6 +1368,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     notify:undefined})
   const lookupTimezone=groupId=>residentStore.getGroup(groupId)?.timezone??legacy.getAgentConfig().timezone??Intl.DateTimeFormat().resolvedOptions().timeZone
   readonlyLookups=createRouterReadonlyLookups({ctx,query,command,timezone:lookupTimezone,models:()=>roleModels('router'),selfCheckBatchMs:config.selfCheckBatchMs,schedule:(groupId,options)=>kickGroup(groupId,config.globalRouter===true?options:undefined)})
+  const readLookup=(kind,args)=>hostScheduler(()=>readonlyLookups.read(kind,args))
   const dailyReviewEnabled=()=>!closed&&config.globalRouter===true&&reflection&&reflection.config?.enabled!==false
   const workLearning=createWorkLearningQueue(async({taskId,commandId},signal)=>{
     if(!dailyReviewEnabled())return
@@ -1753,7 +1754,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   }):undefined
   const correctMessage=createMessageCorrection({channels:ctx.get('channels'),query,prepareReply:prepareDirectReply,stateDirectory:ctx.get('runtimePaths').state})
   residentRouter=await (config.globalRouter===true?openGlobalRouterLifecycle:openRouterLifecycle)({ctx,store,root,outcomeAssessment,settle:(args,id)=>command('router.settle',args,id),recordStage:recordResidentStage,models:()=>roleModels('router'),agentPreset:legacy.getAgentConfig().agentPreset,setupBusiness:(agentCtx,binding)=>registerResidentRouterTools(agentCtx,binding,{
-    query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),
+    query,command,responsibilityFor,followUpGrantActive,...binding.global?{routerSchedules,sendCrossChannel,outcomeAssessment,externalProgress}:{},correctMessage,startLookup:args=>readonlyLookups.submit(args),readLookup,
     ...binding.global?{startSelfCheck:args=>readonlyLookups.submit({...args,operationId:'self-check-review:'+hash([args.selfCheckEventId,[...args.taskIds].sort()])}),continueStandaloneSelfCheck}:{},
     applyTaskAction:applyDirectTaskAction,linkInbox:linkRouterInbox,submitMaterials,prepareReply:prepareDirectReply,
     platformQuery:async(groupId,args)=>platformTaskPage(await readPlatformTasks(groupId),args,{groupId,timezone:lookupTimezone(groupId)}),
@@ -1953,9 +1954,16 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           notifyMilestone:ordinaryRound?(args,version,signal)=>notifyTaskMilestone(version,args,signal):undefined,
           readMessages:async(kind,args)=>{
             try{
-              return kind==='history'
-                ?await query('work.source-history',args)
-                :await query('work.source-current',args)
+              if(kind==='task'){
+                const target=await readLookup('task.get',{taskId:args.taskId??taskId})
+                if(!target||target.archiveRestoreHold||target.archiveRestore?.reviewRequired
+                  ||target.taskId!==taskId&&!sameCollaboration(task,target))
+                  return {status:'unavailable'}
+                return {taskId:target.taskId,title:target.title,objective:target.objective,status:target.status,control:target.control,
+                  drained:target.drained,updatedAt:target.updatedAt,goalDeliveredAt:target.completion?.goalDeliveredAt??null,
+                  completionAction:target.completion?.result?.action??null}
+              }
+              return await readLookup(kind==='history'?'work.source-history':'work.source-current',args)
             }catch(error){
               if(error.code==='ROUTER_SOURCE_HISTORY_INVALID')return {status:'unavailable',reason:'Use a valid time range or an anchor present in the requested conversation.'}
               throw error
