@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - '.github/workflows/router-review.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'patches/**'
       - 'bin/night-bot-router.js'
       - 'src/channels/**'
       - 'src/pi-official-agent-factory.js'
@@ -67,6 +71,7 @@ jobs:
       - run: npm install --global pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: node --test test/pi-official-retry-settings.test.js test/pi-router-compaction-settings.test.js
       - run: node --test test/observer-pagination.test.js
       - run: node --test test/pi-router-ab-result-recovery.test.js test/pi-router-inbox-decision.test.js
       - run: >-

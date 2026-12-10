@@ -10,12 +10,12 @@ import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {verifyOfficialPi} from '../scripts/verify-native-test-profile.mjs'
 
-test('installed locked Pi 1.5 exposes the public session, projection and tool APIs',async()=>{
- assert.deepEqual(await verifyOfficialPi(),{'@earendil-works/pi-ai':'1.5.0','@earendil-works/pi-agent-core':'1.5.0','@earendil-works/pi-coding-agent':'1.5.0'})
+test('installed locked Pi 1.9 exposes the public session, projection and tool APIs',async()=>{
+ assert.deepEqual(await verifyOfficialPi(),{'@earendil-works/pi-ai':'1.9.0','@earendil-works/pi-agent-core':'1.9.0','@earendil-works/pi-coding-agent':'1.9.0'})
 })
 test('public Pi verification rejects missing, floating and changed dependency pins',async()=>{
  const original=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
- for(const name of ['@earendil-works/pi-ai','@earendil-works/pi-agent-core','@earendil-works/pi-coding-agent'])for(const pin of [undefined,'^1.5.0','1.5.1']){
+ for(const name of ['@earendil-works/pi-ai','@earendil-works/pi-agent-core','@earendil-works/pi-coding-agent'])for(const pin of [undefined,'^1.9.0','1.9.1']){
   const manifest=structuredClone(original);if(pin===undefined)delete manifest.dependencies[name];else manifest.dependencies[name]=pin
   await assert.rejects(verifyOfficialPi(manifest),/Pi must remain exactly pinned/)
  }
@@ -38,7 +38,7 @@ test('retained private profile pins only the same official Pi versions as the ap
  assert.deepEqual(profile.dependencies,verified)
  assert.deepEqual(verified,await verifyOfficialPi())
  for(const name of Object.keys(profile.dependencies)){
-  const changed=structuredClone(profile);changed.dependencies[name]='1.5.1'
+  const changed=structuredClone(profile);changed.dependencies[name]='1.9.1'
   await assert.rejects(verifyOfficialPi(changed),/Pi must remain exactly pinned/)
  }
 })
