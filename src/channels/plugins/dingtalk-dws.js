@@ -56,6 +56,7 @@ export async function apply(ctx,config={},dependencies={}){
       options:{channelId,type:config.conversationType,conversationId:config.binding.conversationId,profile:config.profile,
         executable:config.executable??'dws',cwd:workspace,paths:{temp:paths.temp},privateHome,cache,accountMode:accountPolicy.mode}})
   }
+  let deferredWake,deferredDelay=2_000,retryEarlyIntake=false
   let closing,preparing,unregister=()=>{},unregisterPlugin=()=>{},stopObserver=()=>{},stopOperator
   const stop=()=>closing??=(async()=>{
     closed=true
@@ -328,7 +329,6 @@ export async function apply(ctx,config={},dependencies={}){
     const {pendingRecalls=[],deferredMessages=[]}=ingressStore.snapshot()
     for(const row of pendingRecalls)if(!deferredMessages.some(item=>item.messageId===row.messageId))await receiveRecall(row)
   }
-  let deferredWake,deferredDelay=2_000,retryEarlyIntake=false
   const hasDeferredIntake=()=>{
     const state=ingressStore?.snapshot()
     if(state?.deferredMessages?.length||state?.pendingRecalls?.length)return true
@@ -337,7 +337,7 @@ export async function apply(ctx,config={},dependencies={}){
   }
   const armDeferredRetry=()=>{
     if(deferredWake||closed||config.receivePaused||!config.enabled||!stopBridge?.retryDeferredIngress||!hasDeferredIntake())return
-    deferredWake=setTimeout(async()=>{
+    const wake=setTimeout(async()=>{
       try{
         if(!closed&&!config.receivePaused&&config.enabled&&hasDeferredIntake()){
           await recoverRecalls()
@@ -345,12 +345,14 @@ export async function apply(ctx,config={},dependencies={}){
         }
       }catch{ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}
       finally{
+        if(deferredWake!==wake)return
         deferredWake=undefined
         deferredDelay=hasDeferredIntake()?Math.min(deferredDelay*2,30_000):2_000
         armDeferredRetry()
       }
     },deferredDelay)
-    deferredWake.unref?.()
+    deferredWake=wake
+    wake.unref?.()
   }
   let earlyAfter=0,legacyAfter
   const retryDeferredIngress=async(conversationId,isCurrent)=>{
