@@ -766,18 +766,19 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     inbox=await excludeAdmitted(inbox)
     if(!pending){
       const ready=[]
-      const batchGroup=event=>isLookupReply(event)?'lookup':isUserMessage(event)?'user'
-        :!prioritizeUsers&&aged(event.createdAt,now)?'aged':'internal'
-      // SQL orders aged work first, then user traffic (messages and lookup
-      // replies in arrival order). Do not pull another kind into a reply batch
-      // or skip an earlier user message to pack more lookup replies.
+      const batchGroup=event=>isLookupReply(event)?'lookup'
+        :event.kind==='source.message'&&event.sourceId&&event.source?.actorId&&!event.channelNotice?'source'
+        :isUserMessage(event)?'singleton':!prioritizeUsers&&aged(event.createdAt,now)?'aged':'internal'
+      // Only pack within the selected conversation, without crossing its earlier non-message work.
       pages: for(;;){
         for(const event of inbox){
           const first=ready[0]
-          if(first&&batchGroup(first)!==batchGroup(event))break pages
+          const group=batchGroup(event),messageId=event.source?.messageId
+          if(first&&(batchGroup(first)!==group
+            ||group==='source'&&messageId&&ready.some(item=>item.source?.messageId===messageId)))break pages
           if(!outcomeAssessment||await outcomeAssessment.ready(conversationId,event)){
             ready.push(event)
-            if(isUserMessage(ready[0])||ready.length===(isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
+            if(group==='singleton'||ready.length===(group==='lookup'?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
           }
         }
         if(!page?.next)break
