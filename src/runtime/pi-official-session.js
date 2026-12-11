@@ -63,6 +63,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   })
   actor.piSession=session
   session.agent.toolExecution='parallel'
+  if(deferRouterTools)session.agent.steeringMode='one-at-a-time'
   if(filterContext){
    const previous=session.agent.transformContext
    session.agent.transformContext=async(messages,signal)=>filterContext(previous?await previous(messages,signal):messages,signal)
