@@ -4292,7 +4292,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       return {counts,total,items,offset,nextOffset:offset+items.length<matching?offset+items.length:null}
     }
     if(q.kind==='router.inbox-page'){
-      const lane=q.lane==='foreground'?` AND NOT ${selfCheckQueueRow}`:q.lane==='self-check'?` AND ${selfCheckQueueRow}`:''
+      const lane=q.lane==='operator'?" AND json_extract(body,'$.kind')='operator.message'":q.lane==='foreground'?` AND NOT ${selfCheckQueueRow}`:q.lane==='self-check'?` AND ${selfCheckQueueRow}`:''
       const page=db.prepare(`WITH eligible AS (
         SELECT rowid AS cursor,body,
           CASE WHEN json_extract(body,'$.kind') IN ('source.message','operator.message') OR ${lookupReplyQueueRow} THEN 1

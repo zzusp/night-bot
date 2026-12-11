@@ -3830,7 +3830,7 @@ test('mixed Router batch keeps ordinary tool authorization beside a patrol',asyn
  assert.equal(applied.length,9)
 })
 
-test('a later message in the same conversation enters Router only after the first is handled',{timeout:nativeTestTimeout(55000)},async t=>{
+for(const sameRoom of [true,false])test('a later message '+(sameRoom?'in the same conversation':'from another conversation')+' enters Router only after the first is handled',{timeout:nativeTestTimeout(55000)},async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const early='Confirm the release field before taking the next update.',later='The field was unchanged.'
@@ -3857,7 +3857,7 @@ test('a later message in the same conversation enters Router only after the firs
  firstConversation=h.host.ctx.channels.identity(original).sessionId
  await h.receive(original)
  await entered.promise
- await h.receive(channelMessage('fifo-later',{text:later}))
+ await h.receive(channelMessage('fifo-later',{text:later,...sameRoom?{}:{conversationId:'fifo-other-room'}}))
  await eventually(async()=>!!(await h.query('source.list')).find(x=>x.messageId==='fifo-later'),'later source has been stored before the first lookup ends')
  release.resolve()
  await h.service.whenIdle()
