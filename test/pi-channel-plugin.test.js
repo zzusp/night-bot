@@ -924,6 +924,36 @@ test('DWS unresolved origin queues only a scoped durable intake observation',{ti
   }finally{h.release();await h.f.close()}
 })
 
+test('DWS durable ingress keeps the first live or backfill timing across duplicate transports and restart',{timeout:nativeTestTimeout(60000)},async t=>{
+ const h=await defaultDwsEcho(t)
+ const raw={...h.raw,text:'Fixture for observing delivery',senderOpenDingTalkId:'alice'}
+ const live={...raw,messageId:'receipt-timing-live'}, history={...raw,messageId:'receipt-timing-history'}
+ const timing=id=>{
+  const db=new DatabaseSync(join(h.f.host.ctx.runtimePaths.state,'tasks.sqlite'),{readOnly:true})
+  try{return db.prepare('SELECT delivery,first_seen_at_ms AS firstSeen,sqlite_committed_at_ms AS committed,host_entered_at_ms AS hostEntered,state FROM dynamic_channel_ingress WHERE native_id=? ORDER BY sequence LIMIT 1').get(id)}
+  finally{db.close()}
+ }
+ const verify=({delivery,firstSeen,committed,hostEntered,state},source)=>{
+  assert.equal(delivery,source);assert.equal(state,'settled')
+  assert.ok(Number.isSafeInteger(firstSeen)&&Number.isSafeInteger(committed)&&Number.isSafeInteger(hostEntered))
+  assert.ok(firstSeen<=committed&&committed<=hostEntered)
+ }
+ try{
+  h.release()
+  const beforeLive=Date.now();h.emit(live)
+  const firstLive=await eventually(()=>{const row=timing(live.messageId);return row?.state==='settled'&&row},'subscription receipt timing',t.signal)
+  verify(firstLive,'live');assert.ok(firstLive.firstSeen>=beforeLive)
+  const beforeBackfill=Date.now()
+  await h.restart([live,history])
+  const firstHistory=await eventually(()=>{const row=timing(history.messageId);return row?.state==='settled'&&row},'history-only receipt timing',t.signal)
+  verify(firstHistory,'backfill');assert.ok(firstHistory.firstSeen>=beforeBackfill)
+  h.emit(history)
+  await h.app.tasks.whenIdle()
+  assert.deepEqual(timing(live.messageId),firstLive)
+  assert.deepEqual(timing(history.messageId),firstHistory)
+ }finally{h.release();await h.f.close()}
+})
+
 test('DWS commits inbound transport evidence before Router admission and recovers only its exact original identity after restart',{timeout:nativeTestTimeout(60000)},async t=>{
   const h=await defaultDwsEcho(t)
   const proof={...h.raw,messageId:'committed-before-admission',text:'原始正文',quotedMessage:{messageId:'quote-original',content:'引用文本'}}

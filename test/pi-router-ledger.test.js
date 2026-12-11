@@ -795,6 +795,39 @@ test('dependency reminder survives restart and precise prerequisite review dispa
  assert.equal(binding.taskId,'b')
 })
 
+test('ingress timing migration keeps unknown legacy times and never replaces first observations',async t=>{
+ const f=await fixture(t,{channel:'chat-room'})
+ const columns=['delivery','first_seen_at_ms','sqlite_committed_at_ms','host_entered_at_ms']
+ const occurredAt='2026-12-07T02:38:10.000Z'
+ const legacy={scope:'a'.repeat(64),eventKey:'b'.repeat(64),nativeId:'legacy-receipt',occurredAt,payload:{actorVerified:true,text:'fixture'}}
+ f.store.channelIngress.record(legacy)
+ const dbOpen=()=>new DatabaseSync(f.dbPath)
+ const read=(id)=>{
+  const db=dbOpen()
+  try{return db.prepare('SELECT '+columns.join(', ')+',state FROM dynamic_channel_ingress WHERE native_id=?').get(id)}
+  finally{db.close()}
+ }
+ const migrateFixture=dbOpen()
+ try{for(const column of columns)migrateFixture.exec('ALTER TABLE dynamic_channel_ingress DROP COLUMN '+column)}finally{migrateFixture.close()}
+ await f.reopen()
+ assert.deepEqual(f.store.channelIngress.pending(legacy.scope)[0].payload,legacy.payload)
+ assert.deepEqual(columns.map(key=>read(legacy.nativeId)[key]),[null,null,null,null])
+ let committed
+ const fresh={...legacy,eventKey:'c'.repeat(64),nativeId:'new-receipt',firstSeenAtMs:Date.now(),delivery:'live',onCommitted:at=>{committed=at}}
+ f.store.channelIngress.record(fresh)
+ assert.ok(Number.isSafeInteger(committed)&&committed>=fresh.firstSeenAtMs)
+ const firstHost=committed+1
+ f.store.channelIngress.dispose(fresh.scope,fresh.eventKey,fresh.nativeId,'deferred',{sqliteCommittedAtMs:committed,hostEnteredAtMs:firstHost})
+ assert.deepEqual(f.store.channelIngress.readDeferred(fresh.scope,fresh.eventKey,fresh.nativeId).payload,legacy.payload)
+ await f.reopen()
+ f.store.channelIngress.record({...fresh,delivery:'backfill',firstSeenAtMs:firstHost+10,onCommitted:()=>assert.fail('duplicate was reinserted')})
+ f.store.channelIngress.dispose(fresh.scope,fresh.eventKey,fresh.nativeId,'settled',{sqliteCommittedAtMs:committed+10,hostEnteredAtMs:firstHost+10})
+ const row=read(fresh.nativeId)
+ assert.deepEqual(columns.map(key=>row[key]),['live',fresh.firstSeenAtMs,committed,firstHost])
+ assert.equal(row.state,'settled')
+ assert.deepEqual(await f.query('task.list'),[])
+})
+
 test('intake evidence is deduplicated, scope-bound and cannot authorize a source or a task',async t=>{
  const f=await fixture(t,{channel:'chat-room'})
  const args={conversationId:f.conversationId,scope:'1'.repeat(64),eventKey:'2'.repeat(64),nativeId:'fixture-evidence',

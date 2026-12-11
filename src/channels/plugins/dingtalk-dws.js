@@ -178,7 +178,7 @@ export async function apply(ctx,config={},dependencies={}){
   const incomingKey=(message,retraction)=>hash(JSON.stringify([message.messageId,message.text,message.quotedMessage?.messageId,
     message.quotedMessage?.text??message.quotedMessage?.content,retraction&&[retraction.senderId,retraction.at]]))
   const priorIntake=(message,retraction)=>earlyStore().readDeferred?.(earlyScope(),incomingKey(message,retraction),message.messageId)
-  const recordIncoming=(message,retraction)=>{
+  const recordIncoming=(message,retraction,{delivery,firstSeenAtMs}={})=>{
     assertTarget(message.groupId)
     const quote=message.quotedMessage,eventKey=incomingKey(message,retraction)
     const rawActor=message.senderOpenDingTalkId
@@ -187,21 +187,24 @@ export async function apply(ctx,config={},dependencies={}){
       actorVerified:typeof rawActor==='string'&&!!rawActor&&message.senderIdentityVerified!==false,
       ...quote?{quote:{messageId:boundedText(quote.messageId),text:boundedText(quote.text??quote.content)}}:{},
       ...retraction?{recall:{senderId:boundedText(retraction.senderId),at:boundedText(retraction.at)}}:{}}
-    return earlyStore().record({scope:earlyScope(),eventKey,nativeId:message.messageId,occurredAt:message.occurredAt,payload})
+    const timing={}
+    const key=earlyStore().record({scope:earlyScope(),eventKey,nativeId:message.messageId,occurredAt:message.occurredAt,payload,
+      ...delivery?{delivery,firstSeenAtMs,onCommitted:at=>{timing.sqliteCommittedAtMs=at}}:{}})
+    return {eventKey:key,timing}
   }
-  const recordLive=message=>{liveReceipts.set(message,recordIncoming(message))}
-  const disposeIncoming=(eventKey,messageId,state='settled')=>{
-    if(eventKey!==undefined)earlyStore().dispose(earlyScope(),eventKey,messageId,state)
+  const recordLive=message=>{liveReceipts.set(message,recordIncoming(message,undefined,{delivery:'live',firstSeenAtMs:Date.now()}))}
+  const disposeIncoming=(eventKey,messageId,state='settled',timing)=>{
+    if(eventKey!==undefined)earlyStore().dispose(earlyScope(),eventKey,messageId,state,timing)
   }
   const deferredResult=()=>({accepted:false,processing:'deferred',reason:'CHANNEL_NOTIFICATION_IDENTITY_PENDING'})
-  const receiveHistoryMessage=async(raw,{type=config.conversationType,recheck=false,preserveRecorded=false}={})=>{
+  const receiveHistoryMessage=async(raw,{type=config.conversationType,recheck=false,preserveRecorded=false,delivery,firstSeenAtMs}={})=>{
     const message=normalize(raw,raw.groupId??raw.conversationId)
     if(type!==config.conversationType)throw failure('DWS_CHAT_NOT_AUTHORIZED')
     if(message.groupId!==config.binding.conversationId||!message.messageId)throw failure('DWS_PLUGIN_AUTHENTICATED_IDENTITY_REQUIRED')
     // An IDs-only legacy cursor is not a transport receipt and cannot gain
     // observational authority from retrying its first history projection.
     const retainedIntake=!recheck||priorIntake(message,raw.retraction)?.payload.actorVerified===true
-    const eventKey=liveReceipts.get(raw)??recordIncoming(message,raw.retraction)
+    const {eventKey,timing}=liveReceipts.get(raw)??recordIncoming(message,raw.retraction,{delivery,firstSeenAtMs})
     if(type==='chat'&&!isBoundPrivateAuthor(config.binding,message.senderOpenDingTalkId))throw failure('DWS_CHAT_NOT_AUTHORIZED')
     if(!message.senderOpenDingTalkId)throw failure('DWS_PLUGIN_AUTHENTICATED_IDENTITY_REQUIRED')
     const sameAccountPrivate=type==='chat'&&message.senderOpenDingTalkId===config.binding.actorId
@@ -215,7 +218,7 @@ export async function apply(ctx,config={},dependencies={}){
     if(retraction)await writeCursor(ingressStore.recall({messageId:message.messageId,senderId:message.senderOpenDingTalkId,recallerId:raw.retraction.senderId,occurredAt:raw.retraction.at,...verifiedSender?{verifiedSender:true}:{}}))
     return ctx.channels.withInputTarget(identity.envelope,async()=>{
       const consumed=(result,{retracted=channelInput.platformFlags?.retracted===true}={})=>{
-        disposeIncoming(eventKey,message.messageId)
+        disposeIncoming(eventKey,message.messageId,'settled',timing)
         return writeCursor(ingressStore.consumed(message,{retracted})).then(()=>result)
       }
       if(app.tasks.isOwnNotification({groupId:identity.sessionId,messageId:message.messageId}))return consumed({accepted:false,processing:'ignored',reason:'own-notification',channelType:type,conversationId:message.groupId})
@@ -277,13 +280,16 @@ export async function apply(ctx,config={},dependencies={}){
       const defer=async(dependsOn,error=failure('CHANNEL_NOTIFICATION_IDENTITY_PENDING'))=>{
         try{
           await writeCursor(ingressStore.deferred(message,dependsOn))
-          disposeIncoming(eventKey,message.messageId,'deferred')
+          disposeIncoming(eventKey,message.messageId,'deferred',timing)
         }catch(cause){throw Object.assign(error,{cause})}
         return deferredResult()
       }
       const quoteId=channelInput.quotedMessage?.messageId
       let result
-      try{result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender})}
+      try{
+        timing.hostEnteredAtMs=Date.now()
+        result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender})
+      }
       catch(error){
         if(error.code!=='CHANNEL_NOTIFICATION_IDENTITY_PENDING')throw error
         const held=await defer(undefined,error)
@@ -513,7 +519,7 @@ export async function apply(ctx,config={},dependencies={}){
     const facade=new Proxy(app.runtime,{get(target,key){
       if(key==='listGroups')return()=>groups.map(group=>facade.getGroup(typeof group==='string'?group:group.groupId))
       if(key==='getGroup')return groupId=>{const data=target.getGroup(keyOf(groupId)),context=ctx.channels.groupContext(keyOf(groupId));return {...data,groupId,messages:(data?.messages??[]).map(message=>({...message,senderOpenDingTalkId:context?.participants[message.senderOpenDingTalkId]??message.senderOpenDingTalkId})),outbox:data?.outbox??[]}}
-      if(key==='ingest')return raw=>acceptHistoryMessage(raw)
+      if(key==='ingest')return raw=>acceptHistoryMessage(raw,{delivery:'backfill',firstSeenAtMs:Date.now()})
       if(key==='isOwnNotification')return raw=>app.tasks.isOwnNotification({...raw,groupId:keyOf(raw.groupId)})
       if(key==='isWorkflowGroup')return()=>false
       if(key==='onGroupSubscribed'||key==='onGroupUnsubscribed'||key==='onOutboxAppended')return()=>()=>{}
