@@ -54,7 +54,10 @@ async function countAnthropicInput(model,input,init,payload,fetch){
 export function providerRequestDiagnostics(model,options,log,{countInput=false,inputWatermark,onCount}={}){
  const requestId=randomUUID(),started=performance.now()
  let attempts=0,status,upstreamRequestId,code,stage='provider-setup',firstOutput=false
+ let dispatchedAt,headersAt,firstOutputAt
+ const elapsedAt=at=>Math.round((at-started)*10)/10
  const capture=response=>{
+  headersAt??=performance.now()
   status=response.status
   const headers=response.headers
   const get=name=>typeof headers?.get==='function'?headers.get(name):headers?.[name]
@@ -64,6 +67,7 @@ export function providerRequestDiagnostics(model,options,log,{countInput=false,i
  let requestShape,countedInputTokens,countedAt,localRejection
  const fetch=async(...args)=>{
   status=undefined;upstreamRequestId=undefined;code=undefined;stage='awaiting-http-response'
+  dispatchedAt=headersAt=firstOutputAt=undefined
   requestShape=undefined
   const body=args[1]?.body,send=options.fetch??globalThis.fetch
   if(model.api==='anthropic-messages'&&typeof body==='string'){
@@ -88,6 +92,7 @@ export function providerRequestDiagnostics(model,options,log,{countInput=false,i
   }
   args[1]?.signal?.throwIfAborted()
   attempts++
+  dispatchedAt=performance.now()
   try{const response=await send(...args);capture(response);return response}
   catch(error){code=networkCode(error);throw error}
  }
@@ -95,7 +100,10 @@ export function providerRequestDiagnostics(model,options,log,{countInput=false,i
  const identifiers=()=>({requestId,...Number.isInteger(status)?{httpStatus:status}:{},...upstreamRequestId?{upstreamRequestId}:{}})
  const details=extra=>({
   ...identifiers(),...safeId(options.sessionId)?{sessionId:options.sessionId}:{},
-  provider:model.provider,model:model.id,api:model.api,stage,elapsedMs:Math.round((performance.now()-started)*10)/10,
+  provider:model.provider,model:model.id,api:model.api,stage,elapsedMs:elapsedAt(performance.now()),
+  ...dispatchedAt!==undefined?{httpDispatchMs:elapsedAt(dispatchedAt)}:{},
+  ...headersAt!==undefined?{httpHeadersMs:elapsedAt(headersAt)}:{},
+  ...firstOutputAt!==undefined?{firstOutputMs:elapsedAt(firstOutputAt)}:{},
   ...supported?{httpAttempts:attempts}:{},...code?{transportCode:code}:{},
   ...countedInputTokens?{countedInputTokens,...localRejection?{inputWatermark:inputWatermark??model.contextWindow}:{}}:{},...extra,
  })
@@ -105,7 +113,7 @@ export function providerRequestDiagnostics(model,options,log,{countInput=false,i
   preflight(){stage='before-dispatch'},
   async *observe(source,{idleExpired,externallyAborted}){
    for await(const event of source){
-    if(['text_delta','thinking_delta','toolcall_delta'].includes(event.type)){firstOutput=true;stage='receiving-output'}
+    if(['text_delta','thinking_delta','toolcall_delta'].includes(event.type)){firstOutputAt??=performance.now();firstOutput=true;stage='receiving-output'}
     if(event.type==='error'&&idleExpired()&&!externallyAborted()){
      // Only our idle timer is retryable. Pi still owns retries, and caller or
      // shutdown cancellation must never become a new request.
