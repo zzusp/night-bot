@@ -3046,8 +3046,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       if(a.assessmentRef)assertAssessmentEffect(a.assessmentRef,a.conversationId,'delegate')
       const conversation=conversationOf(a)
       const check=a.selfCheck,standalone=!!check&&a.conversationId===STANDALONE_SELF_CHECK_SCOPE
+      const attaching=a.parentTaskId!==undefined
+      const attachedParent=attaching?read('tasks',required(a.parentTaskId),true):undefined
       if(check&&(a.reusableObjective!==undefined||a.relatedSubject!==undefined))fail('ROUTER_SELF_CHECK_PLAN_SCOPE')
-      const source=sourceOf(standalone?{...a,conversationId:undefined}:a,!check)
+      const source=sourceOf(standalone?{...a,conversationId:undefined}:a,!check&&!attaching)
+      if(attaching&&(!(peerAvailable(attachedParent)||selfCheckReviewCandidate(attachedParent)&&attachedParent.control==='active')
+        ||taskScope(attachedParent)!==a.conversationId||attachedParent.ownerActorId!==source.actorId
+        ||(attachedParent.metadata?.work?.sourceId??outcomeOriginId(attachedParent))!==source.sourceId
+        ||source.channel==='internal'||source.retracted))fail('ROUTER_WORK_PLAN_INVALID')
       if(source.routeReceipt?.kind==='router')sourceOf(a)
       if (!Array.isArray(a.tasks) || !a.tasks.length || !Array.isArray(a.dependencies ?? [])) fail('ROUTER_PLAN_INVALID')
       let selfCheckParent,reassessmentDeadline,independentEvidence,independentRun
@@ -3093,11 +3099,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(duplicate)fail('ROUTER_SELF_CHECK_PEER_EXISTS')
         selfCheckParent=task
       }
+      const created=[]
+      const internalReview=a.tasks.some(task=>task.internalReview===true)
+      if(attaching&&(check||a.peerRequestEventId!==undefined||a.reusableObjective!==undefined||a.relatedSubject!==undefined||internalReview))fail('ROUTER_WORK_PLAN_INVALID')
       const reuse=reusePlan(a,conversation,source)
       if(reuse?.reused)return changed(reuse.reused)
       const related=relatedPlan(a,conversation,source)
-      const created=[]
-      const internalReview=a.tasks.some(task=>task.internalReview===true)
       if(internalReview&&(a.tasks.length!==1||a.tasks[0].workRole!=='investigation'||a.tasks[0].reportsFinal!==false
         ||a.peerRequestEventId!==undefined||a.dependencies?.length||a.reusableObjective!==undefined||check?.progressReassessment))
         fail('ROUTER_WORK_PLAN_INVALID')
@@ -3112,7 +3119,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       const collaborative=a.tasks.length>1&&a.tasks.some(task=>task.workRole!==undefined||task.reportsFinal!==undefined)
       const peer=a.peerRequestEventId===undefined?null:read('router_inbox',a.peerRequestEventId,true)
-      let parent
+      let parent=attachedParent
       if(a.peerRequestEventId!==undefined){
         sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')
         parent=peer?.taskId&&read('tasks',peer.taskId,true)
@@ -3121,8 +3128,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ||!peerAvailable(parent)||!parent.metadata?.work||parent.metadata.work.sourceId!==source.sourceId
           ||parent.ownerActorId!==source.actorId||request?.request?.role!==a.tasks[0]?.workRole||a.tasks.length!==1
           ||a.tasks[0].reportsFinal!==undefined&&typeof a.tasks[0].reportsFinal!=='boolean'||a.dependencies?.length)fail('ROUTER_WORK_PEER_REQUEST_STALE')
-      }else if(!selfCheckParent&&collaborative&&!internalReview&&(a.tasks.some(task=>!peerRoles.includes(task.workRole)||typeof task.reportsFinal!=='boolean')||a.tasks.filter(task=>task.reportsFinal).length!==1))fail('ROUTER_WORK_PLAN_INVALID')
-      const workId=parent?.metadata.work.id??selfCheckParent?.metadata?.work?.id??collaborationKey(a.conversationId,source.sourceId,check?.taskId??a.operationId)
+      }else if(!attaching&&!selfCheckParent&&collaborative&&!internalReview&&(a.tasks.some(task=>!peerRoles.includes(task.workRole)||typeof task.reportsFinal!=='boolean')||a.tasks.filter(task=>task.reportsFinal).length!==1))fail('ROUTER_WORK_PLAN_INVALID')
+      const workId=parent?.metadata?.work?.id??selfCheckParent?.metadata?.work?.id??collaborationKey(a.conversationId,source.sourceId,parent?.taskId??check?.taskId??a.operationId)
+      if(attaching&&!parent.metadata?.work?.cooperative){
+        parent.metadata={...parent.metadata,work:{id:workId,sourceId:source.sourceId,role:'general',reportsFinal:true,...parent.metadata?.work,cooperative:true}}
+        saveTask(parent)
+      }
       if(selfCheckParent&&!selfCheckParent.metadata?.work?.id){
         selfCheckParent.metadata={...selfCheckParent.metadata,work:{id:workId,sourceId:source.sourceId,role:'general',reportsFinal:true,cooperative:true}}
         saveTask(selfCheckParent)
@@ -3134,7 +3145,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const handoff=input.handoff===undefined?undefined:normalizeRouterHandoff(input.handoff)
         if(handoff!==undefined){if(!standalone)sourceOf(a);if(source.retracted)fail('ROUTER_SOURCE_STALE')}
         const {workRole,reportsFinal,deliveryAt,deliveryAtEstimated,followUpAt,nextStep,internalReview,internalReviewOf,...taskInput}=input
-        const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:!collaborative&&!parent&&!selfCheckParent&&!internalReview?true:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
+        const work={id:workId,sourceId:source.sourceId,role:workRole??'general',reportsFinal:attaching?false:!collaborative&&!parent&&!selfCheckParent&&!internalReview?true:reportsFinal??!parent,cooperative:collaborative||!!parent||!!selfCheckParent}
         if((parent||selfCheckParent)&&work.reportsFinal){
           for(const previous of rows('tasks').filter(item=>item.metadata?.work?.id===workId&&item.metadata.work.reportsFinal===true)){
             if(taskScope(previous)!==taskScope(parent??selfCheckParent)||previous.ownerActorId!==(parent??selfCheckParent).ownerActorId)fail('ROUTER_WORK_PLAN_INVALID')
@@ -3182,7 +3193,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         write('dependencies',row);dependencies.push(row)
         if(row.lateCompletionEventId)enqueueInitialDependency(row)
       }
-      return changed({tasks:created,dependencies,...related?{relatedWork:related.relatedWork}:{},...peerWake?{peerWake}:{}})
+      const peerWakes=attaching&&peerAvailable(parent)?created.map(member=>
+        reduce('task.peer.assigned',{taskId:parent.taskId,targetTaskId:member.taskId,requestId:hash([a.operationId,member.taskId]),
+          text:'Router 已将这一分项交给该成员，请勿重复执行。请继续负责原目标的汇总。分项：'+(member.objective??member.title??member.taskId).slice(0,2000)},commandId).result.peerWake):[]
+      return changed({tasks:created,dependencies,...attaching?{parentTaskId:parent.taskId}:{},...related?{relatedWork:related.relatedWork}:{},...peerWake?{peerWake}:{},...peerWakes.length?{peerWakes}:{}})
     })
     // Router selects the original work and whether the new source is a reference
     // or a handoff. Cross-conversation references never transfer reply authority.
