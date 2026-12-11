@@ -38,8 +38,10 @@ export function residentPlan(value: Data, committed: boolean): ResidentPlan | nu
   return {tasks,dependencies,committed, replayed:committed && value.replayed === true, dispatchEligible:committed && typeof value.dispatchEligible === 'boolean' ? value.dispatchEligible : undefined};
 }
 
+export const isResidentPlanTool=(name?: string)=>name==='resident_task_plan'||name==='resident_control_plan';
+
 export function planReceipt(output?: Message): ResidentPlan | null {
-  if (!wholeToolMessage(output) || output.toolName !== 'resident_task_plan' || output.isError || output.status !== 'completed') return null;
+  if (!wholeToolMessage(output) || !isResidentPlanTool(output.toolName) || output.isError || output.status !== 'completed') return null;
   const value = parsePublicObject(output.text);
   return value ? residentPlan(value,true) : null;
 }
@@ -52,7 +54,7 @@ export function pairedPublicResult(call?: Message, output?: Message) {
     && !output.isError && output.status === 'completed';
 }
 export function mergeResidentPlan(call?: Message, output?: Message): ResidentPlan | null {
-  if (!call || call.toolName !== 'resident_task_plan' || !pairedPublicResult(call,output)) return null;
+  if (!call || !isResidentPlanTool(call.toolName) || !pairedPublicResult(call,output)) return null;
   const value = parsePublicObject(call.text), request = value && residentPlan(value,false), receipt = planReceipt(output);
   if (!request || !receipt || request.tasks.length !== receipt.tasks.length || request.dependencies.length !== receipt.dependencies.length) return null;
   const compatible = request.tasks.every((task,i) => {

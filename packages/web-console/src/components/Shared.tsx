@@ -337,7 +337,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
   const inputNotice = toolDetailNotice('input', item.call, {elsewhere: item.inputElsewhere});
   const appliedEdit = name === 'edit' && wholeToolMessage(item.call) && !inputNotice
     && outputs.length === 1 && isAppliedEditResult(outputs[0]) && !!parsePiEditDiff(outputs[0].text);
-  const mergedPlan = !summaryHidden && name === 'resident_task_plan' && outputs.length === 1 ? mergeResidentPlan(item.call, outputs[0]) : null;
+  const mergedPlan = !summaryHidden && (name === 'resident_task_plan'||name === 'resident_control_plan') && outputs.length === 1 ? mergeResidentPlan(item.call, outputs[0]) : null;
   const mergedAction = !summaryHidden && name === 'resident_task_action' && outputs.length === 1 ? mergeResidentTaskAction(item.call, outputs[0]) : null;
   const submittedTodo = name === 'todo_write' && wholeToolMessage(item.call) ? taskToolPresentation(name, item.call.text) : null;
   const todoReceipt = !summaryHidden && submittedTodo?.kind === 'todos' && item.call?.source?.sessionId && outputs.length === 1

@@ -1,3 +1,4 @@
+import {controlScenarioName,controlScenarioArgs} from './memory-host.js'
 import {createHash} from 'node:crypto'
 import {getCurrentSystemMessage} from '@earendil-works/pi-ai'
 const conversationStateSection='night_'+Buffer.from('conversation-state').toString('hex')
@@ -120,7 +121,7 @@ export function topicTaskCalls(request, { title = '原消息交办', objective, 
       if(next)return [{name:'resident_task_action',args:{operationId:'fixture-context:'+next.source.sourceId,sourceId:next.source.sourceId,messageVersion:next.source.version,kind:'supplement',taskId:task.taskId,expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision,text:next.source.text,handoff:next.source.text}}]
       return [{name:'resident_router_settle',args:{eventIds:input.events.map(event=>event.id),operationId:'fixture-settle:'+input.events.map(event=>event.id).join(',')}}]
     }
-    const unplanned=sourceEvents.find(event=>!calls.some(call=>call.name==='resident_task_plan'&&call.arguments.sourceId===event.source.sourceId))
+    const unplanned=sourceEvents.find(event=>!calls.some(call=>controlScenarioName(call.name,call.arguments)==='resident_task_plan'&&controlScenarioArgs(call.name,call.arguments).sourceId===event.source.sourceId))
     if(unplanned){
       const source=unplanned.source, goal=objective??source.text
       return [{name:'resident_task_plan',args:{operationId:'fixture-plan:'+source.sourceId,sourceId:source.sourceId,messageVersion:source.version,

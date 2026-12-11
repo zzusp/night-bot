@@ -276,7 +276,7 @@ test('failed skill refresh in a held review does not poison the next Router inpu
  const h=await residentRouterHost(t,body=>{
   const tools=requestTools(body),toolResult=body.messages.at(-1)?.role==='tool'
   const lastTool=toolResult?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
-  if(tools.length===1&&tools.includes('resident_review_held_source')){reviewRequests++;return {text:'No review decision'}}
+  if(tools.length===1&&tools.includes('resident_delegate')){reviewRequests++;return {text:'No review decision'}}
   if(tools.includes('platform_reply_submit')&&!tools.includes('resident_router_settle')){
    if(!toolResult)return {tool:'platform_task_query',args:{state:'all'}}
    if(lastTool==='platform_task_query'){
@@ -398,8 +398,8 @@ for(const decision of ['continue','processed','defer','progress','late'])test(`r
  const id='held-for-'+decision
  const h=await residentRouterHost(t,async body=>{
   const tools=requestTools(body),last=body.messages.at(-1)
-  if(tools.includes('resident_review_held_source')&&!tools.includes('resident_router_settle')){
-   assert.deepEqual(tools,['resident_review_held_source'])
+  if(tools.length===1&&tools.includes('resident_delegate')){
+   assert.deepEqual(tools,['resident_delegate'])
    const input=requestEnvelope(body,'Router 挂起来源复查：')
    assert.equal(input.source.messageId,id)
    if(last.role==='tool'){
@@ -465,7 +465,7 @@ for(const decision of ['continue','processed','defer','progress','late'])test(`r
   await h.restart({waitForRouter:false,restoreIdleRouters:true});await h.service.whenIdle()
  }
  const next=await h.query('router.get',{conversationId})
- assert.ok(h.results.some(r=>r.name==="resident_review_held_source"&&!r.result.isError),JSON.stringify(h.results.filter(r=>r.name==="resident_review_held_source")))
+ assert.ok(h.results.some(r=>routerResultName(r)==="resident_review_held_source"&&!r.result.isError),JSON.stringify(h.results.filter(r=>routerResultName(r)==="resident_review_held_source")))
  assert.ok(next.generation>previous.generation)
  assert.deepEqual(ordinary,[id,'fresh-after-'+decision,...decision==='continue'?[id]:[]])
  assert.equal(reviews.filter(input=>input.eventId).length,1)
@@ -473,12 +473,12 @@ for(const decision of ['continue','processed','defer','progress','late'])test(`r
  const eventId=original.routeReceipt.eventId
  const [final]=await h.query('router.batch-events',{conversationId,eventIds:[eventId]})
  assert.equal(final.heldReviews.at(-1).decision,['progress','late'].includes(decision)?'defer':decision)
- if(decision==='progress')assert.ok(h.results.some(r=>r.name==='resident_review_held_source'&&r.result.error?.message==='ROUTER_HELD_REVIEW_EVIDENCE_REQUIRED'))
+ if(decision==='progress')assert.ok(h.results.some(r=>routerResultName(r)==='resident_review_held_source'&&r.result.error?.message==='ROUTER_HELD_REVIEW_EVIDENCE_REQUIRED'))
  assert.equal(final.state,['defer','progress','late'].includes(decision)?'pending':'consumed')
  const expectedSends=decision==='defer'?0:1
  if(expectedSends)await eventually(()=>h.sent.length===expectedSends,'one reply through the fake transport')
  if(decision==='defer'){
-  assert.ok(h.results.some(r=>r.name==='resident_review_held_source'&&r.result.error?.message==='ROUTER_HELD_REVIEW_EFFECT_UNKNOWN'))
+  assert.ok(h.results.some(r=>routerResultName(r)==='resident_review_held_source'&&r.result.error?.message==='ROUTER_HELD_REVIEW_EFFECT_UNKNOWN'))
   assert.ok(reviews.includes('forbidden'))
  }
  if(late){

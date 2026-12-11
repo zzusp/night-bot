@@ -11,7 +11,6 @@ import {createNightOfficialContext} from './pi-official-context.js'
 import {bindOfficialDurability} from './pi-official-durability.js'
 import {bindApprovalAudit} from '../native-approval.js'
 import {isGlobalRouter} from '../channels/router-identity.js'
-import {ROUTER_TOOL_SEARCH,routerDeferredTool,routerTurnToolNames} from './pi-router-tool-loadout.js'
 import {captureRouterRequestUsage} from './router-request-usage.js'
 
 /** Assemble official SDK components with explicit application capabilities.
@@ -51,19 +50,17 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   if(!resolved?.modelRuntime||!agentDir||!registry||!settingsManager)throw new TypeError('Explicit model, settings, resources and registry required')
   tools=createPiOfficialTools({registry,owner:actor,businessAudit:audit,maxParallelToolCalls})
   const compactionRole=store.header.runtimeOwner??(store.header.agentPreset==='night-bot-task'?'task':undefined)
-  const deferRouterTools=isGlobalRouter(store.header)
-  const customTools=tools.customTools.map(tool=>deferRouterTools&&routerDeferredTool(tool.name)?{...tool,exposure:'deferred',defaultActive:false}:tool)
-  const names=customTools.map(tool=>tool.name)
-  const sdkNames=deferRouterTools?[...names,ROUTER_TOOL_SEARCH]:names
-  const bridge=createNightOfficialContext({...context,cwd:store.header.cwd,agentDir,getActor:()=>actor,settingsManager,measurePhase,compactionRole,compactedRouterRecall,hasTools:()=>tools.customTools.length>0,
-   ...deferRouterTools?{routerToolSelection:routerTurnToolNames}:{}})
+  const globalRouter=isGlobalRouter(store.header)
+  const customTools=tools.customTools
+  const sdkNames=customTools.map(tool=>tool.name)
+  const bridge=createNightOfficialContext({...context,cwd:store.header.cwd,agentDir,getActor:()=>actor,settingsManager,measurePhase,compactionRole,compactedRouterRecall,hasTools:()=>tools.customTools.length>0})
   await bridge.reloadResources()
   await measurePhase('session-sdk-create',async()=>{
    ;({session}=await createAgentSession({cwd:store.header.cwd,agentDir,modelRuntime:resolved.modelRuntime,model:resolved.model,thinkingLevel:resolved.thinkingLevel,settingsManager,resourceLoader:bridge.resourceLoader,sessionManager:store.manager,noTools:'builtin',tools:sdkNames,customTools}))
   })
   actor.piSession=session
   session.agent.toolExecution='parallel'
-  if(deferRouterTools)session.agent.steeringMode='one-at-a-time'
+  if(globalRouter)session.agent.steeringMode='one-at-a-time'
   if(filterContext){
    const previous=session.agent.transformContext
    session.agent.transformContext=async(messages,signal)=>filterContext(previous?await previous(messages,signal):messages,signal)
@@ -71,7 +68,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   toolBatchGuard=bindPiToolCallBatchGuard(session)
   if(resolved.requestImageLimitsFor)imageBudget=bindPiRequestImageBudget({session,getLimits:resolved.requestImageLimitsFor})
   const stream=session.agent.streamFunction
-  const onContextMeasurement=(deferRouterTools||store.header.agentPreset==='night-bot-task')?sample=>captureRouterRequestUsage(session,sample):undefined
+  const onContextMeasurement=(globalRouter||store.header.agentPreset==='night-bot-task')?sample=>captureRouterRequestUsage(session,sample):undefined
   session.agent.streamFunction=(model,request,options)=>{
    const configured=resolved.requestOptions??{}
    // Pi clamps output to its remaining context budget before dispatch. A lower
@@ -87,7 +84,7 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   tools.bindContextDelivery(createOfficialToolContextDelivery({session,actor,fence}))
   if(!deferResources){await bridge.refreshResources();await bridge.reloadResources()}
   if(['channel-triage','conversation-router'].includes(store.header.runtimeOwner))background=createBackgroundCompaction({session,store,admission,signal:actor.lifecycle?.signal,commit:()=>durability.commit(),measurePhase,outputReserveTokens:resolved.requestOptions?.maxTokens,getInitialPromptTokens:()=>bridge.estimateInputPromptTokens(),
-   scopePreflightContext:deferRouterTools?scopePreflightContext:undefined,
+   scopePreflightContext:globalRouter?scopePreflightContext:undefined,
    onAdopted:(entryId,elapsedMs)=>observeAdoptedPiCompaction(actor,entryId,elapsedMs),
    isHealthy:()=>!failure&&!durability.failure&&!durability.requestFailure&&!bridge.policyFailure&&!imageBudget?.failure,
    // The next agent_start clears a prior per-request rejection. It must not

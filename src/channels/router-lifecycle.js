@@ -102,7 +102,7 @@ export function openRouterLifecycle({ctx,store,root,models,setupBusiness,settle,
     return native
   }
   const independentFileEffect=(...args)=>independentlyVerifiedRouterFileEffect({agents,persistence,assertOpen,logger:ctx.logger},...args)
-  const reviewKind='conversation-router-held-review',reviewTool='resident_review_held_source'
+  const reviewKind='conversation-router-held-review',reviewTool='resident_delegate'
   async function heldSourceNoEffect(event){
     const rotation=(await query('router.rotations',{conversationId:event.conversationId})).find(item=>item.id===event.deliveryHold.handoffId)
     if(rotation?.state!=='published'||rotation.recovery?.reason!=='ROUTER_BATCH_NO_PROGRESS'||agents.get(rotation.oldSessionId))return false

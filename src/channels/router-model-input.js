@@ -163,7 +163,7 @@ export function redactHistoricalRouterLookups(messages,isCurrent){
     if(message.role==='assistant')for(const block of message.content??[])
       if(block.type==='toolCall'){
         const lookup=residentLookupArgs(block.name,block.arguments)
-        if(lookup){lookupIds.add(block.id);if(lookup.background!==undefined)backgroundIds.add(block.id)}
+        if(lookup||block.name==='resident_delegate'&&block.arguments?.kind==='link-task'){lookupIds.add(block.id);if(lookup?.background!==undefined)backgroundIds.add(block.id)}
       }
     if(!current&&message.role==='toolResult'&&(['resident_inbox_query','resident_inbox_link_task','resident_lookup'].includes(message.toolName)||lookupIds.has(message.toolCallId))
       &&!backgroundIds.has(message.toolCallId))

@@ -331,7 +331,7 @@ test('Control records the Router dependency decision on the original task after 
 
 test('global Router exposes Control only for task read and result-backed continuation',{timeout:nativeTestTimeout(60000)},async t=>{
  const taskId='control-retired-task'
- const retired=['resident_lookup','resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_settle']
+ const retired=['resident_lookup','resident_task_query','resident_task_action','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_task_lookup_async','resident_progress_follow_up','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_settle','resident_task_plan','resident_self_check_tasks','resident_self_check_review','resident_historical_review_record','resident_review_held_source','resident_task_outcome_review','resident_task_review_batch','resident_inbox_link_task','resident_task_fetch_materials','resident_task_reuse_reply','tool_search','resident_memory_remember','resident_memory_forget','resident_memory_review','resident_memory_reconcile','resident_resource_temperature','resident_skill_mutate']
  const goal='Verify the original fixture without changing its goal.'
  const continuation='Verify the missing setting and report the result in the same task.'
  let h,originalSession,turns=0,planned=false,stage=0,readStage=0
@@ -362,8 +362,8 @@ test('global Router exposes Control only for task read and result-backed continu
    if(readStage===1){readStage++;return call('resident_lookup',{sourceRecord:{sourceId:source.sourceId}})}
    if(readStage===2){readStage++;return call('resident_lookup',{taskSearch:{kind:'search',keywords:['fixture']}})}
    planned=true
-   return call('resident_task_plan',{operationId:'retired-control-plan',sourceId:source.sourceId,messageVersion:source.version,
-    tasks:[{taskId,handoff:goal,title:'Exact original fixture',objective:goal,requirements:[goal]}],dependencies:[]})
+   return call('resident_delegate',{kind:'plan',plan:{operationId:'retired-control-plan',sourceId:source.sourceId,messageVersion:source.version,
+    tasks:[{taskId,handoff:goal,title:'Exact original fixture',objective:goal,requirements:[goal]}],dependencies:[]}})
   }
   const result=packet.events.find(event=>event.kind==='task.completed'&&event.taskId===taskId)
   if(result&&turns===1&&stage<5){

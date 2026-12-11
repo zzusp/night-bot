@@ -25,6 +25,7 @@ const descriptors: Record<string, Descriptor> = {
   resident_task_lookup_async: {kind: 'lookup', label: '后台只读查询'},
   'resident_lookup.background': {kind: 'lookup', label: '后台只读查询'},
   resident_task_plan: {kind: 'resident', label: '安排任务'},
+  resident_control_plan: {kind: 'resident', label: '安排任务'},
   resident_task_query: {kind: 'resident', label: '查询任务'},
   resident_task_action: {kind: 'resident', label: '调度任务'},
   resident_dependency_evaluate: {kind: 'resident', label: '评估依赖'},
@@ -83,7 +84,7 @@ export function specializedToolSummary(toolName: string, output?: {
     const value = parsePublicObject(output.text);
     if (!value) return null;
     if (toolName === 'resident_task_action' && (value.accepted === false || value.received === false)) return {label:'未接纳',tone:'warning'};
-    if (toolName === 'resident_task_plan' && residentPlan(value,true)) return {label:'安排已记录',tone:'success'};
+    if ((toolName === 'resident_task_plan'||toolName === 'resident_control_plan') && residentPlan(value,true)) return {label:'安排已记录',tone:'success'};
     if (toolName === 'resident_delegate.inboxDecision' && value.result && typeof value.result === 'object') {
       const pending = (value.result as Record<string, unknown>).pendingTaskOutcomes;
       return Array.isArray(pending) && pending.length ? {label:'有事件待处置',tone:'warning'} : {label:'已结清',tone:'success'};
@@ -154,7 +155,7 @@ export function specializedToolPresentation({toolName, phase, text, offset = 0, 
       if (taskQuery) return {...descriptor, fields:[], taskQuery};
     }
   }
-  if (toolName === 'resident_task_plan') {
+  if ((toolName === 'resident_task_plan'||toolName === 'resident_control_plan')) {
     const plan = phase === 'input' ? residentPlan(value,false) : status === 'completed' ? residentPlan(value,true) : null;
     if (plan) return {...descriptor, fields:[], plan};
   }

@@ -16,7 +16,7 @@ import {promisify} from 'node:util'
 import {createRouterOperatorAuth,createRouterOperatorHttp} from '../src/channels/router-operator.js'
 import {setImmediate as nextTurn} from 'node:timers/promises'
 import {controlDependency,controlFollowUp,routerCallName,routerResultName,channelMessage,requestEnvelope,requestText,requestTools,eventually,scheduleFixtureReview} from './fixtures/resident-router-host.js'
-import {residentRouterHost} from './fixtures/router-deferred-decisions.js'
+import {residentRouterHost} from './fixtures/resident-router-host.js'
 import {registerResidentRouterTools} from '../src/channels/resident-router-business.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../src/channels/router-self-check.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
@@ -189,7 +189,7 @@ test('a due reminder review returns decision evidence guidance without auto-pagi
    nextStep:{action:'Verify acceptance artifact',owner:'Carol',expectedAt:new Date(nextAt).toISOString(),estimated:false,waitKind:'scheduled'}}})
  await h.service.routerSelfCheck(nextAt);await h.service.whenIdle()
  assert.equal(reviewed,1)
- assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,1)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError).length,1)
  assert.equal(h.sent.length,0)
 })
 
@@ -229,7 +229,7 @@ test('Router evidence-page acceptance acknowledges the parent even without a sec
  const rows=await h.query('router.batch-events',{conversationId,eventIds:[rootEventId,summaryEventId]})
  assert.equal(rows.find(row=>row.id===summaryEventId)?.state,'consumed')
  assert.equal(rows.find(row=>row.id===summaryEventId)?.followUpDisposition?.decision,'review-accepted')
- assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,2)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError).length,2)
  assert.deepEqual(await h.query('task.get',{taskId}),taskBefore)
  assert.equal(h.sent.length,0)
 })
@@ -537,7 +537,7 @@ test('an admitted reminder superseded before review is consumed alone without a 
  assert.equal(stale.followUpDisposition.decision,'plan-no-longer-current')
  assert.equal(stale.sharedHold,undefined)
  assert.equal(live.state,'consumed')
- const checkReceipts=h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError)
+ const checkReceipts=h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError)
   .map(row=>row.result.value??JSON.parse(row.result.content[0].text))
  const retiredReceipt=checkReceipts.find(row=>row.eventId===staleEvent)
  assert.deepEqual(retiredReceipt,{status:'stale-task-reminder',eventId:staleEvent,taskId:staleTask,readOnly:true})
@@ -810,26 +810,28 @@ test('Router sees dynamic delegation on its first request and can dispatch a sin
   const event=input.events.find(event=>event.source)
   if(!event)return settle(input)
   if(lastCall(body)==='resident_task_plan')return call('resident_router_settle',{operationId:'settle-wording',eventIds:[event.id]})
-  observed={prompt:requestText(body).join('\n'),plan:body.tools.find(tool=>tool.function.name==='resident_task_plan').function}
+  observed={prompt:requestText(body).join('\n'),control:body.tools.find(tool=>tool.function.name==='resident_delegate').function,names:body.tools.map(tool=>tool.function.name)}
   return call('resident_task_plan',{operationId:'wording-once',sourceId:event.sourceId,messageVersion:event.messageVersion,dependencies:[],
     tasks:[{taskId:'wording-only',title:'Update wording',objective:'Rename the setting label',requirements:['Only change this label'],handoff:'Rename the setting label.'}]})
  },{config:{globalRouter:true}})
  const msg=channelMessage('wording-request',{text:'把设置按钮的文案改短一点，只改文案'})
  await h.receive(msg);await h.service.whenIdle()
  assert.ok(observed)
- for(const pattern of [/简单明确就派一个会话/,/不套固定角色或阶段/,/足够证据且确需拆分就直接拆派/,/优先复用已有成果和合适的会话/,/只为确需先取得前置结果的目标建立依赖/])
+ for(const pattern of [/简单明确就派一个会话/,/不固定人数和阶段/,/足够证据且确需拆分就直接拆派/,/看已完成和正在做的部分/,/必须先 A 后 B/])
    assert.match(observed.prompt,pattern)
- assert.match(observed.plan.description,/交付物和完成条件/)
- assert.match(observed.plan.description,/汇报者的 handoff[^。]*结果必须收齐[^。]*如何核对/u)
- assert.match(observed.prompt,/收齐且核对必需结果后才给原渠道完整结论/)
- assert.ok(!Object.hasOwn(observed.plan.parameters.properties,'workflow'))
+ assert.match(observed.control.parameters.properties.plan.description,/交付物和完成条件/)
+ for(const name of ['resident_task_plan','resident_self_check_tasks','resident_self_check_review','tool_search'])assert.ok(!observed.names.includes(name))
+ assert.ok(observed.control.parameters.properties.plan.properties.tasks)
+ assert.match(observed.control.parameters.properties.plan.description,/汇报者的 handoff[^。]*结果必须收齐[^。]*如何核对/u)
+ assert.match(observed.prompt,/缺项续办或说明卡点/)
+ assert.ok(!Object.hasOwn(observed.control.parameters.properties.plan.properties,'workflow'))
  const groupId=h.host.ctx.channels.identity(msg).sessionId
  const tasks=await h.query('router.work-list',{conversationId:groupId})
  assert.deepEqual(tasks.map(task=>task.taskId),['wording-only'])
  assert.equal(tasks[0].groupId,null)
  assert.equal(tasks[0].conversationId,null)
  assert.deepEqual(await h.query('task.list',{groupId}),[])
- assert.equal(h.results.filter(row=>row.name==='resident_task_plan').length,1)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_task_plan').length,1)
 })
 
 test('real Pi Work peers fix and verify directly; only final outcome reaches the channel',{timeout:nativeTestTimeout(50000)},async t=>{
@@ -1551,7 +1553,7 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
  await eventually(()=>reported.length===4,'all independent results return to Router')
  await h.service.whenIdle()
  assert.deepEqual(reported.toSorted((a,b)=>a[0].localeCompare(b[0])),expected)
- assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,5)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError).length,5)
  assert.deepEqual(oversized.selfCheck.taskIds,originalGroup)
  const scope=h.host.ctx.channels.identity(channelMessage('audit-source')).sessionId
  const records=await routerSessionView({conversationId:scope,executionActivity:true,readRouter:()=>h.query('router.get',{conversationId:scope}),persistence:h.host.ctx.sessionPersistence})
@@ -1624,7 +1626,7 @@ for(const interruptAt of [null,0,200])test(interruptAt===null?'hourly ledger sca
    }finally{release.resolve()}
  }
  await h.service.whenIdle()
- const pages=h.results.filter(row=>row.name==='resident_self_check_tasks').map(row=>row.result.value??JSON.parse(row.result.content[0].text))
+ const pages=h.results.filter(row=>routerResultName(row)==='resident_self_check_tasks').map(row=>row.result.value??JSON.parse(row.result.content[0].text))
  const firstPage=pages[0],rest=pages.at(-1)
  assert.deepEqual(pages.map(row=>row.offset),interruptAt===0?[0,0,200]:interruptAt===200?[0,200,200]:[0,200])
  if(interruptAt===0)assert.deepEqual(pages[1].acceptedTaskIds,[pages[0].tasks[0].taskId])
@@ -1636,7 +1638,7 @@ for(const interruptAt of [null,0,200])test(interruptAt===null?'hourly ledger sca
  assert.equal(new Set([...firstPage.tasks,...rest.tasks].map(row=>row.taskId)).size,205)
  assert.ok([...firstPage.tasks,...rest.tasks].every(row=>row.changedSinceLastRound===false&&row.dependenciesReady===false))
  assert.equal(scanEvent.selfCheck.totalTasks,205)
- assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,interruptAt===null?0:1)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError).length,interruptAt===null?0:1)
  if(interruptAt===null)assert.equal(deep,0)
 })
 
@@ -2524,13 +2526,13 @@ test('autonomous learning and stop scope are part of the live Router contract',(
  assert.match(taskOutcome,/能当场办完直接给结果，明确静默不发.*已有任务的补充或变更是否回复，由 Router 结合.*判断/)
  assert.match(guide,/渠道插件只提供认证入口和发送能力，不决定谁负责或任务是否完成/)
  assert.match(guide,/按已授权的原会话或经核实有权接收的受众发送/)
- assert.match(guide,/当前有 resident_task_review_batch 才用/)
+ assert.match(guide,/resident_delegate\(kind=review-task-batch\)/)
  assert.match(guide,/Skill 是已知做法.*skills\/learned\/index\.md.*当前 Host 工具、授权和回执/)
  assert.match(guide,/给普通 Work 用 handoff 或 continuation 带短线索/)
- assert.match(guide,/仅在调用 resident_self_check_review 做只读核查时可用 methodHints/)
- const planner=registered.get('resident_task_plan').parameters.properties.tasks.items
+ assert.match(guide,/仅在调用 resident_delegate\(kind=review-self-check\) 做只读核查时可用 methodHints/)
+ const planner=registered.get('resident_delegate').parameters.properties.plan.properties.tasks.items
  const action=registered.get('resident_task_action').parameters
- const review=registered.get('resident_self_check_review').parameters
+ const review=registered.get('resident_delegate').parameters.properties['review-self-check']
  assert.equal(planner.additionalProperties,false)
  assert.equal(action.additionalProperties,false)
  assert.equal(planner.properties.methodHints,undefined)
@@ -2647,7 +2649,7 @@ test('mixed self-check receipts expose only their own review transitions',async(
    ['normal',false,false,null],['split',true,false,null],['single',false,true,null],['summary',false,false,'first'],
    ['page',false,false,'next'],['last',false,false,null],['unreadable',false,false,'same-position-unavailable']])
  assert.match(modelContext,/不是|不代表必须再查/)
- const review=(eventId,taskIds,mode)=>registered.get('resident_self_check_review').execute({eventId,taskIds,...mode?{mode}:{}},exec)
+ const review=(eventId,taskIds,mode)=>registered.get('resident_delegate').execute({kind:'review-self-check','review-self-check':{eventId,taskIds,...mode?{mode}:{}}},exec)
  await assert.rejects(review('normal',['a'],'evidence-page'),/ROUTER_SELF_CHECK_RECURSION.*"evidencePage":null/)
  await assert.rejects(review('last',['e'],'evidence-page'),/ROUTER_SELF_CHECK_RECURSION/)
  await assert.rejects(review('summary',['a'],'evidence-page'),{message:'ROUTER_SELF_CHECK_SCOPE'})
@@ -2901,7 +2903,7 @@ for(const standalone of [true,false])test('hourly self-check can dispatch one ne
  await h.service.routerSelfCheck(clock.nextAt)
  await import('./fixtures/resident-router-host.js').then(x=>x.eventually(()=>attempt===3&&binding,'self-check Work dispatch'))
  await h.service.whenIdle()
- const calls=h.results.filter(row=>row.name==='resident_task_plan')
+ const calls=h.results.filter(row=>routerResultName(row)==='resident_task_plan')
  assert.equal(calls.length,3)
  assert.equal(calls[0].result.isError,true)
  assert.equal(calls[1].result.isError,false)
@@ -2985,7 +2987,7 @@ test('foreground yield resumes a dispatched self-check without replaying its acc
    assert.equal(settled.sharedHold,undefined)
  }finally{release.resolve()}
  await h.service.whenIdle()
- assert.equal(h.results.filter(row=>row.name==='resident_self_check_review'&&!row.result.isError).length,1)
+ assert.equal(h.results.filter(row=>routerResultName(row)==='resident_self_check_review'&&!row.result.isError).length,1)
  assert.equal(workTurns,2,'accepted review result is still independently handled')
 })
 
@@ -3754,15 +3756,15 @@ test('mixed Router batch allows an admitted ordinary task and reply beside an un
  assert.equal(replies[0].source.sourceId,'fresh')
  const plan={operationId:'read-only-plan',selfCheck:{eventId:check.id,taskId:'other',progressReassessment:true},
   tasks:[{taskId:'readonly',title:'Read receipts',objective:'Read receipts',requirements:[],workRole:'investigation',reportsFinal:false,handoff:'Inspect existing receipts.'}],dependencies:[]}
- await registered.get('resident_task_plan').execute(plan,exec)
+ await registered.get('resident_delegate').execute({kind:'plan',plan},exec)
  assert.deepEqual(plans[0].selfCheck,{eventId:check.id,taskId:'other'})
- await assert.rejects(registered.get('resident_task_plan').execute({...plan,selfCheck:{...plan.selfCheck,taskId:'a'}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
+ await assert.rejects(registered.get('resident_delegate').execute({kind:'plan',plan:{...plan,selfCheck:{...plan.selfCheck,taskId:'a'}}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
  assert.equal(plans.length,1)
- await registered.get('resident_task_plan').execute({operationId:'ordinary-plan',...source,tasks:plan.tasks,dependencies:[]},exec)
+ await registered.get('resident_delegate').execute({kind:'plan',plan:{operationId:'ordinary-plan',...source,tasks:plan.tasks,dependencies:[]}},exec)
  assert.equal(plans[1].sourceId,source.sourceId)
  assert.equal(plans[1].selfCheck,undefined)
  events=[check]
- await assert.rejects(registered.get('resident_task_plan').execute({operationId:'patrol-only',...source,tasks:plan.tasks,dependencies:[]},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
+ await assert.rejects(registered.get('resident_delegate').execute({kind:'plan',plan:{operationId:'patrol-only',...source,tasks:plan.tasks,dependencies:[]}},exec),{code:'ROUTER_SELF_CHECK_PLAN_SCOPE'})
  assert.equal(plans.length,2)
  events=[check,{...incoming,state:'consumed'}]
  await registered.get('resident_task_action').execute(reopen,exec)

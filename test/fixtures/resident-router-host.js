@@ -1,5 +1,5 @@
 import {join} from 'node:path'
-import {memoryHost,scriptedSkillGeneration} from './memory-host.js'
+import {memoryHost,scriptedSkillGeneration,controlScenarioName} from './memory-host.js'
 import {nativeTestTimeout} from './native-lifecycle.js'
 import {GLOBAL_ROUTER_SESSION,residentActionName,controlLookupFields} from '../../src/channels/router-identity.js'
 import {STANDALONE_SELF_CHECK_SCOPE} from '../../src/channels/router-self-check.js'
@@ -12,8 +12,9 @@ export const requestText = body => body.messages.flatMap(message => typeof messa
 export const controlDependency=(taskId,{operationId,dependencyId,completionEventId,decision,evidence})=>({tool:'resident_delegate',args:{kind:'dependency',taskId,dependencyDecision:{operationId,dependencyId,completionEventId,decision,evidence}}})
 export const controlFollowUp=({taskId,taskVersion:_,...followUp})=>({tool:'resident_delegate',args:{kind:'follow-up',taskId,followUp}})
 export const routerCallName=call=>call?.name==='resident_delegate'||call?.name==='resident_lookup'
-  ?residentActionName(call.name,JSON.parse(call.arguments)):call?.name
-export const routerResultName=row=>residentActionName(row.name,row.args)
+  ?controlCallName(call.name,JSON.parse(call.arguments)):call?.name
+const controlCallName=(name,args)=>{const label=controlScenarioName(name,args);return label!==name?label:residentActionName(name,args)}
+export const routerResultName=row=>controlCallName(row.name,row.args)
 export const requestTools = body => body.tools?.map(tool => tool.function.name) ?? []
 // Older scenario scripts still express business operations by semantic name.
 // Translate their scripted requests, not the observed catalogue or journal.

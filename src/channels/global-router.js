@@ -552,7 +552,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const previousTools=owner.session.getActiveToolNames()
     try{
       if(owner.agent.admission.status(packet.id)!=='admitted'){
-        owner.session.setActiveToolsByName(['resident_review_held_source'])
+        owner.session.setActiveToolsByName(['resident_delegate'])
         await owner.enqueue(packet);await owner.deliver(packet.id);await owner.whenIdle()
       }
     }finally{

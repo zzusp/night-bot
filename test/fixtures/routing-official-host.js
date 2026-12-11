@@ -1,5 +1,6 @@
 import {convertToLlm,estimateTokens} from '@earendil-works/pi-coding-agent'
 import {createHost} from '../../src/host.js'
+import {canonicalControlFixtureChoice} from './memory-host.js'
 import {createAssistantMessageEventStream,getCurrentTools,getCurrentSystemPrompt,normalizeContext} from '@earendil-works/pi-ai'
 import {openResidentStore} from '../../packages/dingtalk-core/store.js'
 import {openTaskSessionService} from '../../packages/dingtalk-core/task-session-service.js'
@@ -52,9 +53,10 @@ export async function nativeTaskHost(root,decide,options={}){
       callOptions.signal?.throwIfAborted()
      }
      const responseText=typeof calls?.text==='string'?calls.text:handoffText
+     const control=request.tools.find(tool=>tool.name==='resident_delegate')?.parameters?.properties
      if(responseText!==undefined)calls=[]
      const failure=options.providerError?.(request)
-     result={role:'assistant',provider:model.provider,model:model.id,api:model.api,content:failure?[]:responseText!==undefined?[{type:'text',text:responseText}]:calls.map(call=>({type:'toolCall',id:'routing-call-'+(++sequence),name:call.name,arguments:call.args})),usage,timestamp:Date.now(),stopReason:failure?'error':calls.length?'toolUse':'stop',...failure?{errorMessage:failure.message??String(failure)}:{}}
+     result={role:'assistant',provider:model.provider,model:model.id,api:model.api,content:failure?[]:responseText!==undefined?[{type:'text',text:responseText}]:calls.map(call=>{const {name,args}=canonicalControlFixtureChoice(call.name,call.args,control);return {type:'toolCall',id:'routing-call-'+(++sequence),name,arguments:args}}),usage,timestamp:Date.now(),stopReason:failure?'error':calls.length?'toolUse':'stop',...failure?{errorMessage:failure.message??String(failure)}:{}}
      }
     }catch(error){if(process.env.NIGHT_BOT_TEST_DEBUG)console.error('ROUTING_MODEL_ERROR',error);result={role:'assistant',provider:model.provider,model:model.id,api:model.api,content:[],usage,timestamp:Date.now(),stopReason:callOptions.signal?.aborted?'aborted':'error',errorMessage:error.stack??error.message}}
     if(options.estimateUsage===true){

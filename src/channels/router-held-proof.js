@@ -1,9 +1,8 @@
-import {ROUTER_TOOL_SEARCH} from '../runtime/pi-router-tool-loadout.js'
 import {routerCallNotStarted} from '../runtime/router-preexecution-proof.js'
 import {isGlobalRouter,residentActionName,residentActionArgs,residentLookupArgs} from './router-identity.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
 
-const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
+const readOnly=new Set(['tool_search','resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
 const observationalCall=call=>{
   const lookup=residentLookupArgs(call.name,call.arguments)
   return (readOnly.has(call.name)||lookup)&&lookup?.background===undefined
@@ -120,10 +119,11 @@ export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireIn
         const memoryRead=pending?.call.name==='read'&&message.toolName==='read'&&message.isError===false
           &&message.details?.nativeResult?.value?.kind==='night-router-memory-file'
         const receipt=message.details?.nativeResult?.value
-        const staleReminderCheck=turn.eventIds.length===1&&typeof staleReminderTaskId==='string'&&pending?.call.name==='resident_self_check_review'
+        const staleReminderCheck=turn.eventIds.length===1&&typeof staleReminderTaskId==='string'&&residentActionName(pending?.call.name,pending?.call.arguments)==='review-self-check'
           &&message.toolName===pending.call.name&&message.isError===false
-          &&pending.call.arguments?.eventId===scope.eventId&&pending.call.arguments.taskIds?.length===1
-          &&pending.call.arguments.taskIds[0]===staleReminderTaskId
+          &&residentActionArgs(pending.call.name,pending.call.arguments)?.eventId===scope.eventId
+          &&residentActionArgs(pending.call.name,pending.call.arguments)?.taskIds?.length===1
+          &&residentActionArgs(pending.call.name,pending.call.arguments)?.taskIds?.[0]===staleReminderTaskId
           &&receipt?.status==='stale-task-reminder'&&receipt.eventId===scope.eventId&&receipt.taskId===staleReminderTaskId&&receipt.readOnly===true
         if(!memoryRead&&!staleReminderCheck&&(!pending||!native.header?.id||!routerCallNotStarted(turn.entries,{sessionId:native.header.id,packetId:turn.id,...pending,result:entry})))return
         calls.delete(message.toolCallId)
@@ -136,8 +136,8 @@ export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireIn
 // These tools synchronously return the durable action/outbox receipt or
 // accept a separately durable background review. A successful receipt is
 // not evidence that the background review, task or send itself is complete.
-const selfCheckActionReceipts=new Set(['resident_self_check_review','resident_task_action','resident_progress_follow_up','resident_external_progress_put','resident_external_progress_remove','resident_external_progress_check',
-  'resident_historical_review_record','resident_task_plan','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_reply','resident_router_settle'])
+const selfCheckActionReceipts=new Set(['review-self-check','resident_task_action','resident_progress_follow_up','resident_external_progress_put','resident_external_progress_remove','resident_external_progress_check',
+  'record-historical-review','plan-work','resident_task_close','resident_task_delivered','resident_dependency_evaluate','resident_router_reply','resident_router_settle'])
 function receiptedRouterTurn(native,scope){
   const turn=committedRouterTurn(native,scope)
   if(!turn)return

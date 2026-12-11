@@ -70,7 +70,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
   }
   const noCurrentCheck=()=>({status:'not-executed',reason:'这条提醒不在本轮待办，未翻页、未提交核查。不要用旧提醒重试；按任务 ID 查看当前情况。'})
   return [
-    {name:'resident_historical_review_record',description:'仅在手工历史复核轮使用。按本轮任务逐条登记保留等待或证据不足；说明实际等待条件、现有证据缺口或未能执行的原因，不填正文、凭据或猜测。已交付、确认关闭和沿原任务续办用原任务动作，不在这里代填。',
+    {name:'record-historical-review',description:'仅在手工历史复核轮使用。按本轮任务逐条登记保留等待或证据不足；说明实际等待条件、现有证据缺口或未能执行的原因，不填正文、凭据或猜测。已交付、确认关闭和沿原任务续办用原任务动作，不在这里代填。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskId','state','reason'],properties:{eventId:text(300),taskId:text(300),state:{enum:['waiting','blocked']},reason:text(1024)}},
       async execute(args,exec){
         const event=await scope(exec,args.eventId,[args.taskId])
@@ -78,7 +78,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
         return command('router.historical-review.record',{...args,eventId:event.id,conversationId:binding.conversationId,generation:binding.generation,
           operationId:`historical-disposition:${event.id}:${args.taskId}`})
       }},
-    {name:'resident_self_check_tasks',isConcurrencySafe:()=>true,description:'分页读取本轮自检任务账本：每页 200 条，不读取执行日志。省略 offset 从已保存的页继续。完成当前页判断后再使用 nextOffset，推进位置；acceptedTaskIds 已有深查回执，不重派。根据最近进展、状态、依赖和约定时间由 Router 判断是否需要深查。',
+    {name:'list-self-check-tasks',isConcurrencySafe:()=>true,description:'分页读取本轮自检任务账本：每页 200 条，不读取执行日志。省略 offset 从已保存的页继续。完成当前页判断后再使用 nextOffset，推进位置；acceptedTaskIds 已有深查回执，不重派。根据最近进展、状态、依赖和约定时间由 Router 判断是否需要深查。',
       parameters:{type:'object',additionalProperties:false,required:['eventId'],properties:{eventId:text(300),offset:{type:'integer',minimum:0}}},
       execute:async({eventId,offset=0},exec)=>{
         const event=await scope(exec,eventId,[],{read:true})
@@ -87,7 +87,7 @@ export function routerSelfCheckTools({binding,currentEvents,startLookup,query,co
         await command('router.self-check.page',{conversationId:binding.conversationId,generation:binding.generation,eventId:event.id,offset})
         return query('router.self-check.tasks',{conversationId:binding.conversationId,eventId:event.id})
       }},
-    {name:'resident_self_check_review',isConcurrencySafe:()=>true,description:'初次核查也可直接选择 mode=summary（只读账本），需要日志再选择默认详细核查；摘要回执可对其中任一任务继续分页读取证据。仅在任务跟进或核查回报事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。由 Router 按任务关联性和证据量分组，不固定组大小，不限并发组数。独立分组并行提交，回执的 acceptedTaskIds 是本次接纳范围；若返回 overlappingTaskIds，本组未接纳，去掉这些已接纳的任务后自行决定是否重提。多任务超限时用失败回报的 eventId 拆成更小组；单任务超限可用同一回报提交 mode=summary，仅看目标、状态和账本结果。简查后证据不足时，根据成功回报的 eventId 提交 mode=evidence-page，一次查一段；还有 nextCursor 才能继续用最新回报翻页。证据页暂不可读时会保留位置；如需再查，用这次暂不可读回报的 eventId 重试，不连续空转。提交获接纳后结清当前事件，不等结果；各组结果保留独立回执，同轮分批送回 Router。',
+    {name:'review-self-check',isConcurrencySafe:()=>true,description:'初次核查也可直接选择 mode=summary（只读账本），需要日志再选择默认详细核查；摘要回执可对其中任一任务继续分页读取证据。仅在任务跟进或核查回报事件使用。派一个异步只读核查会话检查本次自检事件绑定的执行会话（包括无渠道任务）。由 Router 按任务关联性和证据量分组，不固定组大小，不限并发组数。独立分组并行提交，回执的 acceptedTaskIds 是本次接纳范围；若返回 overlappingTaskIds，本组未接纳，去掉这些已接纳的任务后自行决定是否重提。多任务超限时用失败回报的 eventId 拆成更小组；单任务超限可用同一回报提交 mode=summary，仅看目标、状态和账本结果。简查后证据不足时，根据成功回报的 eventId 提交 mode=evidence-page，一次查一段；还有 nextCursor 才能继续用最新回报翻页。证据页暂不可读时会保留位置；如需再查，用这次暂不可读回报的 eventId 重试，不连续空转。提交获接纳后结清当前事件，不等结果；各组结果保留独立回执，同轮分批送回 Router。',
       parameters:{type:'object',additionalProperties:false,required:['eventId','taskIds'],properties:{eventId:text(300),mode:{enum:['summary','evidence-page']},taskIds:{type:'array',minItems:1,uniqueItems:true,items:text(300)},
         methodHints:{type:'array',minItems:1,maxItems:5,items:{type:'object',additionalProperties:false,required:['kind','key','usage'],
           properties:{kind:{enum:['memory','skill']},key:text(140),usage:text(250)}}}}},
