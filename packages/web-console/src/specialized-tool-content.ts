@@ -84,6 +84,10 @@ export function specializedToolSummary(toolName: string, output?: {
     if (!value) return null;
     if (toolName === 'resident_task_action' && (value.accepted === false || value.received === false)) return {label:'未接纳',tone:'warning'};
     if (toolName === 'resident_task_plan' && residentPlan(value,true)) return {label:'安排已记录',tone:'success'};
+    if (toolName === 'resident_delegate.inboxDecision' && value.result && typeof value.result === 'object') {
+      const pending = (value.result as Record<string, unknown>).pendingTaskOutcomes;
+      return Array.isArray(pending) && pending.length ? {label:'有事件待处置',tone:'warning'} : {label:'已结清',tone:'success'};
+    }
     if (toolName === 'resident_router_settle' || toolName === 'resident_delegate.inboxDecision') {
       const settlement = residentSettlement(value,true);
       if (settlement) return settlement.pendingTaskOutcomeCount ? {label:'有事件待处置',tone:'warning'} : {label:'已结清',tone:'success'};
@@ -120,7 +124,7 @@ export function specializedToolPresentation({toolName, phase, text, offset = 0, 
   const descriptor = specializedToolDescriptor(toolName);
   if (!descriptor) return null;
   const plain = {...descriptor, fields: [], text};
-  if (offset !== 0 || !complete) return plain;
+  if (offset !== 0 || !complete || toolName === 'resident_delegate.inboxDecision') return plain;
   if (isError) return descriptor.kind === 'task' && phase === 'output' ? {...descriptor,fields:[],taskFailure:text} : plain;
   if (descriptor.kind==='task') {
     if (phase==='input') {
@@ -158,7 +162,7 @@ export function specializedToolPresentation({toolName, phase, text, offset = 0, 
     const action = phase === 'input' ? residentTaskAction(value) : status === 'completed' ? residentTaskAction(undefined,value) : null;
     if (action) return {...descriptor, fields:[], action};
   }
-  if ((toolName === 'resident_router_settle' || toolName === 'resident_delegate.inboxDecision') && (phase === 'input' || status === 'completed')) {
+  if (toolName === 'resident_router_settle' && (phase === 'input' || status === 'completed')) {
     const settlement=residentSettlement(value,phase==='output');
     if(settlement)return {...descriptor,fields:[],settlement};
   }
