@@ -3245,7 +3245,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const validState=reopening?closedByRouter||task.status==='completed'&&task.control==='active':task.status==='active'&&task.control==='active'
       if(!a.handoff||!validState||source.resources?.length
         ||reopening&&(!task.drained||task.recovering||blockers(task.taskId).operations.length
-          ||autoInput&&(source.actorId!==task.ownerActorId||task.effectReconciliations?.some(effect=>effect.state==='prepared')))
+          ||autoInput&&task.effectReconciliations?.some(effect=>effect.state==='prepared'))
         ||a.useCurrentTask!==true&&(a.expectedRequirementRevision!==task.requirementRevision||a.expectedControlRevision!==task.controlRevision
         ||a.expectedContextRevision!==(task.contextRevision??0)))fail('ROUTER_INBOX_SUPPLEMENT_STALE')
       const text=normalizeRouterHandoff(a.handoff)
@@ -3287,11 +3287,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(['task.completed','task.blocked'].includes(event?.kind)&&!outcomeBinding(task,event.taskEventId&&readEvent(event.taskEventId),a.conversationId))
           fail('ROUTER_TASK_INPUT_SCOPE')
         const reopening=task.status==='completed'||!internal&&task.status==='closed'&&task.closeKind==='not-pursuing'
-        if(reopening&&(internal&&(taskGoalDelivered(task)||currentEvent.kind==='router.external-progress.completed'
+        if(reopening&&internal&&(taskGoalDelivered(task)||currentEvent.kind==='router.external-progress.completed'
             &&!(watchId===undefined&&currentEvent.externalProgress?.reassessment?.taskId===task.taskId&&currentEvent.externalProgress.reassessment.canContinue)
             &&!currentEvent.externalProgress?.observations?.some(item=>item.taskId===task.taskId&&item.status==='changed'
-              &&item.canContinue&&(watchId===undefined||item.watchId===watchId)))
-          ||!internal&&source.actorId!==task.ownerActorId))fail('ROUTER_TASK_INPUT_STOPPED')
+              &&item.canContinue&&(watchId===undefined||item.watchId===watchId))))fail('ROUTER_TASK_INPUT_STOPPED')
         if(task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||task.recovering
           ||task.control!=='active'&&!(reopening&&task.closeKind==='not-pursuing')
           ||!reopening&&task.status!=='active'||reopening&&(!task.drained||blockers(task.taskId).operations.length
@@ -3343,7 +3342,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(row?.kind!=='router.lookup.completed'||row.conversationId!==a.conversationId||row.state!=='pending'||row.sharedHold||row.deliveryHold
           ||result?.state!=='completed'||result.sourceId!==source.sourceId||result.messageVersion!==source.version
           ||!result.snapshots?.some(snapshot=>snapshot.taskId===task.taskId)||!latest(source))fail('ROUTER_TASK_INPUT_SCOPE')
-        if(source.actorId!==task.ownerActorId||taskGoalDelivered(task)
+        if(taskGoalDelivered(task)
           ||task.status!=='completed'||task.control!=='active'||!task.drained||task.recovering
           ||task.archivedAt||task.archiveRestoreHold||task.archiveRestore?.reviewRequired||blockers(task.taskId).operations.length
           ||task.effectReconciliations?.some(effect=>effect.state==='prepared'))fail('ROUTER_TASK_INPUT_STOPPED')
@@ -3380,7 +3379,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         ||a.kind==='task.resume'&&a.action.humanRequestId===undefined||a.kind==='task.control'&&a.action.control==='active'
       const direct=a.useCurrentTask===true&&a.inputSource===false&&!continuationEvent
       const directWork=direct&&(sameWork||typeof a.continuation==='string')
-      if(directWork&&(source.retracted||source.actorId!==task.ownerActorId||!latest(source)||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold))
+      if(directWork&&(source.retracted||!latest(source)||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold))
         fail('ROUTER_SOURCE_STALE')
       if(directWork&&(task.recovering||task.archiveRestoreHold||task.archiveRestore?.reviewRequired))
         fail('ROUTER_TASK_INPUT_STOPPED')
