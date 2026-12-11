@@ -1,4 +1,3 @@
-import {requestEvidence} from './fixtures/resident-router-host.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -372,7 +371,7 @@ for(const [recurring,restartOnly] of [[false,false],[true,false],[false,true]])t
    if(!last&&completionCommandId){closedRounds++;return settle()}
    if(!last)return call('resident_self_check_tasks',{eventId:row.id})
    if(last==='resident_self_check_tasks'&&!planned){
-    const {tasks}=requestEvidence(body)
+    const {tasks}=JSON.parse(body.messages.at(-1).content)
     const item=tasks.find(task=>task.taskId===parent)
     assert.equal(item.deliveryAt,fixtureDelivery)
     assert.equal(item.reassessAt,fixtureReview)
