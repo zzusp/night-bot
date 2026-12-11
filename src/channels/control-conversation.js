@@ -13,7 +13,7 @@ const instruction='You are the temporary Control session. The latest Control req
 
 export function createControlConversations({ctx,models}){
  const agents=ctx.get('agents'),routes=ctx.get('taskSessionRoutes'),paths=ctx.get('runtimePaths'),sessions=new Map()
- async function open(id){
+ async function open(id,readOnly=false){
   const sessionId='control-'+id
   const root=await privateDirectory(join(paths.workspaces,'router-control'))
   const directory=await mkdtemp(join(root,'run-'))
@@ -22,9 +22,10 @@ export function createControlConversations({ctx,models}){
   routes.set(sessionId,journal)
   try{
    row.handle=await agents.create({sessionId,meta:{cwd:directory,agentPreset:'night-bot',origin:'subagent'},agentOptions:models(),
-    authorizeInput:async packet=>isDeepStrictEqual(packet,row.request?.packet),
+    authorizeInput:async packet=>!readOnly&&isDeepStrictEqual(packet,row.request?.packet),
     setup(childCtx,child){
      const tools=childCtx.get('tools')
+     if(readOnly){tools.restrict({allow:[]});return}
      const [send]=peerTools({invoke:async(_kind,args,exec)=>{
       const req=row.request
       if(!req||exec.agent!==child||!isDeepStrictEqual(args,req.args))throw fail('CONTROL_PEER_TARGET_MISMATCH')
@@ -35,7 +36,7 @@ export function createControlConversations({ctx,models}){
      tools.guard(exec=>exec.agent===child&&exec.name==='task_peer_send'?undefined:'CONTROL_HANDOFF_ONLY')
      childCtx.get('systemPrompt').section({name:'router:control',order:0,interpolate:false,text:instruction})
     }})
-   row.handle.session.setActiveToolsByName(['task_peer_send'])
+   row.handle.session.setActiveToolsByName(readOnly?[]:['task_peer_send'])
    sessions.set(id,row)
    return row
   }catch(error){
@@ -46,6 +47,10 @@ export function createControlConversations({ctx,models}){
  }
  return {
   target:id=>sessions.get(id)?.taskId,
+  async read(id,act){
+   const row=sessions.get(id)??await agents.withoutInitiator(()=>open(id,true))
+   return {controlSessionId:row.sessionId,records:await act()}
+  },
   deliver(id,{taskId,instruction:note,operationId},act){
    return agents.withoutInitiator(()=>ctx.get('tools').withoutPermissionExecution(async()=>{
     const row=sessions.get(id)??await open(id)
