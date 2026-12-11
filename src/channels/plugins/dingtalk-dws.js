@@ -3,7 +3,7 @@ import {dwsEnvironment,dwsAccountPolicy} from './dws-environment.js'
 import {join} from 'node:path'
 import {createDwsAdapter,formatDwsGroupReplyText,formatDwsReplyText} from '../../../packages/dingtalk-core/dws-adapter.js'
 import {createNodeDwsRunner} from '../../../packages/dingtalk-core/dws-runner.js'
-import {messageTimestamp,normalizeHistoryMessage,startDwsBridge} from '../../../packages/dingtalk-core/dws-bridge.js'
+import {normalizeHistoryMessage,startDwsBridge} from '../../../packages/dingtalk-core/dws-bridge.js'
 import {sendWorkflowNotification,notificationOpenTaskId} from '../../../packages/dingtalk-core/group-message.js'
 import {readTaskNotificationDelivery,readOperatorNotificationDelivery,recallOperatorNotification} from '../../../packages/dingtalk-core/task-notification-readback.js'
 import {readTaskFileDelivery} from '../../../packages/dingtalk-core/task-final-delivery.js'
@@ -59,6 +59,7 @@ export async function apply(ctx,config={},dependencies={}){
   let closing,preparing,unregister=()=>{},unregisterPlugin=()=>{},stopObserver=()=>{},stopOperator
   const stop=()=>closing??=(async()=>{
     closed=true
+    if(deferredWake)clearTimeout(deferredWake)
     const errors=[]
     for(const action of [()=>preparing,()=>stopAuthObserver?.(),()=>startTail,()=>settingsTail,()=>stopBridge?.setIngressPaused(true),()=>stopBridge?.(),()=>Promise.allSettled([...ingressCalls]),()=>ingressStore?.drain()])try{await action()}catch(error){errors.push(error)}
     if(errors.length)throw new AggregateError(errors,'DINGTALK_SHUTDOWN_FAILED')
@@ -300,7 +301,9 @@ export async function apply(ctx,config={},dependencies={}){
     const operation=ingressTail.then(()=>receiveHistoryMessage(raw,options))
     ingressTail=operation.catch(()=>{})
     ingressCalls.add(operation)
-    try{return await operation}finally{ingressCalls.delete(operation)}
+    try{return await operation}
+    catch(error){retryEarlyIntake=true;throw error}
+    finally{ingressCalls.delete(operation);armDeferredRetry()}
   }
   const acceptHistoryMessage=(raw,options)=>{
     if(closed||!app||!readyBound||!config.enabled)return Promise.reject(failure('CHANNEL_PLUGIN_NOT_READY'))
@@ -318,6 +321,30 @@ export async function apply(ctx,config={},dependencies={}){
   const recoverRecalls=async()=>{
     const {pendingRecalls=[],deferredMessages=[]}=ingressStore.snapshot()
     for(const row of pendingRecalls)if(!deferredMessages.some(item=>item.messageId===row.messageId))await receiveRecall(row)
+  }
+  let deferredWake,deferredDelay=2_000,retryEarlyIntake=false
+  const hasDeferredIntake=()=>{
+    const state=ingressStore?.snapshot()
+    if(state?.deferredMessages?.length||state?.pendingRecalls?.length)return true
+    if(retryEarlyIntake)retryEarlyIntake=earlyStore().pending(earlyScope(),0).length>0
+    return retryEarlyIntake
+  }
+  const armDeferredRetry=()=>{
+    if(deferredWake||closed||config.receivePaused||!config.enabled||!stopBridge?.retryDeferredIngress||!hasDeferredIntake())return
+    deferredWake=setTimeout(async()=>{
+      try{
+        if(!closed&&!config.receivePaused&&config.enabled&&hasDeferredIntake()){
+          await recoverRecalls()
+          await stopBridge.retryDeferredIngress(config.binding.conversationId)
+        }
+      }catch{ctx.logger.warn('DINGTALK_DEFERRED_READ_FAILED')}
+      finally{
+        deferredWake=undefined
+        deferredDelay=hasDeferredIntake()?Math.min(deferredDelay*2,30_000):2_000
+        armDeferredRetry()
+      }
+    },deferredDelay)
+    deferredWake.unref?.()
   }
   let earlyAfter=0,legacyAfter
   const retryDeferredIngress=async(conversationId,isCurrent)=>{
@@ -376,6 +403,7 @@ export async function apply(ctx,config={},dependencies={}){
   }
   const changeIngress=async(paused,{enabled=config.enabled}={})=>{
     const previous=config.receivePaused,wasEnabled=config.enabled
+    if((paused||!enabled)&&deferredWake){clearTimeout(deferredWake);deferredWake=undefined}
     // A resumed listener may call back immediately. Its persisted bridge gate
     // remains closed until the resume write has succeeded.
     if(!paused)config.receivePaused=false
@@ -385,6 +413,7 @@ export async function apply(ctx,config={},dependencies={}){
       else if(ingressStore&&(paused||!enabled))await persistPaused()
       config.receivePaused=paused
       if(paused)await Promise.allSettled([...ingressCalls])
+      else armDeferredRetry()
     }catch(error){config.receivePaused=previous;config.enabled=wasEnabled;throw error}
   }
   const ingressControl={version:1,backfill:'history',
@@ -492,55 +521,24 @@ export async function apply(ctx,config={},dependencies={}){
       if(key==='taskSessionNotifications')return true
       return Reflect.get(target,key)
     }})
-    const {paused,pausedAt,recoveryFromAt,firstStartedAt,backfillThroughAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
-    let lastRevisionScan=Date.parse(backfillThroughAt??firstStartedAt),revisionScanEnd,revisionCompareBefore
-    const ingressFrom=({recovering,end})=>{
+    const {paused,pausedAt,recoveryFromAt}=ingressStore.snapshot(),ingressState={paused,pausedAt,recoveryFromAt}
+    const ingressFrom=({recovering})=>{
       const state=ingressStore.snapshot()
-      const earlier=(left,right)=>left&&(!right||Date.parse(left)<=Date.parse(right))?left:right
-      let from=earlier(state.recoveryFromAt,health.groups?.[0]?.backfill?.recoveryFromAt)
-      if(recovering&&!from&&!state.backfillThroughAt)from=state.consumedAt
-      const endAt=Date.parse(end)
-      revisionScanEnd=revisionCompareBefore=undefined
-      if(endAt-lastRevisionScan>=60_000){
-        lastRevisionScan=endAt
-        revisionScanEnd=end
-        revisionCompareBefore=Date.parse(from)
-        from=earlier(from,new Date(Math.max(Date.parse(firstStartedAt),endAt-300_000)).toISOString())
-      }
-      return from
-    }
-    const selectHistory=async(messages,{end})=>{
-      if(revisionScanEnd!==end||!Number.isFinite(revisionCompareBefore))return messages
-      const facts=ctx.channels.groupContext(contextId)?.messageFacts,selected=[]
-      for(const message of messages){
-        if(messageTimestamp(message.createTime)>=revisionCompareBefore){selected.push(message);continue}
-        // The extra overlap compares known text only; expiring media references are not edits.
-        const prior=facts?.[message.messageId]
-        if(!prior||prior.retracted)continue
-        const sourceId='im:'+hash(JSON.stringify([contextId,message.messageId,prior.version??1]))
-        const source=await app.tasks.store?.query({kind:'source.get',sourceId})
-        if(source?.routed!==true||source.retracted||source.text===(message.text??''))continue
-        if(message.senderIdentityVerified!==false&&(message.senderOpenDingTalkId??message.sender_open_dingtalk_id))selected.push(message)
-        else{
-          try{
-            const [exact]=await readExactDingtalkMessages(runner,config.binding,[{messageId:message.messageId,occurredAt:prior.occurredAt}])
-            if(source.text!==(exact.text??''))selected.push(exact)
-          }catch{ctx.logger.warn('DINGTALK_HISTORY_EDIT_READ_FAILED')}
-        }
-      }
-      return selected
+      const bridgeFrom=health.groups?.[0]?.backfill?.recoveryFromAt
+      const from=state.recoveryFromAt&&(!bridgeFrom||Date.parse(state.recoveryFromAt)<=Date.parse(bridgeFrom))?state.recoveryFromAt:bridgeFrom
+      return from??(recovering&&!state.backfillThroughAt?state.consumedAt:undefined)
     }
     const completeGroupRange=async(_id,range)=>{
       await recoverRecalls()
       await writeCursor(ingressStore.completedRange(range))
       if(!(Date.parse(ingressStore.snapshot().backfillThroughAt??'')>=Date.parse(range.end)))throw failure('DINGTALK_HISTORY_RECOVERY_FAILED')
-      if(revisionScanEnd===range.end)revisionScanEnd=revisionCompareBefore=undefined
     }
-    stopBridge=startDwsBridge({privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,selectHistory,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
+    stopBridge=startDwsBridge({groupBackfillIntervalMs:0,privatePeerIds:privatePeers,operatorRepliesEnabled:config.operatorNotifications===true,runtime:facade,adapter:{...dingtalkIngressAdapter(adapter,config,{runner,getFromAt:ingressFrom,retryDeferredIngress,completeGroupRange,onRecall:acceptHistoryMessage,onReaction:acceptReaction,beforeRangeRead:recoverRecalls}),recordIncoming:recordLive},logger:{info:()=>{},warn:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED'),error:()=>ctx.logger.warn('DWS_CHANNEL_IO_FAILED')},humanUserId:config.humanUserId,currentDwsUserName:config.currentUserName,ingressState,saveIngressState:state=>ingressStore.saveBridgeState(state).catch(error=>{cursorError=true;health={...health,healthy:false,state:'error',lastError:'DINGTALK_CURSOR_PERSIST_FAILED'};throw error}),onHealthChange:value=>{health={...value,configured:true,state:closed?'stopped':cursorError?'error':value.ingress?.paused?'paused':value.ingress?.recovering?'recovering':'listening',...cursorError?{healthy:false,lastError:'DINGTALK_CURSOR_PERSIST_FAILED'}:{}}}})
     // Shutdown also writes a paused checkpoint. Only the Host-selected user
     // preference keeps a new process paused; ordinary restarts resume recovery.
     // Explicit operator-approval subscriptions remain a separate control path.
     if(ingressState.paused&&!config.receivePaused&&config.enabled)await stopBridge.setIngressPaused(false)
+    armDeferredRetry()
   }
   const attemptStart=()=>{
     const operation=startTail.then(async()=>{
