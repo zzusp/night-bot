@@ -491,9 +491,13 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       db.exec(`CREATE TABLE IF NOT EXISTS dynamic_channel_ingress(
         sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, event_key TEXT NOT NULL,
         native_id TEXT NOT NULL, occurred_at TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)),
-        state TEXT NOT NULL DEFAULT 'received' CHECK(state IN ('received','deferred','settled')), UNIQUE(scope,event_key));
+        state TEXT NOT NULL DEFAULT 'received' CHECK(state IN ('received','deferred','settled')),
+        delivery TEXT, first_seen_at_ms INTEGER, sqlite_committed_at_ms INTEGER, host_entered_at_ms INTEGER, UNIQUE(scope,event_key));
         CREATE INDEX IF NOT EXISTS dynamic_channel_ingress_pending ON dynamic_channel_ingress(scope,sequence) WHERE state='received';
         CREATE INDEX IF NOT EXISTS dynamic_channel_ingress_native ON dynamic_channel_ingress(scope,native_id)`)
+      const ingressColumns=new Set(db.prepare('PRAGMA table_info(dynamic_channel_ingress)').all().map(row=>row.name))
+      for(const [column,kind] of [['delivery','TEXT'],['first_seen_at_ms','INTEGER'],['sqlite_committed_at_ms','INTEGER'],['host_entered_at_ms','INTEGER']])
+        if(!ingressColumns.has(column))db.exec('ALTER TABLE dynamic_channel_ingress ADD COLUMN '+column+' '+kind)
       db.exec(sourceHistorySchema+routerWorkSchema+routerOutcomeInspectionIndex+routerPendingQueueIndex) // 安装身份和 owner 校验后才维护派生索引。
       // Recovery never authorizes a second send. Tool/process state must first be drained or reconciled.
       installTaskArchive(db, { indexes: !existed || paginationMigrate || migrate })
@@ -2522,16 +2526,15 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
     async maintain() { fail('INDEPENDENT_COORDINATION_RETIRED') },
     // Transport receipt only. Never creates a source, actor, authorization or Router event.
     channelIngress: Object.freeze({
-      record({scope,eventKey,nativeId,occurredAt,payload}){
+      record({scope,eventKey,nativeId,occurredAt,payload,delivery,firstSeenAtMs,onCommitted}){
         if(!/^[a-f0-9]{64}$/.test(scope)||!/^[a-f0-9]{64}$/.test(eventKey)
           ||typeof nativeId!=='string'||!nativeId||nativeId.length>256||typeof occurredAt!=='string'||!Number.isFinite(Date.parse(occurredAt)))fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
         const body=canonical(payload)
         if(typeof body!=='string'||Buffer.byteLength(body)>512*1024)fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
-        return transaction(()=>{
-          db.prepare('INSERT INTO dynamic_channel_ingress(scope,event_key,native_id,occurred_at,body) VALUES (?,?,?,?,?) ON CONFLICT(scope,event_key) DO NOTHING')
-            .run(scope,eventKey,nativeId,occurredAt,body)
-          return eventKey
-        })
+        const inserted=transaction(()=>db.prepare('INSERT INTO dynamic_channel_ingress(scope,event_key,native_id,occurred_at,body,delivery,first_seen_at_ms) VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope,event_key) DO NOTHING')
+          .run(scope,eventKey,nativeId,occurredAt,body,['live','backfill'].includes(delivery)?delivery:null,Number.isSafeInteger(firstSeenAtMs)?firstSeenAtMs:null).changes===1)
+        if(inserted)onCommitted?.(Date.now())
+        return eventKey
       },
       pending(scope,after=0){
         if(!/^[a-f0-9]{64}$/.test(scope)||!Number.isSafeInteger(after)||after<0)fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
@@ -2546,9 +2549,10 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
            AND (json_type(sibling.body,'$.quote') IS NOT NULL OR json_type(sibling.body,'$.recall') IS NOT NULL))`).get(scope,eventKey,nativeId)
         return row&&{occurredAt:row.occurredAt,payload:JSON.parse(row.body)}
       },
-      dispose(scope,eventKey,nativeId,state){
+      dispose(scope,eventKey,nativeId,state,{sqliteCommittedAtMs,hostEnteredAtMs}={}){
         if(!/^[a-f0-9]{64}$/.test(scope)||!/^[a-f0-9]{64}$/.test(eventKey)||typeof nativeId!=='string'||!nativeId||!['deferred','settled'].includes(state))fail('DYNAMIC_CHANNEL_INGRESS_INVALID')
-        return transaction(()=>db.prepare("UPDATE dynamic_channel_ingress SET state=? WHERE scope=? AND event_key=? AND native_id=? AND state!='settled'").run(state,scope,eventKey,nativeId).changes===1)
+        return transaction(()=>db.prepare("UPDATE dynamic_channel_ingress SET state=?, sqlite_committed_at_ms=coalesce(sqlite_committed_at_ms,?), host_entered_at_ms=coalesce(host_entered_at_ms,?) WHERE scope=? AND event_key=? AND native_id=? AND state!='settled'")
+          .run(state,Number.isSafeInteger(sqliteCommittedAtMs)?sqliteCommittedAtMs:null,Number.isSafeInteger(hostEnteredAtMs)?hostEnteredAtMs:null,scope,eventKey,nativeId).changes===1)
       }
     }),
     async command(command) {

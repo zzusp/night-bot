@@ -104,7 +104,7 @@ export function parseWorkflowApprovalDecision(text) {
   return undefined
 }
 
-export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentDwsUserName, humanPollIntervalMs = 30_000, groupBackfillIntervalMs = 10_000, groupBackfillOverlapMs = 30_000, outboxRetryIntervalMs = 10_000, listenerReconnectBaseMs = 1_000, listenerReconnectMaxMs = 30_000, listenerReadyTimeoutMs = 15_000, onHealthChange, ingressState = { paused: false }, saveIngressState = async () => {}, onDirectMessage, privatePeerIds = [], operatorRepliesEnabled = true }) {
+export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentDwsUserName, humanPollIntervalMs = 30_000, groupBackfillIntervalMs = 10_000, groupBackfillOverlapMs = 30_000, groupRecoveryRetryMs = 10_000, subscriptionHealthIntervalMs = 120_000, outboxRetryIntervalMs = 10_000, listenerReconnectBaseMs = 1_000, listenerReconnectMaxMs = 30_000, listenerReadyTimeoutMs = 15_000, onHealthChange, ingressState = { paused: false }, saveIngressState = async () => {}, onDirectMessage, privatePeerIds = [], operatorRepliesEnabled = true }) {
   if(!Array.isArray(privatePeerIds)||privatePeerIds.some(id=>typeof id!=='string'||!id))throw new Error('dws_private_peers_invalid')
   const privatePeers=new Set(privatePeerIds)
   const subscriptions = new Map()
@@ -123,7 +123,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
   let stopping = false
   let humanPollTimer
   let humanPollTail = Promise.resolve()
-  let groupBackfillTimer
+  let groupBackfillTimer, subscriptionHealthTimer, subscriptionHealthProbe, subscriptionHealthAbort
   let outboxRetryTimer
   let outboxRetryTail = Promise.resolve()
   const outboundTails = new Map()
@@ -281,6 +281,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
           ...(entry?.lastEventError ? { lastEventError: entry.lastEventError } : {}),
           ...(entry?.lastListenerExitAt ? { lastExitAt: entry.lastListenerExitAt } : {}),
           ...(entry?.lastListenerError ? { lastError: entry.lastListenerError } : {}),
+          ...(entry?.transportState ? { transport: entry.transportState } : {}),
         },
         backfill: {
           state: entry?.backfillState ?? 'never',
@@ -327,12 +328,26 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     try { onHealthChange(healthSnapshot()) } catch (error) { logger.warn(error) }
   }
   const retryDeferredIngress = entry => {
-    if (!adapter.retryDeferredIngress || entry.deferredRetry) return
+    if (!adapter.retryDeferredIngress || entry.deferredRetry) return entry.deferredRetry
     const epoch = entry.recoveryEpoch
     const current = () => !stopping && !ingress.paused && bridgeEntries.get(entry.groupId) === entry && entry.recoveryEpoch === epoch
     entry.deferredRetry = Promise.resolve().then(() => {
       if (current()) return adapter.retryDeferredIngress(entry.groupId, current)
     }).catch(error => logger.warn(error)).finally(() => { delete entry.deferredRetry })
+    return entry.deferredRetry
+  }
+  const clearRecoveryRetry = entry => {
+    clearTimeout(entry.recoveryTimer)
+    entry.recoveryTimer = undefined
+  }
+  const retryFailedRecovery = entry => {
+    if (groupBackfillIntervalMs > 0 || groupRecoveryRetryMs <= 0 || entry.recoveryTimer || stopping || ingress.paused
+      || entry.listenerState !== 'ready' || !entry.recoveryRequired || entry.transportRecoveryPending) return
+    entry.recoveryTimer = setTimeout(() => {
+      entry.recoveryTimer = undefined
+      if (bridgeEntries.get(entry.groupId) === entry) queueGroupBackfill(entry.groupId,{recovery:true})
+    },groupRecoveryRetryMs)
+    entry.recoveryTimer.unref?.()
   }
   const queueGroupBackfill = (groupId, { queueAfterActive = false, recovery = false } = {}) => {
     const entry = entryFor(groupId)
@@ -349,6 +364,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
       if (queueAfterActive) entry.recoveryQueued = true
       return entry.backfillPromise
     }
+    clearRecoveryRetry(entry)
     const isRecovery = recovery || entry.recoveryRequired
     const recoveryEpoch = entry.recoveryEpoch
     const isCurrent = () => !stopping && !ingress.paused && entry.recoveryEpoch === recoveryEpoch
@@ -437,7 +453,8 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
       const rerunAfterActive = entry.recoveryQueued
       entry.recoveryQueued = false
       publishHealth()
-      if (rerunAfterActive && !stopping && !ingress.paused && currentGroup(groupId) !== undefined) queueGroupBackfill(groupId)
+      if (rerunAfterActive && !stopping && !ingress.paused && !entry.transportRecoveryPending && currentGroup(groupId) !== undefined) queueGroupBackfill(groupId)
+      else if (isCurrent() && isRecovery && entry.backfillState === 'failed') retryFailedRecovery(entry)
       finishIngressRecovery()
     })
     return entry.backfillPromise
@@ -739,10 +756,11 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     entry.retryTimer.unref?.()
     publishHealth()
   }
-  const listenerFailed = (entry, generation, subscription, { result, error } = {}) => {
+  const listenerFailed = (entry, generation, subscription, { result, error, closing } = {}) => {
     if (stopping || bridgeEntries.get(entry.groupId) !== entry || entry.generation !== generation) return
     if (subscription !== undefined && entry.subscription !== subscription) return
     clearReadyTimer(entry)
+    clearRecoveryRetry(entry)
     if (subscription !== undefined) subscriptions.delete(entry.groupId)
     entry.subscription = undefined
     entry.listenerState = 'reconnecting'
@@ -757,7 +775,16 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     entry.carrierIssueTail = entry.carrierIssueTail
       .then(() => reportConsumerExit(entry.groupId, result, error))
       .catch((reportError) => logger.warn(reportError))
-    scheduleReconnect(entry)
+    if (closing) {
+      entry.closingSubscription=Promise.resolve(closing).catch(()=>{}).then(()=>{
+        entry.closingSubscription=undefined
+        if(entry.generation===generation)scheduleReconnect(entry)
+        else if(!stopping&&!ingress.paused&&bridgeEntries.get(entry.groupId)===entry){
+          const group=currentGroup(entry.groupId)
+          if(group)attach(group)
+        }
+      })
+    } else scheduleReconnect(entry)
   }
   const markListenerReady = (entry, generation, subscription) => {
     if (stopping || bridgeEntries.get(entry.groupId) !== entry || entry.generation !== generation || entry.subscription !== subscription || entry.listenerState === 'ready') return
@@ -769,13 +796,68 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     publishHealth()
     queueGroupBackfill(entry.groupId, { queueAfterActive: true, recovery: entry.recoveryRequired })
   }
+  const observeTransport = (entry,state,reconnectCount) => {
+    if (!['connected','idle','connecting','reconnecting','disconnected','degraded','stopped'].includes(state)) return
+    const previous=entry.transportState,previousCount=entry.transportReconnectCount
+    const healthy=state==='connected'||state==='idle'
+    const countAdvanced=previousCount!==undefined&&reconnectCount>previousCount
+    if (reconnectCount!==undefined) entry.transportReconnectCount=Math.max(previousCount??reconnectCount,reconnectCount)
+    entry.transportState=state
+    const gap=healthy?countAdvanced:previous==='connected'||previous==='idle'||state==='reconnecting'||state==='degraded'
+    if (!entry.transportRecoveryPending&&gap) {
+      entry.transportRecoveryPending=true
+      entry.recoveryRequired=true
+      entry.recoveryEpoch++
+      entry.recoveryFromAt=earlierIso(entry.recoveryFromAt,entry.activeBackfillStartAt
+        ??beforeOverlap(entry.lastEventAt??entry.lastSuccessfulBackfillEndAt??now()))
+      clearRecoveryRetry(entry)
+    }
+    if (healthy&&entry.transportRecoveryPending) {
+      entry.transportRecoveryPending=false
+      publishHealth()
+      queueGroupBackfill(entry.groupId,{queueAfterActive:true,recovery:true})
+    } else if (previous!==state) publishHealth()
+  }
+  const checkSubscriptionHealth = () => {
+    if (stopping||ingress.paused||subscriptionHealthProbe) return
+    const targets=[...bridgeEntries.values()].filter(entry=>entry.listenerState==='ready'&&entry.subscription?.registration)
+      .map(entry=>({entry,generation:entry.generation,subscription:entry.subscription,registration:entry.subscription.registration}))
+    if (!targets.length) return
+    const controller=new AbortController()
+    subscriptionHealthAbort=controller
+    subscriptionHealthProbe=Promise.resolve().then(async()=>{
+      const status=await adapter.readSubscriptionStatus({signal:controller.signal})
+      if (!status||controller.signal.aborted||stopping||ingress.paused) return
+      const closing=[]
+      for (const {entry,generation,subscription,registration} of targets) {
+        if (bridgeEntries.get(entry.groupId)!==entry||entry.generation!==generation||entry.subscription!==subscription
+          ||status.busPid!==registration.busPid) continue
+        const invalid=[...registration.subscriptions].some(([id,eventKey])=>{
+          const row=status.subscriptions.get(id)
+          return !row||row.eventKey===eventKey&&['paused','error','deleted'].includes(row.status)
+        })
+        if (!invalid) continue
+        let result
+        try{result=subscription.stop()}catch(error){logger.warn(error);continue}
+        if (result===false) continue
+        listenerFailed(entry,generation,subscription,{error:new Error('dws_server_subscription_inactive'),closing:subscription.done})
+        if (entry.closingSubscription) closing.push(entry.closingSubscription)
+      }
+      await Promise.all(closing)
+    }).catch(error=>{if(!controller.signal.aborted)logger.warn(error)}).finally(()=>{
+      subscriptionHealthAbort=subscriptionHealthProbe=undefined
+    })
+  }
   attach = (group) => {
     const entry = entryFor(group.groupId)
-    if (stopping || ingress.paused || entry.subscription !== undefined || entry.retryTimer !== undefined) return
+    if (stopping || ingress.paused || entry.subscription !== undefined || entry.retryTimer !== undefined || entry.closingSubscription) return
     const generation = entry.generation + 1
     entry.generation = generation
     entry.listenerState = 'starting'
     entry.listenerStartedAt = now()
+    entry.transportRecoveryPending=false
+    delete entry.transportState
+    delete entry.transportReconnectCount
     delete entry.lastListenerError
     publishHealth()
     let subscription
@@ -832,6 +914,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     subscriptions.set(group.groupId, subscription)
     const ready = () => markListenerReady(entry, generation, subscription)
     subscription.lifecycle?.on?.('ready', ready)
+    subscription.lifecycle?.on?.('transport', (state,count)=>{if(isCurrent())observeTransport(entry,state,count)})
     subscription.lifecycle?.on?.('line-error', (error) => {
       if (bridgeEntries.get(group.groupId) !== entry || entry.generation !== generation || entry.subscription !== subscription) return
       entry.lastEventError = describeError(error)
@@ -954,6 +1037,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     entry.generation += 1
     clearReadyTimer(entry)
     clearRetryTimer(entry)
+    clearRecoveryRetry(entry)
     const subscription = entry.subscription
     entry.subscription = undefined
     entry.listenerState = 'stopped'
@@ -990,10 +1074,12 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
       await saveIngressState(next)
       ingress = next
       if (paused) {
+        subscriptionHealthAbort?.abort()
         const closing = []
         for (const group of runtime.listGroups()) {
           const entry = entryFor(group.groupId)
           if (entry.subscription) closing.push(entry.subscription.done)
+          if (entry.closingSubscription) closing.push(entry.closingSubscription)
           if (entry.deferredRetry) closing.push(entry.deferredRetry)
           if (adapter.completeGroupRange) closing.push(entry.backfillPromise)
           stopEntry(group.groupId)
@@ -1044,6 +1130,10 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     groupBackfillTimer = setInterval(processIncrementalGroupBackfill, groupBackfillIntervalMs)
     groupBackfillTimer.unref?.()
   }
+  if (subscriptionHealthIntervalMs > 0 && typeof adapter.readSubscriptionStatus === 'function') {
+    subscriptionHealthTimer=setInterval(checkSubscriptionHealth,subscriptionHealthIntervalMs)
+    subscriptionHealthTimer.unref?.()
+  }
   if (outboxRetryIntervalMs > 0) {
     outboxRetryTimer = setInterval(processPendingCompletedOutbox, outboxRetryIntervalMs)
     outboxRetryTimer.unref?.()
@@ -1054,6 +1144,8 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     stopping = true
     if (humanPollTimer !== undefined) clearInterval(humanPollTimer)
     if (groupBackfillTimer !== undefined) clearInterval(groupBackfillTimer)
+    clearInterval(subscriptionHealthTimer)
+    subscriptionHealthAbort?.abort()
     if (outboxRetryTimer !== undefined) clearInterval(outboxRetryTimer)
     detachListener()
     detachUnsubscribeListener()
@@ -1074,6 +1166,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     publishHealth()
     await Promise.allSettled(closingSubscriptions.map((subscription) => subscription.done))
     if (closingHumanReplySubscription !== undefined) await Promise.allSettled([closingHumanReplySubscription.done])
+    await subscriptionHealthProbe
     await pauseDrain
     await Promise.allSettled([...inflightMessages.values()])
     await controlTail
@@ -1087,5 +1180,9 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     inflightHumanReplies.clear()
   }
   stop.setIngressPaused = setIngressPaused
+  stop.retryDeferredIngress = groupId => {
+    const entry=bridgeEntries.get(groupId)
+    if (!stopping&&!ingress.paused&&entry&&(!hasDurableHistory||entry.liveOpen||adapter.directVerifiedIngress)) return retryDeferredIngress(entry)
+  }
   return stop
 }

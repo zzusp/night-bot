@@ -273,6 +273,43 @@ export function matchesOutbound(message, outbound) {
   return true
 }
 
+function spawnDwsSubscription(runner,args,onEvent) {
+  const lifecycle = new EventEmitter(), {promise:readyPromise,resolve:resolveReady}=Promise.withResolvers()
+  const pendingSubscriptions = new Map()
+  let ready = false, registration
+  const child=runner.spawn(args,{
+    onStdoutLine(line) {
+      try {
+        const event=JSON.parse(line)
+        if(!ready)throw new Error('dws_event_before_ready')
+        Promise.resolve(onEvent(event)).catch(error=>lifecycle.emit('line-error',error,line))
+      } catch(error) { lifecycle.emit('line-error',error,line) }
+    },
+    onStderrLine(line) {
+      const details=/^\[event\] (subscription|ready)(?: |$)/.exec(line)
+      if(details&&!ready){
+        const eventKey=/\bevent_key=(\S+)/.exec(line)?.[1], id=/\bsubscribe_id=(\S+)/.exec(line)?.[1]
+        if(eventKey&&id)pendingSubscriptions.set(id,eventKey)
+        if(details[1]==='subscription')return
+        const busPid=Number(/\bbus_pid=(\d+)/.exec(line)?.[1])
+        const count=Number(/\bevent_count=(\d+)/.exec(line)?.[1]??(id?1:0))
+        if(busPid>0&&count>0&&pendingSubscriptions.size===count)
+          registration={busPid,subscriptions:new Map(pendingSubscriptions)}
+        ready=true
+        resolveReady()
+        lifecycle.emit('ready',line)
+      }else if(ready&&line.startsWith('[event] transport ')){
+        try{
+          const {observed,state,reconnect_count:count}=JSON.parse(line.slice('[event] transport '.length))
+          if(observed===true&&typeof state==='string')
+            lifecycle.emit('transport',state,Number.isSafeInteger(count)&&count>=0?count:undefined)
+        }catch{}
+      }
+    },
+  })
+  return {lifecycle,ready:readyPromise,get registration(){return registration},done:child.done,stop:()=>child.terminate('SIGTERM')}
+}
+
 export function createDwsAdapter({ enabled = false, writesAuthorized = false, profile, runner }) {
   if (runner === undefined) throw new Error('dws_runner_required')
 
@@ -733,31 +770,28 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
       }
       return { images, mediaUnavailable }
     },
+    async readSubscriptionStatus({signal}={}) {
+      requireEnabled()
+      const result=await runner.run(withProfile(['event','status','--status','all','--format','json','--timeout','8']),{signal,timeoutMs:12_000})
+      if(result.exitCode!==0)return
+      let report
+      try{report=JSON.parse(result.stdout)}catch{return}
+      const identity=report?.identity, bus=report?.bus?.live?.bus
+      if(!Number.isSafeInteger(bus?.pid)||bus.pid<=0||typeof identity?.identity_hash!=='string'||!identity.identity_hash
+        ||identity.identity_hash!==bus.identity_hash||typeof identity.source_id!=='string'||!identity.source_id||identity.source_id!==bus.source_id
+        ||report.error||report.success===false||report.complete===false||report.partial===true||report.truncated===true
+        ||report.hasMore===true||!Array.isArray(report.subscriptions))return
+      const subscriptions=new Map()
+      for(const row of report.subscriptions){
+        if(typeof row?.subscribe_id!=='string'||!row.subscribe_id||typeof row.event_key!=='string'||!row.event_key
+          ||typeof row.status!=='string'||!row.status||row.source_id!==identity.source_id||subscriptions.has(row.subscribe_id))return
+        subscriptions.set(row.subscribe_id,{eventKey:row.event_key,status:row.status})
+      }
+      return {busPid:bus.pid,subscriptions}
+    },
     startGroupSubscription(groupId, onEvent, options) {
       requireEnabled()
-      const lifecycle = new EventEmitter()
-      let ready = false
-      let resolveReady
-      const readyPromise = new Promise((resolve) => { resolveReady = resolve })
-      const child = runner.spawn(this.compileGroupListen(groupId, options), {
-        onStdoutLine(line) {
-          try {
-            const event = JSON.parse(line)
-            if (!ready) throw new Error('dws_event_before_ready')
-            Promise.resolve(onEvent(event)).catch(error=>lifecycle.emit('line-error',error,line))
-          } catch (error) {
-            lifecycle.emit('line-error', error, line)
-          }
-        },
-        onStderrLine(line) {
-          if (/^\[event\] ready\b/.test(line)) {
-            ready = true
-            resolveReady()
-            lifecycle.emit('ready', line)
-          }
-        },
-      })
-      return { lifecycle, ready: readyPromise, done: child.done, stop: () => child.terminate('SIGTERM') }
+      return spawnDwsSubscription(runner,this.compileGroupListen(groupId,options),onEvent)
     },
     startHumanReplySubscription(onEvent,peerIds=[]) {
       requireEnabled()
@@ -774,30 +808,8 @@ export function createDwsAdapter({ enabled = false, writesAuthorized = false, pr
     },
     startPrivateSubscription(peerId,onEvent,{recalls=false,reactions=false}={}) {
       requireEnabled()
-      const lifecycle = new EventEmitter()
-      let ready = false
-      let resolveReady
-      const readyPromise = new Promise((resolve) => { resolveReady = resolve })
       const args=recalls||reactions?withProfile(['event','+listen-im','--kind','sender','--events',['message',...recalls?['recall']:[],...reactions?['reaction']:[]].join(','),'--open-dingtalk-id',assertStableId(peerId,'private_peer_id'),'--format','ndjson']):this.compileHumanReplyListen(peerId)
-      const child = runner.spawn(args, {
-        onStdoutLine(line) {
-          try {
-            const event = JSON.parse(line)
-            if (!ready) throw new Error('dws_event_before_ready')
-            Promise.resolve(onEvent(event)).catch(error=>lifecycle.emit('line-error',error,line))
-          } catch (error) {
-            lifecycle.emit('line-error', error, line)
-          }
-        },
-        onStderrLine(line) {
-          if (/^\[event\] ready\b/.test(line)) {
-            ready = true
-            resolveReady()
-            lifecycle.emit('ready', line)
-          }
-        },
-      })
-      return { lifecycle, ready: readyPromise, done: child.done, stop: () => child.terminate('SIGTERM') }
+      return spawnDwsSubscription(runner,args,onEvent)
     },
   }
 }
