@@ -24,6 +24,10 @@ Pi agent-core1.5.0 负责推理/工具迭代，Pi SessionManager 负责当前历
 
 本轮实际交付与未验范围以 [常驻 Router 验收入口](acceptance/resident-conversation-routing/goal.md) 为准，历史结果不表示本次工作树通过。
 
+### 渠道消息索引迁移
+
+启用任务服务时，Host 将旧 `state/channels/contexts.json` 的会话元数据与消息事实一次性导入现有 `state/tasks.sqlite`。会话元数据和每条消息各自更新，不在投递时读写历史 JSON；旧文件留作迁移来源，不双写。原消息作者、版本、撤回、引用依据和渠道范围不变，不重放旧记录。已有数据应随 `tasks.sqlite` 一起备份；如需回退到只读旧 JSON 的版本，须使用相匹配的离线备份，不可直接把旧 JSON 当作升级后的最新索引。
+
 ## 历史功能与迁移映射（非当前能力清单）
 
 | 功能 | 保留实现 | Pi 下的验证入口 |
