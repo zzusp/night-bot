@@ -230,7 +230,7 @@ function pendingTaskFollowUp(db) {
   matches:`(${taskState} AND EXISTS(SELECT 1 ${currentPlan}))`,
   plan:`(SELECT json_patch(json_object('action',trim(${plan('nextStep.action')}),'owner',trim(${plan('nextStep.owner')}),
     'expectedAt',${plan('nextStep.expectedAt')},'estimated',json(CASE WHEN ${plan('nextStep.estimated')}=1 THEN 'true' ELSE 'false' END)),
-    json_object('waitingFor',CASE WHEN json_type(f.body,'$.nextStep.waitingFor')='text' THEN nullif(trim(${plan('nextStep.waitingFor')}),'') END))
+    json_object('waitKind',CASE WHEN ${plan('nextStep.waitKind')}='prerequisite' THEN 'prerequisite' END,'waitingFor',CASE WHEN json_type(f.body,'$.nextStep.waitingFor')='text' THEN nullif(trim(${plan('nextStep.waitingFor')}),'') END))
     ${currentPlan} AND ${taskState})`,
  }
 }
