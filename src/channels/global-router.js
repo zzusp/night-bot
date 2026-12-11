@@ -864,8 +864,8 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       const prior=turn.priorAdmissions??=new Map(worker.session.sessionManager.getEntries()
         .filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router')
         .flatMap(entry=>(entry.details.source.eventIds??[]).map(id=>[id,entry.details.packetId])))
-      const activeUserConversations=new Set(turn.inputs.filter(input=>input.batch.some(isUserMessage)).map(input=>input.row.id))
-      const candidates=[...requests.keys()].filter(id=>!activeUserConversations.has(id))
+      const activeSourceConversations=new Set(turn.inputs.filter(input=>input.batch.some(event=>event.kind==='source.message')).map(input=>input.row.id))
+      const candidates=[...requests.keys()]
       if(!candidates.length)return
       const heads=await query('router.queue-heads',{conversationIds:candidates,excludeEventIds:[...seen]})
       const ranked=[]
@@ -883,6 +883,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             if(!canOffer())return
             for(const event of page.events){
               if(event.kind==='router.intake-evidence'||requiresDueFollowUpDisposition(event)||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
+              if(event.kind==='source.message'&&activeSourceConversations.has(conversationId))continue
               if(prior.has(event.id)&&!event.reviewedPacketIds?.includes(prior.get(event.id)))continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue
               events.push(event)
