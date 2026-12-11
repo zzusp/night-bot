@@ -128,11 +128,12 @@ export async function createBusinessAdmission({store,authorize,bindInternal,auth
   // inputs and terminal job facts in the durable ledger. Only authenticated
   // internal job notices are retired; user supplements remain pending.
   finishTaskRun,
-  cancelPending(reason='user'){
+  cancelPending(reason='user',packetId){
    return serialize(async()=>{
     if(typeof reason!=='string'||!reason)throw new TypeError('Cancellation reason required')
     await acknowledge()
-    const ids=[...packets.keys()].filter(id=>!admitted.has(id)&&!cancelled.has(id)&&!commands.has(id))
+    const ids=(packetId===undefined?[...packets.keys()]:[packetId])
+     .filter(id=>packets.has(id)&&!admitted.has(id)&&!cancelled.has(id)&&!commands.has(id))
     for(const id of ids)append('cancelled',{id,reason})
     await commit();for(const id of ids)cancelled.add(id)
     return ids
@@ -167,7 +168,7 @@ export async function createBusinessAdmission({store,authorize,bindInternal,auth
     healthy();if(paused)throw pauseReason??fail('PI_BUSINESS_ADMISSION_PAUSED')
     if(cancelled.has(id))throw fail('PI_BUSINESS_INPUT_CANCELLED')
     const command=!internalPackets.has(id)?skillCommand(packet):undefined
-    if(onlyWhileStreaming&&!session.isStreaming)return {id,deferred:true}
+    if(onlyWhileStreaming&&(!session.isStreaming||(typeof onlyWhileStreaming==='function'&&!onlyWhileStreaming())))return {id,deferred:true}
     if(!onlyWhileStreaming){currentSteers.clear();current={id,messages:[structuredClone(packet)]}}
     if(appendToCurrent&&(!onlyWhileStreaming||!current||command))throw fail('PI_BUSINESS_ADMISSION_MODE_INVALID')
     if(command){
@@ -178,7 +179,7 @@ export async function createBusinessAdmission({store,authorize,bindInternal,auth
     if(appendToCurrent)currentSteers.add(id)
     await session.sendCustomMessage({customType:'night.business-input',content:packet.content,display:false,details:{packetId:id,source:packet.source}},{triggerTurn:true,deliverAs})
     await serialize(acknowledge)
-    return {id,duplicate:false,admitted:admitted.has(id)}
+    return {id,duplicate:false,admitted:admitted.has(id),...onlyWhileStreaming?{nativeQueued:true}:{}}
    }finally{inflight.delete(id)}
   },
   async close(){paused=true;await commands.close();await tail;closed=true},

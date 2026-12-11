@@ -204,18 +204,19 @@ export class OfficialAgentFactory {
     if(errors.length)throw new AggregateError(errors,'Official actor cancellation failed')
    }
    const thisFactory=this
-   const routerInputCheckpoint=packet=>{
+   const routerInputCheckpoint=(packet,keepQueued=false)=>{
     active();check()
     if(store.header.runtimeOwner!=='conversation-router'||packet.source.kind!=='conversation-router'||(!isGlobalRouter(store.header)&&(packet.source.conversationId!==store.header.conversationId||packet.source.generation!==store.header.generation)))throw fail('PI_ROUTER_RESUME_SCOPE')
     if(!bundle.session.isIdle||bundle.session.pendingMessageCount||bundle.session.isRetrying||bundle.session.agent.state.isStreaming)throw fail('PI_ROUTER_RESUME_BUSY')
-    if(admission.status(packet.id)!=='admitted'||admission.pending().length||!isDeepStrictEqual(admission.lookupPacket(packet.id),packet))throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
+    const unknownQueue=admission.pending().some(id=>!keepQueued||admission.lookupPacket(id)?.source.kind!=='conversation-router')
+    if(admission.status(packet.id)!=='admitted'||unknownQueue||!isDeepStrictEqual(admission.lookupPacket(packet.id),packet))throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
     const entries=store.manager.getEntries(),branch=store.manager.getBranch(),messages=branch.filter(entry=>['message','custom_message'].includes(entry.type))
     const inputs=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.packetId===packet.id),input=inputs[0]
     if(inputs.length!==1||!isDeepStrictEqual(input.details,{packetId:packet.id,source:packet.source})||!isDeepStrictEqual(input.content,packet.content)||branch.findLast(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input')?.id!==input.id)throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
     return {entries,branch,messages,input}
    }
-   const routerCheckpoint=(packet,failedEntryId,claim,wakeOnly=false,isolationOnly=false,isolateUnpairedReplies=false)=>{
-    const {entries,branch,messages,input}=routerInputCheckpoint(packet)
+   const routerCheckpoint=(packet,failedEntryId,claim,wakeOnly=false,isolationOnly=false,isolateUnpairedReplies=false,keepQueued=false)=>{
+    const {entries,branch,messages,input}=routerInputCheckpoint(packet,keepQueued)
     const failure=branch.find(entry=>entry.id===failedEntryId),claims=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.router-resume-claim'&&entry.details?.failedEntryId===failedEntryId)
     if(claim===undefined&&claims.length)throw fail('PI_ROUTER_RESUME_CHECKPOINT_USED')
     const snapshot=store.snapshot(),tail=claim===undefined?-1:-2
@@ -289,8 +290,8 @@ export class OfficialAgentFactory {
     retireGlobalRouterPending(packetId){
      active()
      if(!isGlobalRouter(store.header)||ownerCtx.agents.currentInitiator?.()!==undefined)throw fail('PI_ROUTER_RESUME_HOST_ONLY')
-     if(admission.lookupPacket(packetId)?.source?.kind!=='conversation-router'||!isDeepStrictEqual(admission.pending(),[packetId])||pending.size||!bundle.session.isIdle)throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
-     return admission.cancelPending('global-router-stale-queued-input')
+     if(admission.lookupPacket(packetId)?.source?.kind!=='conversation-router'||admission.status(packetId)!=='pending'||pending.size||!bundle.session.isIdle)throw fail('PI_ROUTER_RESUME_INPUT_INVALID')
+     return admission.cancelPending('global-router-stale-queued-input',packetId)
     },
     retireHeldReview(packetId){
      active();check()
@@ -303,13 +304,13 @@ export class OfficialAgentFactory {
     deliver:(packetId,deliveryOptions)=>{
      active();if(routerFrozen||routerContinuing&&!(isGlobalRouter(store.header)&&options.requestBusinessInput&&!routerResumeCheck&&bundle.session.isStreaming&&deliveryOptions?.onlyWhileStreaming&&admission.lookupPacket(packetId)?.source.kind==='conversation-router'))throw fail('PI_ROUTER_FROZEN');const operation=deliveryContext.run(actor,()=>thisFactory.executionContext.run(actor,()=>bundle.deliver(packetId,deliveryOptions)));pending.add(operation);void operation.finally(()=>pending.delete(operation)).catch(()=>{});return operation
     },whenIdle,interrupt,cancel,
-    checkRouterBatch({packet,failedEntryId,isolationOnly=false,isolateUnpairedReplies=false,resumeClaim}){
+    checkRouterBatch({packet,failedEntryId,isolationOnly=false,isolateUnpairedReplies=false,resumeClaim,keepQueued=false}){
      active();check()
      if(ownerCtx.agents.currentInitiator?.()!==undefined)throw fail('PI_ROUTER_RESUME_HOST_ONLY')
      if(routerContinuing||routerFrozen||maintenanceCount||admission.paused||pending.size)throw fail('PI_ROUTER_RESUME_BUSY')
-     return routerCheckpoint(packet,failedEntryId,resumeClaim,false,isolationOnly,isolateUnpairedReplies)
+     return routerCheckpoint(packet,failedEntryId,resumeClaim,false,isolationOnly,isolateUnpairedReplies,isGlobalRouter(store.header)&&keepQueued)
     },
-    resumeRouterBatch({packet,failedEntryId,supplements=[],wakeOnly=false,resumeClaim},validate){
+    resumeRouterBatch({packet,failedEntryId,supplements=[],wakeOnly=false,resumeClaim,keepQueued=false},validate){
      active();check()
      if(ownerCtx.agents.currentInitiator?.()!==undefined)throw fail('PI_ROUTER_RESUME_HOST_ONLY')
      if(routerContinuing||routerFrozen||maintenanceCount||admission.paused||pending.size||!bundle.session.isIdle)throw fail('PI_ROUTER_RESUME_BUSY')
@@ -321,20 +322,21 @@ export class OfficialAgentFactory {
       if(next.source.kind!=='conversation-router'||next.source.conversationId!==packet.source.conversationId||next.source.generation!==packet.source.generation||next.id===packet.id||!next.source.eventIds?.length)throw fail('PI_ROUTER_RESUME_SCOPE')
       for(const id of next.source.eventIds){if(eventIds.has(id))throw fail('PI_ROUTER_RESUME_INPUT_INVALID');eventIds.add(id)}
      }
-     routerCheckpoint(packet,failedEntryId,resumeClaim,wakeOnly)
+     const checkpoint=claim=>routerCheckpoint(packet,failedEntryId,claim,wakeOnly,false,false,isGlobalRouter(store.header)&&keepQueued)
+     checkpoint(resumeClaim)
      routerContinuing=true
      const authorizeResume=async()=>{active();check();await validate();active();for(const input of [packet,...supplements])if(await authorize(input,actor)!==true)throw fail('PI_BUSINESS_ADMISSION_DENIED');active()}
      const operation=deliveryContext.run(actor,()=>thisFactory.executionContext.run(actor,async()=>{
-      await authorizeResume();routerCheckpoint(packet,failedEntryId,resumeClaim,wakeOnly)
+      await authorizeResume();checkpoint(resumeClaim)
       routerFrozen=true;admission.pause()
       const hold=await drain('maintenance')
       active();await hold.resume?.();active();check();admission.resume();routerFrozen=false
       routerResumeCheck=async()=>{await authorizeResume();routerResumeCheck=undefined}
       return bundle.resumeRouterBatch(packet,async()=>{
        await store.commit();await authorizeResume()
-       const proof=routerCheckpoint(packet,failedEntryId,resumeClaim,wakeOnly)
+       const proof=checkpoint(resumeClaim)
        return resumeClaim??proof
-      },async proof=>{routerCheckpoint(packet,failedEntryId,proof,wakeOnly);await authorizeResume()},supplements,resumeClaim)
+      },async proof=>{checkpoint(proof);await authorizeResume()},supplements,resumeClaim)
      }))
      pending.add(operation)
      void operation.finally(()=>{routerResumeCheck=undefined;routerContinuing=false;pending.delete(operation)}).catch(()=>{})
