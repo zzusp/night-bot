@@ -49,6 +49,7 @@ function normalizeEvent(event) {
   const messageId = event.message_id ?? event.event_id
   if (typeof groupId !== 'string' || groupId === '' || typeof messageId !== 'string' || messageId === '') throw new Error('dws_event_identity_missing')
   const quoted = event.quotedMessage ?? event.quoted_message
+  const quoteId = quoted?.messageId ?? quoted?.message_id ?? quoted?.openMessageId ?? quoted?.open_message_id
   const text = typeof event.content === 'string' ? event.content : JSON.stringify(event.content ?? '')
   const mentionedAgent = event.isInAtList ?? event.is_in_at_list
   const resourceRefs = normalizeResourceRefs(event.resourceRefs ?? event.resource_refs, text)
@@ -65,7 +66,7 @@ function normalizeEvent(event) {
     senderOpenDingTalkId: event.sender_open_dingtalk_id ?? event.sender_id ?? undefined,
     ...(event.sender_open_dingtalk_id == null ? { senderIdentityVerified: false } : {}),
     ...(resourceRefs.length > 0 ? { resourceRefs } : {}),
-    ...(quoted ? { quotedMessage: { ...(quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id ? { senderOpenDingTalkId: quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id } : {}), ...(quoted.messageId ?? quoted.message_id ? { messageId: quoted.messageId ?? quoted.message_id } : {}), ...(meaningful(quoted.sender ?? quoted.senderName) ? { senderName: quoted.sender ?? quoted.senderName } : {}), occurredAt: quoted.createTime ?? quoted.create_time, content: quoted.content ?? quoted.text ?? '' } } : {}),
+    ...(quoted ? { quotedMessage: { ...(quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id ? { senderOpenDingTalkId: quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id } : {}), ...(quoteId ? { messageId: quoteId } : {}), ...(meaningful(quoted.sender ?? quoted.senderName) ? { senderName: quoted.sender ?? quoted.senderName } : {}), occurredAt: quoted.createTime ?? quoted.create_time, content: quoted.content ?? quoted.text ?? '' } } : {}),
   }
 }
 
@@ -74,6 +75,7 @@ export function normalizeHistoryMessage(message, fallbackGroupId) {
   const messageId = message.messageId
   if (typeof groupId !== 'string' || groupId === '' || typeof messageId !== 'string' || messageId === '') throw new Error('dws_history_identity_missing')
   const quoted = message.quotedMessage ?? message.quoted_message
+  const quoteId = quoted?.messageId ?? quoted?.message_id ?? quoted?.openMessageId ?? quoted?.open_message_id
   const text = message.text ?? ''
   const resourceRefs = normalizeResourceRefs(message.resourceRefs, text)
   return {
@@ -85,7 +87,7 @@ export function normalizeHistoryMessage(message, fallbackGroupId) {
     senderOpenDingTalkId: message.senderOpenDingTalkId ?? message.sender_open_dingtalk_id ?? message.senderId ?? undefined,
     ...(message.senderIdentityVerified === false || (message.senderOpenDingTalkId ?? message.sender_open_dingtalk_id) == null ? { senderIdentityVerified: false } : {}),
     ...(resourceRefs.length > 0 ? { resourceRefs } : {}),
-    ...(quoted ? { quotedMessage: { ...(quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id ? { senderOpenDingTalkId: quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id } : {}), ...(quoted.messageId ?? quoted.message_id ? { messageId: quoted.messageId ?? quoted.message_id } : {}), ...(meaningful(quoted.sender ?? quoted.senderName) ? { senderName: quoted.sender ?? quoted.senderName } : {}), occurredAt: quoted.createTime, content: quoted.content ?? quoted.text ?? '' } } : {}),
+    ...(quoted ? { quotedMessage: { ...(quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id ? { senderOpenDingTalkId: quoted.senderOpenDingTalkId ?? quoted.sender_open_dingtalk_id ?? quoted.senderId ?? quoted.sender_id } : {}), ...(quoteId ? { messageId: quoteId } : {}), ...(meaningful(quoted.sender ?? quoted.senderName) ? { senderName: quoted.sender ?? quoted.senderName } : {}), occurredAt: quoted.createTime, content: quoted.content ?? quoted.text ?? '' } } : {}),
   }
 }
 

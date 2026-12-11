@@ -18,14 +18,19 @@ function fileDisplayText(text,refs){
   return file&&refs.some(ref=>ref.type==='fileId'&&ref.resourceId===file[2])?file[1]:text
 }
 /** 只消费已处理来源的可证明重复项，不重新接纳业务或放宽核心指纹。 */
-export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=[]}={}){
+export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=[],exactRead=false}={}){
   const e=identity.envelope,version=e.messageVersion??1
   if(!prior||dingtalkInputFingerprint(identity)===prior.payloadHash||!source||source.routed!==true
     ||source.groupId!==identity.sessionId||source.messageId!==e.messageId||source.version!==version
     ||(prior.version??1)!==version||source.actorId!==identity.principal)return false
-  const resources=source.resources??[],incoming=e.resourceRefs??[],anchors=resourceIdentity(resources)
-  if(anchors===undefined||anchors!==resourceIdentity(incoming)
-    ||fileDisplayText(source.text,resources)!==fileDisplayText(e.text,incoming))return false
+  const resources=source.resources??[],incoming=e.resourceRefs??[],anchors=resourceIdentity(resources),incomingAnchors=resourceIdentity(incoming)
+  if(anchors===undefined||incomingAnchors===undefined||fileDisplayText(source.text,resources)!==fileDisplayText(e.text,incoming))return false
+  if(anchors!==incomingAnchors){
+    const occurredAt=messageTimestamp(prior.occurredAt),readAt=messageTimestamp(e.sentAt)
+    if(!exactRead||source.text!==e.text||Math.floor(occurredAt/1000)!==Math.floor(readAt/1000)
+      ||resources.some(ref=>ref.type==='mediaId')||!incoming.some(ref=>ref.type==='mediaId')
+      ||anchors!==resourceIdentity(incoming.filter(ref=>ref.type!=='mediaId')))return false
+  }
   const quotes=[e.quotedMessage],quote=source.quote
   if(Boolean(quote)!==Boolean(e.quotedMessage))return false
   if(quote){
@@ -35,14 +40,25 @@ export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=
     const senderId=quoteSenderIds.find(sender=>actor(sender)===quote.actorId)
     if(senderId!==undefined)quotes.push({messageId:quote.messageId,senderId,text:quote.text??''})
   }
-  const flags=[e.platformFlags??{}]
+  const recipientProof=[{platformFlags:e.platformFlags??{},mentions:e.mentions}]
   if(e.platformFlags?.messageAiSendFlag==='DWS'&&e.platformFlags.automated===true
-    &&Object.keys(e.platformFlags).every(key=>['messageAiSendFlag','automated'].includes(key)))flags.push({})
+    &&Object.keys(e.platformFlags).every(key=>['messageAiSendFlag','automated'].includes(key))){
+    recipientProof.push({platformFlags:{},mentions:e.mentions})
+    if(exactRead&&prior.automated!==true&&e.mentionedAgent!==true
+      &&e.mentions?.length===1&&e.mentions[0]===e.quotedMessage?.senderId)
+      recipientProof.push({platformFlags:{},mentions:[]})
+  }
+  if(prior.automated===true&&Object.keys(recipientProof[0].platformFlags).length===0)
+    recipientProof.push({platformFlags:{messageAiSendFlag:'DWS',automated:true},mentions:e.mentions})
+  const mentioned=[e.mentionedAgent]
+  if(e.mentionedAgent!==true)mentioned.push(e.mentionedAgent===false?undefined:false)
   // SQLite 来源对象会按键排序；复用原生展示解析重建已观察到的附件字段顺序。
   const parsed=normalizeResourceRefs([],source.text),resourceVariants=[resources]
+  if(resources.length)resourceVariants.push(resources.map(({type,resourceId,...metadata})=>({type,resourceId,...metadata})))
+  if(incomingAnchors===anchors)resourceVariants.push(incoming)
   if(resourceIdentity(parsed)===anchors)resourceVariants.push(parsed)
-  return flags.some(platformFlags=>resourceVariants.some(resourceRefs=>quotes.some(quotedMessage=>
-    dingtalkInputFingerprint({...identity,envelope:{...e,text:source.text,resourceRefs,quotedMessage,platformFlags}})===prior.payloadHash)))
+  return recipientProof.some(fields=>resourceVariants.some(resourceRefs=>quotes.some(quotedMessage=>mentioned.some(mentionedAgent=>
+    dingtalkInputFingerprint({...identity,envelope:{...e,text:source.text,resourceRefs,quotedMessage,mentionedAgent,...fields}})===prior.payloadHash))))
 }
 /** 原始回读保留作者的 open ID；不能用投影 senderId 代替。 */
 export async function readExactDingtalkMessages(runner,binding,rows,{before}={}){

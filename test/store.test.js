@@ -14,6 +14,28 @@ function memoryFacility(seed = new Map()) {
   return { seed, facility: { async open() { return { table, close: async () => undefined } } } }
 }
 
+test('same-version authenticated channel media diagnostics and images do not create a message revision',async t=>{
+ const store=await openResidentStore(memoryFacility().facility)
+ t.after(()=>store.close())
+ const input={groupId:'fixture-media',messageId:'read-status',text:'Original',senderOpenDingTalkId:'alice',
+  occurredAt:'2026-12-11T01:53:55.595Z',sourceKind:'channel',channelType:'chat-room',channelId:'dingtalk-dws',messageVersion:2,
+  resourceRefs:[{type:'mediaId',resourceId:'image-native'}]}
+ const row=()=>store.getGroup(input.groupId).messages[0]
+ await store.subscribe({groupId:input.groupId})
+ await store.ingest({...input,mediaUnavailable:['dws read failed:3']})
+ assert.equal((await store.ingest({...input,mediaUnavailable:['dws read failed:1:430104']})).enriched,false)
+ assert.equal(row().messageVersion,2)
+ assert.deepEqual(row().mediaUnavailable,['dws read failed:1:430104'])
+ assert.equal((await store.ingest({...input,mediaUnavailable:[],imageRefs:[{attachmentId:'fixture-image',mediaType:'image/png'}]})).enriched,false)
+ assert.equal(row().messageVersion,2)
+ assert.equal(row().imageRefs[0].attachmentId,'fixture-image')
+ assert.deepEqual(row().facts,[])
+ await store.ingest({...input,messageVersion:3,text:'Genuine edit'})
+ assert.equal(row().messageVersion,3)
+ assert.equal(row().text,'Genuine edit')
+ assert.equal(row().facts[0].messageVersion,2)
+})
+
 test('活动投影滚动500条、并发重复与重启乱序恢复，水位按Session隔离', async () => {
   const { facility, seed } = memoryFacility()
   let store = await openResidentStore(facility)
