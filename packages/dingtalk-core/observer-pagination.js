@@ -171,7 +171,7 @@ function pendingTaskFollowUp(db) {
  const taskState=`i.archived=0 AND i.state IN ('inactive','queued','interrupted','completed')`
  const dep=name=>"json_extract(dep.body,'$."+name+"')"
  const boundPrerequisite=tableExists(db,'dynamic_dependencies')?`EXISTS(SELECT 1 FROM dynamic_dependencies dep
-    WHERE ${dep('taskId')}=t.id AND json_type(dep.body,'$.prerequisiteTaskId')='text'
+    WHERE ${dep('taskId')}=t.id AND ${dep('conversationId')}=${plan('conversationId')} AND json_type(dep.body,'$.prerequisiteTaskId')='text'
       AND ${dep('archiveRestoreHold')} IS NOT 1 AND ${dep('requirementRevision')}=${field('requirementRevision')}
       AND ${dep('controlRevision')}=${field('controlRevision')} AND ${dep('arrangementRevision')}=coalesce(${field('arrangementRevision')},1))`:'0'
  const notice=name=>"json_extract(n.body,'$."+name+"')"
@@ -216,7 +216,9 @@ function pendingTaskFollowUp(db) {
     AND json_array_length(f.body,'$.taskVersion')=3
     AND ${plan('taskVersion[0]')}=${field('requirementRevision')}
     AND ${plan('taskVersion[1]')}=${field('controlRevision')}
-    AND ${plan('taskVersion[2]')}=coalesce(${field('contextRevision')},0)
+    AND (${plan('taskVersion[2]')}=coalesce(${field('contextRevision')},0)
+      OR ${plan('nextStep.waitKind')}='prerequisite' AND json_type(f.body,'$.taskVersion[2]')='integer'
+        AND ${plan('taskVersion[2]')}<coalesce(${field('contextRevision')},0))
     AND json_type(f.body,'$.nextStep.action')='text' AND length(trim(${plan('nextStep.action')})) BETWEEN 1 AND 700
     AND json_type(f.body,'$.nextStep.owner')='text' AND length(trim(${plan('nextStep.owner')})) BETWEEN 1 AND 200
     AND json_type(f.body,'$.nextStep.estimated') IN ('true','false')

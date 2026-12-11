@@ -134,7 +134,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(!source||(scope===STANDALONE_SELF_CHECK_SCOPE?source.channel!=='web':source.groupId!==scope)||source.actorId!==task.ownerActorId||source.retracted||source.authorizationRevoked||source.triageHold||source.archiveRestoreHold||!latest(source))return
     return task
   }
-  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,reviewEvidenceKey:routineReviewKey,assistanceReceiptValid,assistanceIntentValid,
+  const externalProgress=createExternalProgressLedger({db,changed,conversationOf,taskFor:viewExternalTask,viewTask:viewExternalTask,enqueue,reviewEvidenceKey:routineReviewKey,assistanceReceiptValid,assistanceIntentValid,hasBoundPrerequisite:(task,scope)=>currentPrerequisites(task,scope).length>0,
     deliveryWindow:(scope,round,now)=>{
       const event=read('router_inbox',round,true),root=dueFollowUpRoot(event)
       return selfCheckDeliveryWindow({conversationId:scope,selfCheckEventId:root?.id??round},now,150,true)
@@ -918,6 +918,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     if(prior.status==='completed'&&prior.completion?.commandId)row.lateCompletionEventId='task-completed:'+prior.completion.commandId
     return row
   }
+  const prerequisiteConditions=edges=>edges.map(edge=>[edge.prerequisiteTaskId,edge.prerequisiteRequirementRevision,edge.condition]).sort((a,b)=>a[0].localeCompare(b[0]))
   function arrange(task,action,source,operationId,commandId) {
     if(action.expectedArrangementRevision!==(task.arrangementRevision??1))fail('ROUTER_ARRANGEMENT_STALE')
     if(!Array.isArray(action.dependencies)||action.dependencies.length>30)fail('ROUTER_DEPENDENCIES_REQUIRED')
@@ -931,7 +932,6 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     for(const row of previousDependencies)db.prepare('DELETE FROM dynamic_dependencies WHERE id=?').run(row.id)
     for(const row of previousEvaluations)db.prepare('DELETE FROM dynamic_completion_evaluations WHERE id=?').run(row.id)
     for(const row of dependencies)write('dependencies',row)
-    const prerequisiteConditions=edges=>edges.map(edge=>[edge.prerequisiteTaskId,edge.prerequisiteRequirementRevision,edge.condition]).sort((a,b)=>a[0].localeCompare(b[0]))
     if(digest(prerequisiteConditions(previousDependencies))!==digest(prerequisiteConditions(dependencies)))
       externalProgress.clearPrerequisiteFollowUp(task,selfScope(task))
     task.sourceRefs=[...new Set([...(task.sourceRefs??[]),source.sourceId])]
@@ -1368,7 +1368,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const prior=row.selfCheck?.taskReminder?.version
     return row.kind==='router.self-check'&&row.selfCheck?.followUpPlanId&&task?.taskId===row.taskId
       &&selfScope(task)===row.conversationId&&Array.isArray(prior)&&prior.length===3&&prior.every(Number.isSafeInteger)
-      &&reminderVersion(task).some((part,i)=>part!==prior[i])
+      &&(reminderVersion(task).some((part,i)=>part!==prior[i])||row.selfCheck.taskReminder.prerequisiteKey!==undefined)
+      &&!currentPlannedReview(row,task,externalProgress.followUp(task,row.conversationId))
   }
   function reminderStep(task,follow){
     const step=follow?.nextStep
@@ -1378,7 +1379,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       ||typeof step.expectedAt!=='string'||!Number.isFinite(Date.parse(step.expectedAt)))return
     const expectedAt=new Date(step.expectedAt).toISOString()
     if(expectedAt!==step.expectedAt)return // The canonical follow-up writer always uses UTC ISO.
-    return {action:step.action,owner:step.owner,expectedAt,version:reminderVersion(task)}
+    const edges=step.waitKind==='prerequisite'?currentPrerequisites(task,selfScope(task)):[]
+    return {action:step.action,owner:step.owner,expectedAt,version:reminderVersion(task),
+      ...edges.length?{prerequisiteKey:digest(prerequisiteConditions(edges))}:{}}
+  }
+  function sameReminderVersion(step,reminder){
+    const prerequisite=reminder.prerequisiteKey!==undefined
+    return !!step&&(!prerequisite||step.prerequisiteKey===reminder.prerequisiteKey)
+      &&step.version.every((part,i)=>part===reminder.version[i]||prerequisite&&i===2&&part>reminder.version[i])
   }
   function currentPlannedReview(event,task,follow){
     const reminder=event.selfCheck?.taskReminder
@@ -1391,8 +1399,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         if(!binding||binding.notificationId!==reminder.assistanceGap.expectedNotificationId||followUpStepId(follow.nextStep)!==event.selfCheck.followUpPlanId)return false
         if(assistanceSendGapReason(task,event.conversationId,intent,binding)!==reminder.assistanceGap.reason)return false
       }
-      return !!step&&step.expectedAt===reminder.expectedAt&&step.action===reminder.action&&step.owner===reminder.owner
-        &&step.version.every((part,i)=>part===reminder.version[i])
+      return sameReminderVersion(step,reminder)&&step.expectedAt===reminder.expectedAt&&step.action===reminder.action&&step.owner===reminder.owner
+        &&(reminder.prerequisiteKey===undefined||followUpStepId(follow.nextStep)===event.selfCheck.followUpPlanId)
     }
     return !event.selfCheck?.plannedAt
   }
@@ -1420,7 +1428,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function settleDueFollowUp(event,root,decision){
     const task=read('tasks',root.taskId,true),plan=externalProgress.followUp(task,event.conversationId)
     const current=reminderStep(task,plan)
-    if(!current||current.version.some((part,i)=>part!==root.selfCheck.taskReminder.version[i])
+    if(!sameReminderVersion(current,root.selfCheck.taskReminder)
       ||followUpStepId(plan.nextStep)!==root.selfCheck.followUpPlanId)
       return {decision:'plan-no-longer-current'}
     const continuation=read('router_actions',dueContinuationId(event,root.taskId),true)
@@ -1491,6 +1499,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     return []
   }
+  function currentPrerequisites(task,scope){
+    return heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body)).filter(edge=>
+      edge.conversationId===scope&&!edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
+        &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1))
+  }
   function waitBindingGap(task,follow,now=Date.now()){
     const step=follow?.nextStep
     if(!reminderOpen(task)||!step)return
@@ -1518,12 +1531,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       return
     }
     if(step.waitKind!=='prerequisite')return
-    const bound=heldDependencies.all(task.taskId).some(({body})=>{
-      const edge=JSON.parse(body)
-      return !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
-        &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1)
-    })
-    if(!bound)return 'unbound-prerequisite'
+    if(!currentPrerequisites(task,selfScope(task)).length)return 'unbound-prerequisite'
   }
   function waitBindingGapInFlight(){
     const active=db.prepare(`SELECT body FROM dynamic_router_inbox INDEXED BY dynamic_router_background_self_check_queue_v2
@@ -1623,21 +1631,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     if(!reminderOpen(task)||!outcomeOriginId(task)||!viewExternalTask(task.taskId,scope))return
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
-    if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(!interrupted&&Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
     if(currentPeerPark(task))return
-    const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body)).filter(edge=>
-      !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
-        &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1))
+    const dependencies=currentPrerequisites(task,scope)
     const follow=externalProgress.followUp(task,scope)
     const step=reminderStep(task,follow)
-    const pendingPrerequisite=dependencies.find(edge=>edge.state==='pending'&&edge.conversationId===scope)
+    const pendingPrerequisite=dependencies.find(edge=>edge.state==='pending')
     const missingPrerequisitePlan=task.status==='active'&&pendingPrerequisite&&(!step||follow.nextStep.waitKind!=='prerequisite')
+    if(!missingPrerequisitePlan&&!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(!missingPrerequisitePlan&&all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
       .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
     let unavailablePrerequisite
     for(const edge of dependencies){
-      if(edge.state!=='pending'||edge.conversationId!==scope)continue
+      if(edge.state!=='pending')continue
       const prior=read('tasks',edge.prerequisiteTaskId,true)
       const status=taskIsClosed(prior)?'closed':prior?.status==='failed'?'failed':null
       if(!status)continue
@@ -1718,7 +1724,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       AND json_extract(t.body,'$.completion.internalSettledAt') IS NULL
       AND json_extract(f.body,'$.taskVersion[0]')=json_extract(t.body,'$.requirementRevision')
       AND json_extract(f.body,'$.taskVersion[1]')=json_extract(t.body,'$.controlRevision')
-      AND json_extract(f.body,'$.taskVersion[2]')=coalesce(json_extract(t.body,'$.contextRevision'),0)
+      AND (json_extract(f.body,'$.taskVersion[2]')=coalesce(json_extract(t.body,'$.contextRevision'),0)
+        OR json_extract(f.body,'$.nextStep.waitKind')='prerequisite')
       ORDER BY json_extract(f.body,'$.nextStep.expectedAt'),f.task_id`).all(at)
     for(const {task_id,plan,task:raw} of candidates){
       const task=JSON.parse(raw),scope=selfScope(task)
