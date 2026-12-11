@@ -165,8 +165,8 @@
       "source": "dws-bridge.js",
       "sourceSha256": "8c203c1720b160d1e6db2eb2bca1922e95d111921a96aa49917ace97b610da19",
       "status": "adapted",
-      "sha256": "c324546209782feff44139be67f24f762c9c7b623d7de8c8dec6fad3e39c71d5",
-      "adaptation": " Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. Private ingress requires explicit peer IDs; use per-peer o2o events, disable default listener/polling and reject foreign group/sender scopes. DWS身份暂缓沿原controlTail/ingress recoveryFromAt持久保留更早补读下界；epoch保护并发补读，pause排空移到状态队列外，stop等待消息与持久水位。 首次/重连/恢复先耐久接纳有序历史，再放行有界实时缓存；拒绝旧代回调并保留失败恢复界。"
+      "sha256": "5b1322be68d5ede4a112fc166ab7c4551640e3c320b2ab8a4d571a61f4ea0663",
+      "adaptation": " Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. Private ingress requires explicit peer IDs; use per-peer o2o events, disable default listener/polling and reject foreign group/sender scopes. DWS身份暂缓沿原controlTail/ingress recoveryFromAt持久保留更早补读下界；epoch保护并发补读，pause排空移到状态队列外，stop等待消息与持久水位。 首次/重连/恢复先耐久接纳有序历史，再放行有界实时缓存；拒绝旧代回调并保留失败恢复界。 DingTalk 引用的原生 openMessageId 和 messageId 归一为同一消息标识。"
     },
     {
       "source": "dws-runner.js",
@@ -813,8 +813,8 @@
       "source": "store.js",
       "sourceSha256": "642f453d7baf48c065c8f504028a59e5052d027487b6433d916ab87c522bcfe2",
       "status": "adapted",
-      "sha256": "cd771401a72b6f8d6e4bb7a0eb42bd2bb226a70e4a43e9dc833f4b760efb3afc",
-      "adaptation": "Persist typed triage batch membership/session/generation and preliminary reply provenance in existing authoritative domains. Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. 持久平台身份区分直接source与历史unit的互斥结构；保留消息及通知旧记录可读。 增加按群只读枚举现有平台提醒绑定，包含 native 建立前的半提交记录，不增加表或 schema。 执行历史按精确任务或同一 Router 代际读取单一观测分区，不暴露原始埋点或扫描全局历史。 性能观测批处理改用独立 SQLite 事务，保留历史只读与诊断故障隔离。"
+      "sha256": "5dafd6dde1a0a48f83a40cdbc4f4384f4c4507bf21094a9074dfa3f83c3517e4",
+      "adaptation": "Persist typed triage batch membership/session/generation and preliminary reply provenance in existing authoritative domains. Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. 持久平台身份区分直接source与历史unit的互斥结构；保留消息及通知旧记录可读。 增加按群只读枚举现有平台提醒绑定，包含 native 建立前的半提交记录，不增加表或 schema。 执行历史按精确任务或同一 Router 代际读取单一观测分区，不暴露原始埋点或扫描全局历史。 性能观测批处理改用独立 SQLite 事务，保留历史只读与诊断故障隔离。 已认证渠道同版本的图片下载结果只更新展示，不再生成来源修订。"
     },
     {
       "source": "task-actions.js",

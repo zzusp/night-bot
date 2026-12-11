@@ -882,9 +882,11 @@ export async function openResidentStore(storageDomain) {
           const next = { ...previous, ...channelType?{channelType}:{},...channelId?{channelId}:{},...automated!==undefined?{automated}:{},...mentions?{mentions}:{},...platformFlags?{platformFlags}:{}, ...(mentionedAgent !== undefined ? { mentionedAgent } : {}), ...(messageAiSendFlag ? { messageAiSendFlag } : {}), ...(messageVersion > previous.messageVersion ? { text } : {}), ...(resourceRefs !== undefined ? { resourceRefs: mergeTaskResources(previous.resourceRefs, resourceRefs) } : {}), ...(senderName ? { senderName } : {}), ...(senderOpenDingTalkId ? { senderOpenDingTalkId } : {}),
             ...(nextQuote ? { quotedMessage: nextQuote } : {}), ...(imageRefs !== undefined ? { imageRefs } : {}), ...(mediaUnavailable !== undefined ? { mediaUnavailable } : {}) }
           if (JSON.stringify(next) === JSON.stringify(previous) && !(messageVersion > previous.messageVersion)) return latest
-          const { resourceRefs: previousResources, messageAiSendFlag: _previousSendFlag, ...previousFacts } = previous
-          const { resourceRefs: nextResources, messageAiSendFlag: _nextSendFlag, ...nextFacts } = next
-          if (!(messageVersion > previous.messageVersion) && JSON.stringify(previousFacts) === JSON.stringify(nextFacts) && stableTaskResourceIdentity(previousResources) === stableTaskResourceIdentity(nextResources))
+          const { resourceRefs: previousResources, messageAiSendFlag: _previousSendFlag, imageRefs: previousImages, mediaUnavailable: previousUnavailable, ...previousFacts } = previous
+          const { resourceRefs: nextResources, messageAiSendFlag: _nextSendFlag, imageRefs: nextImages, mediaUnavailable: nextUnavailable, ...nextFacts } = next
+          const sameMediaView=sourceKind==='channel'&&channelType&&messageVersion===previous.messageVersion
+            ||isDeepStrictEqual(previousImages,nextImages)&&isDeepStrictEqual(previousUnavailable,nextUnavailable)
+          if (!(messageVersion > previous.messageVersion) && sameMediaView && JSON.stringify(previousFacts) === JSON.stringify(nextFacts) && stableTaskResourceIdentity(previousResources) === stableTaskResourceIdentity(nextResources))
             return { ...latest, messages: latest.messages.map(item => item.messageId === messageId ? next : item) }
           enriched = true
           const { facts, ...oldFact } = previous

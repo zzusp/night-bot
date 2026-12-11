@@ -1567,6 +1567,28 @@ test('历史重复只认可冻结指纹，附件字段顺序和引用作者省�
  const missingSender={...quoted,envelope:{...quoted.envelope,quotedMessage:{messageId:'quoted',text:'retained reply'}}},options={quoteSenderIds:['unrelated','bot']}
  assert.equal(retainedDingtalkDuplicate(missingSender,quotedPrior,quotedSource,options),true)
  assert.equal(retainedDingtalkDuplicate(missingSender,quotedPrior,quotedSource),false,'没有可证明作者时拒绝猜测')
+ const mediaAliased={...quoted,envelope:{...quoted.envelope,sentAt:'2026-12-11T01:53:22.820Z',resourceRefs:[{type:'mediaId',resourceId:'later'}]}}
+ const originalTime={...quotedPrior,occurredAt:'2026-12-11T01:53:22.001Z'}
+ const decorated={...mediaAliased,envelope:{...mediaAliased.envelope,mentions:['bot'],platformFlags:{messageAiSendFlag:'DWS',automated:true}}}
+ assert.equal(retainedDingtalkDuplicate(decorated,originalTime,quotedSource,{...options,exactRead:true}),true)
+ for(const changed of [{mentions:['different-recipient']},{mentionedAgent:true},{quotedMessage:{...quote,messageId:'different'}}])
+  assert.equal(retainedDingtalkDuplicate({...decorated,envelope:{...decorated.envelope,...changed}},originalTime,quotedSource,{...options,exactRead:true}),false)
+
+ const originalMedia={type:'mediaId',resourceId:'later',contentType:'image/png'}
+ const richIdentity={...mediaAliased,envelope:{...mediaAliased.envelope,resourceRefs:[originalMedia]}}
+ const richPrior={...originalTime,payloadHash:dingtalkInputFingerprint(richIdentity)}
+ const parsedResource={contentType:'image/png',resourceId:'later',type:'mediaId'}
+ const richSource={...quotedSource,resources:[parsedResource]}
+ assert.equal(retainedDingtalkDuplicate(mediaAliased,richPrior,richSource,options),true,'same media ID and known stored metadata reproduces original')
+ const metadataOnly={...richIdentity,envelope:{...richIdentity.envelope,resourceRefs:[originalMedia],mentionedAgent:false}}
+ assert.equal(retainedDingtalkDuplicate(metadataOnly,richPrior,richSource,options),true)
+ const newMedia={...richIdentity,envelope:{...richIdentity.envelope,resourceRefs:[{...originalMedia,resourceId:'different'}]}}
+ assert.equal(retainedDingtalkDuplicate(newMedia,richPrior,richSource,{...options,exactRead:true}),false,'replacing a declared media ID is not first hydration')
+ assert.equal(retainedDingtalkDuplicate(mediaAliased,originalTime,quotedSource,options),false)
+ assert.equal(retainedDingtalkDuplicate(mediaAliased,originalTime,quotedSource,{...options,exactRead:true}),true)
+ for(const changed of [{resourceRefs:[{type:'fileId',resourceId:'new-file'}]},{sentAt:'2026-12-11T01:53:23Z'},{mentionedAgent:true},{mentions:['alice']},{text:'changed'}])
+  assert.equal(retainedDingtalkDuplicate({...mediaAliased,envelope:{...mediaAliased.envelope,...changed}},originalTime,quotedSource,{...options,exactRead:true}),false)
+
  for(const quotedMessage of [{messageId:'other',text:'retained reply'},{messageId:'quoted',text:'changed'},{...quote,senderId:'other'},undefined])assert.equal(retainedDingtalkDuplicate({...missingSender,envelope:{...missingSender.envelope,quotedMessage}},quotedPrior,quotedSource,options),false)
 })
 
@@ -1810,6 +1832,47 @@ test('DWS waiting-auth stores pause intent; disabled listening and closed plugin
  const off=await ingressControlFixture(t,{listen:false})
  assert.equal(off.plugin.ingressControl.available,false);assert.deepEqual(off.plugin.ingressControl.getStatus(),{state:'unavailable',errorCode:'CHANNEL_INGRESS_LISTEN_DISABLED'})
  await assert.rejects(off.plugin.ingressControl.setPaused(true),{code:'CHANNEL_INGRESS_CONTROL_UNAVAILABLE'});assert.equal(off.streams.length,0)
+})
+
+test('DWS normalizes equivalent fingerprints and late media without routing original twice',{timeout:nativeTestTimeout(90000)},async t=>{
+ const h=await defaultDwsEcho(t)
+ const original={...h.raw,messageId:'late-media-original',text:'Same source body before and after hydration',
+  quotedMessage:{messageId:'quoted-native',senderOpenDingTalkId:'alice',text:'Same quoted content'}}
+ const projection={...original,isInAtList:false,atOpenDingTalkIds:['alice'],messageAiSendFlag:'DWS'}
+ const media={type:'mediaId',resourceId:'hydrated-media'}
+ const hydrated={...projection,resourceRefs:[media],
+  quotedMessage:{openMessageId:'quoted-native',senderOpenDingTalkId:'alice',text:'Same quoted content'}}
+ const event=async id=>(await h.app.tasks.store.query({kind:'router.batch-events',conversationId:h.identity.sessionId,eventIds:[id]}))[0]
+ const rows=async()=> (await h.app.tasks.store.query({kind:'source.list'})).filter(row=>row.messageId===original.messageId).sort((a,b)=>a.version-b.version)
+ try{
+  h.release()
+  assert.equal((await h.receive(original)).accepted,true)
+  await h.app.tasks.whenIdle()
+  const [first]=await rows()
+  h.current(projection)
+  assert.equal((await h.receive(projection)).reason,'retained-source')
+  h.current(hydrated)
+  assert.equal((await h.receive(hydrated)).reason,'retained-source')
+  await h.app.tasks.whenIdle()
+  assert.deepEqual((await rows()).map(row=>[row.sourceId,row.version,row.routeReceipt]),[[first.sourceId,1,first.routeReceipt]])
+  assert.equal((await event(first.routeReceipt.eventId)).source.sourceId,first.sourceId)
+  assert.equal(h.channels.groupContext(h.identity.sessionId).messageFacts[original.messageId].version,1)
+  assert.ok(h.detailReads.includes(original.messageId),'richer projection is checked against the original native message')
+  const read=await h.channels.readResource('readMessage',h.identity.sessionId,original.messageId)
+  assert.deepEqual(read.resourceRefs,[media],'the same message can still provide the media reference on demand')
+  assert.ok(first.inboxAccountKey)
+  h.current(original)
+  assert.equal((await h.receive({...original,text:'A stale projection with old text'})).reason,'retained-source')
+  assert.equal((await rows()).length,1)
+  const edited={...projection,text:'A genuine edit to the source body'}
+  h.current(edited)
+  assert.equal((await h.receive(edited)).accepted,true)
+  await h.app.tasks.whenIdle()
+  const versions=await rows()
+  assert.deepEqual(versions.map(row=>[row.version,row.text]),[[1,original.text],[2,edited.text]])
+  assert.equal((await event(versions[1].routeReceipt.eventId)).sourceRevision.previousSourceId,first.sourceId)
+  assert.equal(h.sent.length,0)
+ }finally{h.release();await h.f.close()}
 })
 
 test('钉钉编辑按当前详情递增来源版本，重复、迟到事件及冷补拉不重放',{timeout:nativeTestTimeout(90000)},async t=>{
