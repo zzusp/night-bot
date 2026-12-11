@@ -471,7 +471,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const value={decisionId:row.id,conversationId:row.conversationId,sourceId:row.sourceId,messageVersion:row.messageVersion,...triageHandoff(decision.handoff)}
     return routerTriageConclusion({...event,source,triageConclusion:value})
   }
-  const pendingInbox = (conversationId, deliverable) => rows('router_inbox').filter(row=>row.conversationId===conversationId&&row.state==='pending'&&(!deliverable||!row.deliveryHold&&!row.sharedHold&&(row.selfCheck?.readyAt??0)<=Date.now()))
+  const inboxReady = (row,deliverable,now) => row.state==='pending'&&(!deliverable||!row.deliveryHold&&!row.sharedHold&&(row.selfCheck?.readyAt??0)<=now)
+  const pendingInbox = (conversationId,deliverable,limit) => all('dynamic_router_inbox',
+    `WHERE json_extract(body,'$.conversationId')=? AND ${deliverable?`${deliverableQueueRow} AND ${readySelfCheck}`:"json_extract(body,'$.state')='pending'"}
+      ORDER BY rowid${limit===undefined?'':' LIMIT ?'}`,
+    [conversationId,...deliverable?[Date.now()]:[],...limit===undefined?[]:[limit]])
   const sourceLinks=db.prepare("SELECT body FROM dynamic_source_links WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.sourceId')=? AND json_extract(body,'$.messageVersion')=?")
   const compactedSourceLinks=db.prepare(`SELECT json_extract(body,'$.taskId') AS taskId FROM dynamic_source_links
     WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.sourceId')=? AND json_extract(body,'$.messageVersion')=? LIMIT 12`)
@@ -747,6 +751,16 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   const recheckKey=(source,edge)=>`dependency-recheck:${hash([source.sourceId,source.version,edge.materialReview
     ?{dependencyId:edge.dependencyId,priorEvaluationId:edge.materialReview.priorEvaluationId}:edge])}`
   const inboxByEvent=(conversationId,eventId)=>read('router_inbox',`router-event:${hash([conversationId,eventId])}`,true)
+  const inboxByRefs=(conversationId,eventIds)=>{
+    const refs=JSON.stringify([...new Set(eventIds.filter(id=>typeof id==='string'))])
+    return db.prepare(`SELECT inbox.rowid AS seq,inbox.body FROM json_each(?) AS ref
+      CROSS JOIN dynamic_router_inbox AS inbox ON inbox.id=ref.value
+      WHERE json_extract(inbox.body,'$.conversationId')=?
+      UNION SELECT inbox.rowid AS seq,inbox.body FROM json_each(?) AS ref
+      CROSS JOIN dynamic_router_inbox AS inbox ON json_extract(inbox.body,'$.eventId')=ref.value
+      WHERE json_extract(inbox.body,'$.conversationId')=? ORDER BY seq`)
+      .all(refs,conversationId,refs,conversationId).map(({body})=>JSON.parse(body))
+  }
   function pinnedHistoricalCompletion(edge,prior,source){
     // The local operator may restore an old edge, not create a new authority.
     // Limit recovery to the unchanged same-owner source of a legacy Web reopen;
@@ -3575,7 +3589,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       }
       const reuseConversations=new Set(),pendingTaskOutcomes=[]
       for(const eventId of new Set(a.eventIds)){
-        const row=rows('router_inbox').find(item=>item.conversationId===a.conversationId&&(item.id===eventId||item.eventId===eventId))
+        const [row]=inboxByRefs(conversation.id,[eventId])
         if(!row)fail('ROUTER_EVENT_SCOPE')
         if((row.kind==='router.dependency-recheck'||a.recheckEventId!==undefined)&&!(row.kind==='router.dependency-recheck'&&a.recheckEventId===row.id))fail('ROUTER_DEPENDENCY_RECHECK_SCOPE')
         if(row.kind==='router.dependency-recheck'&&row.state==='pending'&&!row.evaluations?.length){
@@ -4277,9 +4291,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       return {events:page.map(item=>inboxEvent(JSON.parse(item.body))),next:page.length===30?{afterPriority:last.priority,after:last.cursor}:null}
     }
     if(q.kind==='router.inbox'){
-      const inbox=pendingInbox(q.conversationId,q.deliverable)
-      return (q.eventIds?inbox.filter(event=>q.eventIds.includes(event.id)||q.eventIds.includes(event.eventId))
-        :inbox.slice(0,bounded(q.limit,30))).map(inboxEvent)
+      const now=Date.now()
+      const inbox=q.eventIds?inboxByRefs(q.conversationId,q.eventIds).filter(row=>inboxReady(row,q.deliverable,now))
+        :pendingInbox(q.conversationId,q.deliverable,bounded(q.limit,30))
+      return inbox.map(inboxEvent)
     }
     if(q.kind==='router.independent-source'){
       if(!Array.isArray(q.eventIds)||!q.eventIds.length||q.eventIds.length>30)fail('ROUTER_ARGUMENT_INVALID')
