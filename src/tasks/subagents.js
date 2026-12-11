@@ -11,7 +11,7 @@ import {piJournalFilename} from '../runtime/pi-journal.js'
 
 export const taskSubagentToolName='task_subagent'
 const toolNames=new Set(['read','read_window','read_image','find','grep'])
-const maxPerRun=500,maxSummary=2400
+const maxPerRun=1000,maxSummary=2400
 const text=(length)=>({type:'string',minLength:1,maxLength:length})
 const handleIds={type:'array',items:text(64),minItems:1,maxItems:maxPerRun}
 const description='Delegate independent read-only work inside this task: run waits for a batch, start returns IDs immediately, wait joins those IDs once when needed. Submit one batch of independent assignments; queued helpers start as slots free. A helper can only read and search within this task workspace; it cannot run commands, use network or API tools, or inherit earlier messages. Before delegating verification, give the helper the relevant readable task-local paths or enough evidence in its assignment. Keep steps that require other tools or unavailable sources with the execution owner. Do not delegate short direct checks, dependent work, writes, or final delivery.'
