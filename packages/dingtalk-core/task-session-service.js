@@ -1994,28 +1994,23 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
               `human-review:${taskId}:${humanReview.requestId}:${binding.leaseEpoch}`)).result
           },
           notifyMilestone:ordinaryRound?(args,version,signal)=>notifyTaskMilestone(version,args,signal):undefined,
-          readMessages:async(kind,args)=>{
-            try{
-              const workTask=async id=>{
-                const target=await query('task.get',{taskId:id??taskId})
-                if(!target||target.archiveRestoreHold||target.archiveRestore?.reviewRequired
-                  ||target.taskId!==taskId&&!sameCollaboration(task,target))return {status:'unavailable'}
-                return lookupTaskView(target)
+          readMessages:args=>hostScheduler(()=>readonlyLookups.workControl(binding.sessionId,args,async selection=>{
+            const read=async({taskRecord,sourceRecord,sourceHistory})=>{
+              const records={}
+              if(taskRecord||!sourceRecord&&!sourceHistory){
+                const target=await query('task.get',{taskId:taskRecord?.taskId??taskId})
+                records.task=target&&!target.archiveRestoreHold&&!target.archiveRestore?.reviewRequired
+                  &&(target.taskId===taskId||sameCollaboration(task,target))?lookupTaskView(target):{status:'unavailable'}
               }
-              if(kind==='task')return hostScheduler(()=>workTask(args.taskId))
-              if(kind==='discuss')return discussLookup('work:'+binding.sessionId,args,async({taskId:target,sourceId,keyword})=>{
-                const records={}
-                if(target||!sourceId&&!keyword)records.task=await workTask(target)
-                if(sourceId)records.source=await query('work.source-current',{sourceId})
-                if(keyword)records.messages=await query('work.source-history',{keyword,limit:5})
-                return records
-              })
-              return await readLookup(kind==='history'?'work.source-history':'work.source-current',args)
-            }catch(error){
-              if(error.code==='ROUTER_SOURCE_HISTORY_INVALID')return {status:'unavailable',reason:'Use a valid time range or an anchor present in the requested conversation.'}
-              throw error
+              if(sourceRecord)records.source=await query('work.source-current',sourceRecord)
+              if(sourceHistory)try{records.messages=await query('work.source-history',sourceHistory)}catch(error){
+                if(error.code!=='ROUTER_SOURCE_HISTORY_INVALID')throw error
+                records.messages={status:'unavailable',reason:'Use a valid time range or an anchor present in the requested conversation.'}
+              }
+              return records
             }
-          },
+            return selection.batch?{results:await Promise.all(selection.batch.map(read))}:read(selection)
+          })),
           submit: async (decision,submittedBinding,exec,learning) => {
             if(ordinaryRound&&currentTaskMilestone(task)&&decision.action==='complete'){
               const m=await query('task.milestone',{taskId})

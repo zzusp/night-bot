@@ -10,6 +10,13 @@ export const currentSourceParameters={type:'object',additionalProperties:false,r
 
 export const workCurrentSourceParameters={type:'object',additionalProperties:false,properties:{sourceId:string,notificationId:string}}
 
+const workControlSelectors={taskRecord:{type:'object',additionalProperties:false,properties:{taskId:{type:'string',minLength:1,maxLength:300}}},sourceRecord:workCurrentSourceParameters,sourceHistory:workSourceHistoryParameters}
+export const workControlLookupParameters={type:'object',additionalProperties:false,required:['kind','lookup'],properties:{
+  kind:{type:'string',enum:['lookup']},lookup:{type:'object',additionalProperties:false,properties:{...workControlSelectors,
+    lookupSessionId:{type:'string',minLength:1,maxLength:64},focus:{type:'string',minLength:1,maxLength:512},
+    batch:{type:'array',minItems:1,maxItems:8,items:{type:'object',additionalProperties:false,properties:workControlSelectors}}}},
+}}
+
 const fail=()=>{throw Object.assign(new Error('ROUTER_SOURCE_HISTORY_INVALID'),{code:'ROUTER_SOURCE_HISTORY_INVALID'})}
 const clip=(value,limit)=>typeof value==='string'?value.slice(0,limit):undefined
 

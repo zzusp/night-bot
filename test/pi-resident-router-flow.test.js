@@ -1757,21 +1757,26 @@ for(const fault of [null,'missing-row','missing-receipt','changed-packet','unkno
 })
 
 test('Work reads Bot history across conversations and an explicit achieved result returns to the original message without a review',{timeout:nativeTestTimeout(90000)},async t=>{
- let work=0,reply=0
+ let work=0,reply=0,controlId
  const h=await residentRouterHost(t,body=>{
   const tools=requestTools(body),last=body.messages.at(-1)
   if(tools.includes('task_result')){
    const observed=last?.role==='tool'?JSON.parse(last.content):null
    switch(work++){
    case 0:
-    assert.ok(tools.includes('resident_source_query'))
-    return {tool:'resident_source_query',args:{keyword:'Official calibration is'}}
+    assert.ok(tools.includes('resident_delegate'))
+    for(const old of ['resident_lookup','resident_source_query','resident_source_get','resident_task_query'])assert.ok(!tools.includes(old))
+    return {tool:'resident_delegate',args:{kind:'lookup',lookup:{sourceHistory:{keyword:'Official calibration is'}}}}
    case 1:
-    assert.deepEqual(observed.sources.map(s=>s.messageId),['other-calibration','calibration-record'])
-    return {tool:'resident_source_get',args:{sourceId:observed.sources.find(s=>s.messageId==='calibration-record').sourceId}}
+    controlId=observed.result.controlSessionId
+    assert.equal(controlId,'control-'+observed.lookupSessionId)
+    assert.deepEqual(observed.result.records.messages.sources.map(s=>s.messageId),['other-calibration','calibration-record'])
+    return {tool:'resident_delegate',args:{kind:'lookup',lookup:{lookupSessionId:observed.lookupSessionId,batch:[{taskRecord:{}},{sourceRecord:{sourceId:observed.result.records.messages.sources.find(s=>s.messageId==='calibration-record').sourceId}}]}}}
    default:
-    assert.equal(observed.text,'Official calibration is 42.')
-    return {tool:'task_result',args:{decision:{action:'complete',summary:'Calibration is 42.',evidence:[observed.sourceId],limitations:[]}}}
+    assert.equal(observed.result.controlSessionId,controlId)
+    assert.equal(observed.result.records.results[0].task.taskId,'work-check-calibration')
+    assert.equal(observed.result.records.results[1].source.text,'Official calibration is 42.')
+    return {tool:'task_result',args:{decision:{action:'complete',summary:'Calibration is 42.',evidence:[observed.result.records.results[1].source.sourceId],limitations:[]}}}
    }
   }
   const batch=router(body)
@@ -1809,8 +1814,8 @@ test('Web-created Work searches a different Bot conversation without an initiati
  const h=await residentRouterHost(t,body=>{
   const last=body.messages.at(-1)
   if(requestTools(body).includes('task_result')){
-   if(last?.role!=='tool')return {tool:'resident_source_query',args:{keyword:'unique external calibration record'}}
-   read=JSON.parse(last.content).sources.find(item=>item.messageId==='web-history-target')
+   if(last?.role!=='tool')return {tool:'resident_delegate',args:{kind:'lookup',lookup:{sourceHistory:{keyword:'unique external calibration record'}}}}
+   read=JSON.parse(last.content).result.records.messages.sources.find(item=>item.messageId==='web-history-target')
    return {tool:'task_result',args:{decision:{action:'complete',summary:'Read the calibration record.',evidence:[read.sourceId],limitations:[]}}}
   }
   const batch=router(body)
