@@ -110,7 +110,7 @@ Router 区分新事项准入与已有事项后续。结合原消息和历史关�
 
 普通任务确需补充信息时，业务和技术问题均引用原会话的真实交办消息，不要求配置操作者收件人。仅投递适合当前会话公开的问题，不转发内部证据或已有操作者私信；没有真实 IM 来源时留在 Web。问题投递与工具审批、安装管理权限无关。
 
-遇到已保存的历史待答问题，Router 可使用 `resident_task_action(kind: "resume")` 或 `control(active)` 直接继续原执行会话，不要求新的操作者批准、新的人类消息或指定问题 ID；省略来源时沿用原任务来源作为审计。此类主动恢复将旧等待记为 superseded，不伪造“人已回答”。若 Router 明确判断一条实际答复回答了具体问题，可继续提供 `humanRequestId`、`expectedContextRevision` 和 `reason`，同一事务保存原文、answered 状态及决策依据；Host 保留问题和版本一致性，不按 audience、原作者白名单或消息必须晚于问题创建时间再审批。信息仍不足时 `supplement` 保存原文并保留等待。重复动作沿原业务回执去重。
+遇到已保存的历史待答问题，Router 可用 `resident_delegate(kind=resume, taskId, taskAction)` 或 `kind=control` 并设 `taskAction.control=active` 直接继续原执行会话，不要求新的操作者批准、新的人类消息或指定问题 ID；省略来源时沿用原任务来源作为审计。此类主动恢复将旧等待记为 superseded，不伪造“人已回答”。若 Router 明确判断一条实际答复回答了具体问题，则在 `taskAction` 提供 `humanRequestId` 和 `reason`，同一事务保存原文、answered 状态及决策依据；Host 读取当前任务版本并保留问题一致性，不要求 Router 提供版本，也不按 audience、原作者白名单或消息必须晚于问题创建时间再审批。信息仍不足时 `supplement` 保留等待。重复动作沿原业务回执去重。
 
 暂停、取消、完成及本地已归档任务均可由 Router 重新启动/重开，仍沿用原 session。Host 可靠提交动作后实际取消并 join 原 owner，旧工具、进程和 writer 退出后再启动；重试旧动作不能取消新的合法租约。本地归档再激活只恢复同库真实行，保留原事件/收据正文与 ID，不读 task.json 重放命令、不重新发送旧通知。离线复制恢复的业务效果待审仍保留；可以唤起会话读取原材料，但在实际恢复核验完成前不执行副作用或完成交付。
 
@@ -132,7 +132,7 @@ Router 每批最多接纳 15 条转入用户消息，内部任务事件另有受
 
 已落盘但从未评估、且原完成未进入 Router 的旧依赖，或原完成已结清且明确评估为 `wait` 的依赖，可由已认证操作者[精确复查](ops/windows-local-runtime.md#原依赖结果的精确复查)。Host 校验来源、当前安排版本、原完成凭据和排空。每条边单独成批，只允许查这两项任务、评估该边并结清，不允许对外回复。改版或撤回使旧批失效时只结清旧事件，不改当前依赖；同一证据判为 `wait` 不循环入队。
 
-调整既有 B 的先后关系使用 `resident_task_action(kind: "arrange")`：提交真实来源、B 当前要求/控制版本、`expectedArrangementRevision` 和新的 `dependencies` **全集**，空数组表示清空依赖。Host 校验实际 Router、当前版本和依赖环后原子替换条件，递增安排版本并使旧评估失效；活动执行由同一接纳屏障实际取消/排空，等待及取消状态不构成额外调度许可门槛。重安排不结清未知效果、不伪造成功证据。旧依赖/旧评估冻结在 B 自己的 `task.arranged` 事件中保留审计。`resident_task_plan` 只为本次新建任务建立依赖，不能夹带新任务去无 CAS 修改既有 B。
+调整既有 B 的先后关系使用 `resident_delegate` 的 `kind=arrange`，指定 `taskId`，并在 `taskAction` 提交 `operationId` 和新 `dependencies` **全集**，空数组表示清空依赖。来源明确时可传 `sourceId` / `messageVersion` 以便追溯；不填任务轮次或版本。Host 读取 B 当前要求、控制和安排版本，校验实际 Router 与依赖环后原子替换条件，递增安排版本并使旧评估失效；活动执行由同一接纳屏障实际取消/排空，等待及取消状态不构成额外调度许可门槛。重安排不结清未知效果、不伪造成功证据。旧依赖/旧评估冻结在 B 自己的 `task.arranged` 事件中保留审计。`resident_task_plan` 只为本次新建任务建立依赖，不能夹带新任务去修改既有 B。
 
 普通已认证 Web `task.revise/reopen/control` 与 Router 共用账本的依赖重绑定责任层，不能因入口不同留下旧要求/控制版本。控制动作的合法新来源进入任务 `sourceRefs`，随任务归档保留；来源授权仍逐条核验，人工确认或复制档案不会扩权。仅有 Web 来源的任务可以保留 `requester` / `waiting-reply` 问题，但关联 `groupId` 不赋予 IM 来源、群成员或交付权限；无真实群来源时不发群、不回退操作者私聊、不声称已通知，授权 Web 答复仍按原任务/问题及要求、控制版本校验后由原执行会话续办，见 [单任务合同](SINGLE-TASK.md)。
 
@@ -142,13 +142,13 @@ Router 每批最多接纳 15 条转入用户消息，内部任务事件另有受
 
 Router 的业务工具按实际职责区分：
 
-- `resident_task_query`、`resident_source_get`：按当前 conversation 查询任务/依赖与完整原始来源；不能跨群读取。
-- `resident_task_plan`：依据当前来源原子保存新任务和依赖；`resident_task_action`：按要求/控制版本补充、修订、重开、暂停/恢复、取消原任务，或经安排版本 CAS 重安排。
-- `resident_dependency_evaluate`：绑定完成事件、前后置版本、安排版本和证据，提交 `satisfied`、`continue` 或 `wait`，不能以通知送达替代业务评估。
+- 常驻 Router 用 `resident_delegate` 委托 Control。查任务、源消息、收件记录和发送回执用 `kind: lookup`；已知且彼此独立的查询可放入 `lookup.batch`，每项只放一种查询，最多 8 项。各项按顺序返回，一项没找到不影响其他项。耗时的状态或排期查证用 `lookup.background`，不放入批量。
+- 续办、补消息和改安排交给同一入口（例如 `kind: resume`、`supplement`、`arrange`）；任务操作填 `taskId`，在 `taskAction` 提交 `operationId` 与对应动作内容；只在有依据的事件绑定操作中带事件编号。关闭、登记交付与依赖处置也走 `resident_delegate`。仅向同一个仍在工作的 Control 会话追加时用 `task_peer_send`。
+- `resident_task_plan`：依据原交办原子保存新任务及所需依赖。依赖是否满足由 Router 按事实决定，不以通知送达替代业务结果。
 - `resident_memory_remember` / `resident_memory_forget`：Router 在当前认证消息或完成结果中直接维护普通共享记忆，按目标和当前修订提交，不要求新人工授权。已保存偏好的原话证据及主体照旧保留。正文由 Host 渲染为 `Summary:`、`**Why:**`、`**How to apply:**`，可选 `**Clues:**`。只在 `ok:true,persisted:true` 后确认保存。
 - `resident_skill_query` / `resident_skill_mutate`：Router 直接维护 Bot 共享 learned Skill，无需空任务、先写经验或另设授权模型。查询目标及版本，按稳定 operationId 和 expectedRevision 新增、更新或删除；Host 保留完整来源、秘密拒绝、受管名称、版本、持久回执及旧操作不重放，派生文件失败如实反馈。不能改安装模板、写任意路径或执行脚本。
 - 长期事实和可复用资料统一由 Router 或 Work 保存为共享记忆，存入记忆不是向其他人披露的授权。
-- `resident_router_reply`：冻结和可靠发送有来源的回复，可用 `taskDelivery` 显式选择当前已完成单任务的冻结文件；`resident_router_settle`：必要动作已有收据后结清本批事件，不表示任务或发送已完成。
+- `resident_router_reply`：冻结和可靠发送有来源的回复，可用 `taskDelivery` 显式选择当前已完成单任务的冻结文件。入站处置用 `resident_delegate` 的 `kind: inbox-decision`，在 `inboxDecision` 中提交确切事件的处置；不表示任务或外发已完成。
 - `platform_task_query`：不创建空任务的状态/日期查询；`platform_schedule_submit`：依据原消息安排一次未来平台事项，时间须带明确偏移，过期不自动改排次日，收到 `scheduled` 后才可确认安排。
 - `platform_config_query({})`：只读当前会话白名单配置，包含职责、时区、provider/model/effort、`agentPreset`、`maxConcurrentTasks`，不返回路径、凭据或其它会话配置；默认不限制同时运行的执行会话数（查询返回 `null`）；显式设置 `maxConcurrentTasks` 后，超过该并发数的任务排队。Router 单次派发不限制任务数，接纳用户消息的批量上限不变。修改仍走已认证 HTTP 管理入口。已安装的 `skill`、`memory_read`、`memory_search`、`memory_status` 按当前认证 scope 提供读取，换代不扩展权限。
 
@@ -166,9 +166,9 @@ Router 的业务工具按实际职责区分：
 
 ## Router 最终文件交付
 
-`resident_router_reply.taskDelivery` 绑定 `taskId` 和 `requirementRevision`。Router 先用 `resident_task_query(detail=full)` 核对当前完成结果和单列的 `reportedFileHistory`，再决定发不发、发哪些文件、发给同会话的哪个受众。可选择 1–20 个不同文件：当前已冻结的用 `artifactIds`；回发原件用 `reportedFiles: [{path, caption}]` 选择当前或本任务历史完成结果登记的准确 `work/` 路径，`requirementRevision` 仍填当前任务版本。后续只补文字或链接不抹掉旧登记。历史登记只证明路径；发送时冻结该路径当前原件，不把新冻结字节当作历史文件快照。本轮完成事件交付用 `artifactIds` 和当前 `completionEventId`；后续回发可引用同会话仍有效的历史 `sourceId` / `messageVersion`，不要求来源属于本批或任务作者。历史只作依据，不自动触发发送；目标或授权不清时由 Router 澄清或不发。旧 `reportedFiles` 调用多余的 `completionEventId` 会被忽略，不接受 `outcomeEventId` 或混用两种文件选择。
+`resident_router_reply.taskDelivery` 绑定 `taskId` 和 `requirementRevision`。Router 先用 `resident_delegate` 的 `lookup.taskRecord` 核对当前完成结果和单列的 `reportedFileHistory`，再决定发不发、发哪些文件、发给同会话的哪个受众。可选择 1–20 个不同文件：当前已冻结的用 `artifactIds`；回发原件用 `reportedFiles: [{path, caption}]` 选择当前或本任务历史完成结果登记的准确 `work/` 路径，`requirementRevision` 仍填当前任务版本。后续只补文字或链接不抹掉旧登记。历史登记只证明路径；发送时冻结该路径当前原件，不把新冻结字节当作历史文件快照。本轮完成事件交付用 `artifactIds` 和当前 `completionEventId`；后续回发可引用同会话仍有效的历史 `sourceId` / `messageVersion`，不要求来源属于本批或任务作者。历史只作依据，不自动触发发送；目标或授权不清时由 Router 澄清或不发。旧 `reportedFiles` 调用多余的 `completionEventId` 会被忽略，不接受 `outcomeEventId` 或混用两种文件选择。
 
-Host 按真实工作路由核对会话、来源身份和版本、任务完成版本与文件；渠道解析 Router 指定的成员或原私聊唯一对端，不替换成任务作者。原稿发送前冻结字节，不修改原结论、不重开任务。同一 `operationId` 返回原收据。Router 用 `resident_reply_query` 查新旧回执中的受众和逐件送达状态，自行决定是否再发；新发送决定用新操作号，不从历史消息或文件路径猜是否重复。源已撤回、撤权或过期、任务不再完成或恢复仍 held 时不能新发；未进入发送的错误不算平台拒绝。
+Host 按真实工作路由核对会话、来源身份和版本、任务完成版本与文件；渠道解析 Router 指定的成员或原私聊唯一对端，不替换成任务作者。原稿发送前冻结字节，不修改原结论、不重开任务。同一 `operationId` 返回原收据。Router 用 `resident_delegate(kind=lookup, lookup.reply)` 查新旧回执中的受众和逐件送达状态，自行决定是否再发；新发送决定用新操作号，不从历史消息或文件路径猜是否重复。源已撤回、撤权或过期、任务不再完成或恢复仍 held 时不能新发；未进入发送的错误不算平台拒绝。
 
 最终说明与平台到期回复复用现有通知格式，保留原文件名和 caption。`taskDelivery` 只会给父说明绑定引用；文件子通知不继承引用，不宣称文件消息自身具备原生 quote/@ 能力。任务交付写入属于该 task 的 `status` 父通知及文件子通知，先确认最终说明送达，再依原顺序发送文件；冻结、`accepted` 或 Router settle 均不表示送达，unknown 先回读，不自动重发。归档包含该任务自己的父子通知，不带整群上下文；已归档任务只能继续已有合法未送达通知，不能重新创建交付，档案恢复仍保持 hold。原生引用和结构化提及是不同字段；引用可能由平台隐式通知原作者。
 
@@ -215,11 +215,11 @@ Router 按当前用户目标和完成条件安排工作，仅执行目标所必�
 
 两角色附当前/直接引用来源及直接相关任务的回复索引：通知 ID、来源版本、用途、冻结正文预览与读取时的实际状态。`prepared` 仅冻结，`unknown` 需读回原通知，只有 `delivered` 已确认送达；不能因为旧 packet 中还是 prepared 而重复承接，也不能因避免重复而省略真正的进度答复。索引不输出发送许可、恢复 token 或底层回执凭据。引用当前版本仍需核对 source-current 的状态，旧引文不成为新授权。
 
-Router 另附现有任务表/归档表的只读轻量索引：本会话非终态任务及本批直接关联的终态任务，默认 10 项、最多 100 项；返回版本、状态、依赖就绪、待答问题数、asOf 和分页信息，不内联完整简报与完成证据。使用 `resident_task_query(detail=index,offset,limit)` 翻页。索引为空仍可能有已完成任务；可回查原始交办，`resident_source_get` 返回同会话、当前来源版本的关联 `taskIds`，再按 `detail=full,taskId` 查看完整要求、结果、证据和依赖。过期、撤回或不可用来源不提供任务绑定。
+Router 另附现有任务表/归档表的只读轻量索引：本会话非终态任务及本批直接关联的终态任务，默认 10 项、最多 100 项；返回版本、状态、依赖就绪、待答问题数、asOf 和分页信息，不内联完整简报与完成证据。用 `resident_delegate(kind=lookup, lookup.taskRecord)` 的 `detail=index,offset,limit` 翻页。索引为空仍可能有已完成任务；可回查原始交办，`lookup.sourceRecord` 返回同会话、当前来源版本的关联 `taskIds`，再用 `lookup.taskRecord` 的 `detail=full,taskId` 查看完整要求、结果、证据和依赖。过期、撤回或不可用来源不提供任务绑定。
 
-`resident_task_query(detail=progress,taskId,cursor,limit)` 读取同会话原任务的严格已提交 Pi journal，核对 task identity audit 和当前需求/控制/租约边界，通过 Pi 官方 projection 返回最近活动（默认 10 条，最多 100 条，文本预览 1200 字符，明确截断）。模型陈述与记录的工具结果分别标记，不把意图当证据；读取期间版本变化拒绝返回旧结果。无持久记录或没有当前执行边界返回明确 unavailable；严格 journal 错误保持失败，不宽松解析物理尾部。查询不唤醒、补充、重开、恢复或结束任务。用户只问进度、状态、结果或阻塞时，由 Router 答复，即使缺少执行证据也说明最后可确认的事实及未知项，不把问题交给执行会话。内联查询可带当前问题的 `sourceId`、`messageVersion` 记录该来源只读，异步只读查询接纳自动记录；已记录只读的来源不能再派发。明确交办继续或变更的混合消息只把新增工作转交，查进度时不登记整条混合消息为只读。
+用户只问任务进度、状态、结果或阻塞，Router 根据账本和已记录证据答复。需要查执行记录时，用 `resident_delegate(kind=lookup, lookup.background)`，带原问题的 `sourceId`、`messageVersion`、`operationId` 和明确的 `taskIds`；它异步核对，不唤醒、补充或重开 Work。模型陈述与工具结果分开看，没有证据就说明最后能确认的事实。混合了新交办的消息，只将新增工作转交，不把整条消息当只读查询结清。
 
-`resident_reply_query` 的 sourceId/taskId/notificationId 恰选一个，Host 固定本 conversation；source/task 查询默认最近 10 条、最多 100 条，正文预览 400 字符，以 rowid cursor 向前翻页，notificationId 读取单条完整冻结正文。索引包括本会话的分诊、Router、平台回复，以及任务在原会话提出的 `question` 和任务 `status` 回复；历史操作者私信不进入业务会话索引。任务等待事件到来时，先查已有问题通知及其状态，不因换措辞再提同一问题。每次从同一个 SQLite 通知账本取当前状态，查询不创建通知或触发重试。任务进度和回复都没有第二份状态库；外部报告优先保留原引用，摘要不替代权威查询。
+`resident_delegate(kind=lookup, lookup.reply)` 的 sourceId/taskId/notificationId 恰选一个，Host 固定本 conversation；source/task 查询默认最近 10 条、最多 100 条，正文预览 400 字符，以 rowid cursor 向前翻页，notificationId 读取单条完整冻结正文。索引包括本会话的分诊、Router、平台回复，以及任务在原会话提出的 `question` 和任务 `status` 回复；历史操作者私信不进入业务会话索引。任务等待事件到来时，先查已有问题通知及其状态，不因换措辞再提同一问题。每次从同一个 SQLite 通知账本取当前状态，查询不创建通知或触发重试。任务进度和回复都没有第二份状态库；外部报告优先保留原引用，摘要不替代权威查询。
 
 ### 已接纳未结批次的安全续办
 
@@ -227,13 +227,13 @@ Router 批次已经 `admitted`、随后模型轮失败或正常 `stop` 但事件
 
 硬停没有留下 `aborted` 时，启动恢复沿原会话主动检查一次：沿既有 Host checkpoint 唤醒原 Pi 会话；未配对的工具调用不再作为拒绝启动模型的条件。其它模型 `error` / 正常 `stop` 仍走上述显式入口；无可靠检查点不猜测成功。操作者显式 proof 入口仍要求末次 assistant 调用全部是本会话只读任务查询，且每个调用都有唯一、匹配、非错误的提交结果；这与自动唤醒模型的能力分开。沿原历史开启新模型轮，不重新调用旧工具，也不把查询结果当作当前账本状态。
 
-续办前重新校验 active owner、原官方会话 idle、来源权限、packet/历史一致性及未结事件全集。原事件必须仍是队列前缀；较新事件全部经原业务 admission 校验，写成真实 `night.business-input` 后才触发推理，current 来源同时绑定原 packet 与新 packet。模型先统筹新取消/延期/变更，不能只沿旧请求执行。原 packet 不重复 enqueue/admit，控制消息不是来源或新授权。续办提示正文只有「继续处理未完成的事项」，领取 claim 不附加说明文字；原批次、补充批次和证明仍由现有结构化记录及 admission 绑定，Host 的权限、版本、配对、收据和结清校验不交给模型。必要动作已有持久收据后仍须调用 `resident_router_settle`；纯文字结束不消费事件，Host仍不代替模型结清。学习维护失败保留真实失败，不撤销已完成交付或重开业务任务。联合批次仍至多15条用户消息、30事件及原编码预算；pending 总数必须与已读取全集一致，分页外较新输入或超限仍拒绝，不能忽略后续取消以求恢复。
+续办前重新校验 active owner、原官方会话 idle、来源权限、packet/历史一致性及未结事件全集。原事件必须仍是队列前缀；较新事件全部经原业务 admission 校验，写成真实 `night.business-input` 后才触发推理，current 来源同时绑定原 packet 与新 packet。模型先统筹新取消/延期/变更，不能只沿旧请求执行。原 packet 不重复 enqueue/admit，控制消息不是来源或新授权。续办提示正文只有「继续处理未完成的事项」，领取 claim 不附加说明文字；原批次、补充批次和证明仍由现有结构化记录及 admission 绑定，Host 的权限、版本、配对、收据和结清校验不交给模型。已被原子办理的事件不重复结清：用 `supplement` 或保持原目标的 `reopen` 完整承接一条新来源时，可登记 `taskAction.sourceHandled=true`，由 Host 在持久接纳时结清该来源；符合当场完整答复条件的 `direct-answer` 同样由 Host 随回复入账处理。其余必要动作取得持久收据后，由 Router 用 `resident_delegate` 的 `inbox-decision` 登记确切事件；纯文字结束不消费事件。学习维护失败保留真实失败，不撤销已完成交付或重开业务任务。联合批次仍至多15条用户消息、30事件及原编码预算；pending 总数必须与已读取全集一致，分页外较新输入或超限仍拒绝，不能忽略后续取消以求恢复。
 
 原批次身份比较忽略可变的来源观测计时，以及独立首答通知的发送/回读进度（如 prepared→delivered）；通知ID、种类、冻结正文/载荷摘要、来源/版本和撤销状态仍须一致。比较不改写原packet或Pi历史，不把旧packet中的发送状态当作当前送达权威；真实效果仍以Host投递账本和回读为准。
 
 固定 Pi 1.5.0 在生成 `aborted` assistant 后先结束回合，尚未进入工具派发，因此只允许最后中断消息里的生成调用不要求 toolResult；正常 `stop` 不享有此豁免。自动唤醒时，未配对 `toolUse` 仅在官方 `context` 扩展的只读模型视图中显示为带原 callId、工具名、参数的 `status:unknown` 事实，不补造 toolResult、不修改原记录，也不执行旧工具。Router 自行查询原任务/通知账本。Host 对未配对的原具体操作继续禁止重放；同来源版本的未知回复不能换 operationId 再发，原任务/动作也不能换键绕过。已知失败结果继续沿原工具和收据规则处理，未决 job / task effect-intent 的既有副作用校验不放宽；下述纯账本结清对账仍优先。不修改历史、不补造工具结果，也不据此宣称外部世界完全无效果。
 
-进程崩溃留下的唯一未配对 `resident_router_settle` 允许 Host 自动对账：必须是原已 `admitted` 输入后的最后 `toolUse`、精确原 `eventIds` 和原 `operationId`，当前 conversation/generation/session/活跃 owner 与渠道目标均仍有效，其它工具已有非错误结果且无未决 job 或 task effect-intent。无原操作收据时，原事件必须仍待处理且当前来源/版本视图与原包一致；已有收据时由原业务幂等事务复核请求摘要，冲突仍拒绝。只调用原生 SQLite 结清事务，实际返回 `dispatchEligible=false` 后才向原 Pi SessionManager 追加对应 `toolResult` 并提交。旧 handle 正常关闭，再由 Pi 重开同一 session 重建上下文；不生成 assistant、不重放回复/执行工具、不伪造外部效果成功。对账失败保留真实错误并正常释放冻结 handle，下一次既有恢复可重新核验；关闭失败仍保留所有权并上报。已提交结清但结果缺失的空闲 Router 在下一事件打开时先对账，不主动加载所有空闲历史。
+进程崩溃留下的唯一未配对结清调用（现行 `resident_delegate(kind=inbox-decision)` 或旧日志里的 `resident_router_settle`）允许 Host 自动对账：必须是原已 `admitted` 输入后的最后 `toolUse`、精确原 `eventIds` 和原 `operationId`，当前 conversation/generation/session/活跃 owner 与渠道目标均仍有效，其它工具已有非错误结果且无未决 job 或 task effect-intent。无原操作收据时，原事件必须仍待处理且当前来源/版本视图与原包一致；已有收据时由原业务幂等事务复核请求摘要，冲突仍拒绝。只调用原生 SQLite 结清事务，实际返回 `dispatchEligible=false` 后才向原 Pi SessionManager 追加对应 `toolResult` 并提交。旧 handle 正常关闭，再由 Pi 重开同一 session 重建上下文；不生成 assistant、不重放回复/执行工具、不伪造外部效果成功。对账失败保留真实错误并正常释放冻结 handle，下一次既有恢复可重新核验；关闭失败仍保留所有权并上报。已提交结清但结果缺失的空闲 Router 在下一事件打开时先对账，不主动加载所有空闲历史。
 
 Host 经公开 Pi 生命周期接口先持久消费原失败 checkpoint 的非业务 claim，复核后接纳较新真实输入，再沿同一历史继续；推理前再次校验完整队列、来源版本和 owner。并发、重复/过期 checkpoint、外来会话及未知效果均拒绝。失败保留 journal 和未结事件，已领取的检查点不自动循环重试；只有联合批次全部事件真正 `settled`，才继续正常排空并清除对应 Router 告警。
 
@@ -360,7 +360,7 @@ not counted against the 15-source batch limit, and cannot be submitted to triage
 Steered current-message versions are excluded from the background. This adds no
 model call and no separate memory/history store.
 
-Router can call `resident_source_query` for same-conversation history, including
+Router can call `resident_delegate(kind=lookup, lookup.sourceHistory)` for same-conversation history, including
 ignored sources: keyword literal substring, message-time `before`/`after`, a
 same-conversation `anchorSourceId`, and keyset `cursor`, with at most 20 previews
 per page (1,200 text characters and 400 quote characters per preview). Ordering is ledger receipt order, newest first; time filters refer to
@@ -371,12 +371,12 @@ internal sources are not returned. No caller-provided conversation selector is
 exposed in the model tool. Private sender/channel isolation follows the existing
 authenticated conversation identity.
 
-`resident_source_get` resolves full current content and attachment references;
+`resident_delegate(kind=lookup, lookup.sourceRecord)` resolves full current content and attachment references;
 stale IDs return a superseded marker with the current ID/version, and unavailable
 sources do not return old bodies. Previews are not full attachment evidence and
 must not be mistaken for new instructions, fresh authorization or unprocessed
 messages. History reads never enqueue routing work or change disposition. Use
-existing task plan requirements and `resident_task_action` supplements to retain
+existing task plan requirements and `resident_delegate(kind=supplement)` with a current handoff to retain
 needed context, exact source/version links and original execution session rather
 than creating a task for background alone. Current task revisions and existing
 permission/no-replay boundaries continue to apply.
@@ -399,7 +399,7 @@ Router 独立记录三件事：交付时间（`deliveryAt`）、按原目标重�
 
 支持精确消息读取的 Web 和钉钉渠道默认提供 `channel-message`，只读当前已接入会话中的指定消息。其他部署插件通过 `channels.registerExternalProgressReader(id, {module, options, target, concurrency})` 提供只读入口。`module` 是受信本地模块的 `file:` URL，导出 `readExternalProgress(input, options, {signal})`。输入含原会话、主体和精确对象，由模块核实访问。只返回 `{complete:true,cursor,evidence}` 或 `{complete:false}`；cursor 和证据不含凭据。没有注册模块时用到期摸底，不把渠道的普通读消息函数放回主线程。核心不绑定特定平台、仓库或 webhook。
 
-普通结果复核发现能在当前授权内继续的核查，Router 使用 `resident_task_action` 的 `reopen`、`sameGoal=true`、当前结果事件 `continuationOutcomeId` 和具体 `continuation` 交回原执行会话。旧结果或不匹配的任务不产生唤醒；交接失败不能删掉指令只重开，不把未尝试核查当成外部系统拒绝。
+普通结果复核发现能在当前授权内继续的核查，Router 使用 `resident_delegate` 的 `reopen`，在 `taskAction` 中给出 `sameGoal=true`、对应结果事件 `continuationOutcomeId` 和具体 `continuation` 交回原执行会话。旧结果或不匹配的任务不产生唤醒；交接失败不能删掉指令只重开，不把未尝试核查当成外部系统拒绝。
 
 ## 定时任务
 
@@ -442,12 +442,8 @@ packing target, not a promise that arbitrary user content fits the model window.
 
 ### 执行会话交接：当前简报与本轮增量
 
-Router 的 `resident_task_action.request` 是可显式替换的当前有效任务简报，
-`text` 是本轮指令，不再把历次补充、修订或操作员输入拼接到 request。
-目标或约束改变时，Router 使用 revise/reopen 同步提交完整有效的 request、
-objective 与 requirements，明确移除已失效要求；Host 不通过关键词或截断猜测
-哪些要求过时。升级前已有的累计 request 不自动重写，由 Router 回查真实来源后
-显式修订。来源消息、来源关联、动作回执和 Pi 历史仍保留。
+现行 Router 向原 Work 传递新交办或补充时，经 `resident_delegate` 的 `taskAction.handoff` 转达必要信息和仍有效的限制；依据原任务结果接续且不改变原目标时，用 `taskAction.continuation` 交代具体下一步和依据。`request` / `text` 是旧账本兼容字段，不作为当前交接入口。
+用户明确改变目标或约束时，才用 `revise` / `reopen` 和当前来源提交新目标、要求及 `handoff`，明确保留、替换或移除哪些要求；Host 不通过关键词或截断猜测哪些要求已失效。升级前已有的累计 request 不自动重写。来源消息、来源关联、动作回执和 Pi 历史仍保留。
 
 执行输入采用业务字段白名单，不再发送任务的历史审计数组和调度队列。
 同一 Pi 会话后续轮只补入未正式 admitted 的来源版本和本轮增量；人工答复核对
@@ -492,11 +488,11 @@ Router 压缩图复用既有有界 Host performance trace 的 foreground/backgro
 
 ## Router 的临时任务只读查询
 
-用户问同会话已有任务的状态、进展或结果，由 Router 用 `resident_task_lookup_async` 派发；安排、接续与交付自身需要的精确账本读取仍可内联。单次提交不设任务数量上限；Host 向无工具 Pi 子推理分批提供有界快照，汇总时保留全部已核对任务的账本快照。任务 ID 不明确时，按当前来源或已核实的原生引用绑定；否则用短问题、明确提到的任务名或 ID，以及同会话近期有效来源的任务链接消歧。只复制另一会话的回复、主题相似或更新时间接近都不能锁定任务；找不到原事项时请用户提供任务名或链接。不给子推理通用上下文、Skill、shell、仓库、业务网络或写入能力。线上排查、代码问答/分析及独立调查沉淀仍走正式任务（已有事项则沿用），不能仅因只读改用临时查询。此入口不拆分任务执行会话。
+用户问同会话已有任务的状态、进展或结果，由 Router 用 `resident_delegate(kind=lookup, lookup.background)` 发起有原消息绑定的异步核查；安排、接续与交付自身需要的精确账本读取仍可内联。单次提交不设任务数量上限；Host 向无工具 Pi 子推理分批提供有界快照，汇总时保留全部已核对任务的账本快照。任务 ID 不明确时，按当前来源或已核实的原生引用绑定；否则用短问题、明确提到的任务名或 ID，以及同会话近期有效来源的任务链接消歧。只复制另一会话的回复、主题相似或更新时间接近都不能锁定任务；找不到原事项时请用户提供任务名或链接。不给子推理通用上下文、Skill、shell、仓库、业务网络或写入能力。线上排查、代码问答/分析及独立调查沉淀仍走正式任务（已有事项则沿用），不能仅因只读改用临时查询。此入口不拆分任务执行会话。
 
-用户纠正前一轮对目标或范围的理解时，即使没有引用，Router 也从当前上下文或同会话历史找回原问题，先核对相关任务已有证据。历史问题用 `resident_task_lookup_async` 的 `lookupFocus` 写明原问题、纠正的范围和要核对的证据；后台从当前分支的已提交 Pi 日志读取有界的执行记录及可关联的调用与返回；不受模型上下文压缩影响，不读取旁支或取回已被上下文编辑的正文。区分发起位置、实际目标、返回结果和请求标识，不把旧摘要当证据。已有证据不足且确需深入查证时，给 Work 原问题、已核实证据和具体缺口；不把纠正当成重跑原操作、撤改旧消息或扩大范围的指令。 同一追问只做一次短查询。回执未查尽历史仅表示覆盖有限，不是新的证据。已有结论就答；证据不足且没有具体线索时，说明已知与未知并结清，不派活。若有具体线索、仍需查更早的回执或截断尾部，且原话明确委托调查，Router 向既有或适合的 Work 交代准确来源、原任务、已核实事实、线索及权限边界，由其只读核对，Router 不翻后续日志页、不重跑原业务。已入账的旧历史分页命令和已提交回执仍按原范围恢复与核验。回执只投影能核对的请求环境和请求标识，不展开整份参数；缺字段不能证明实际目标。
+用户纠正前一轮对目标或范围的理解时，即使没有引用，Router 也从当前上下文或同会话历史找回原问题，先核对相关任务已有证据。历史问题用 `lookup.background` 的 `lookupFocus` 写明原问题、纠正的范围和要核对的证据；后台从当前分支的已提交 Pi 日志读取有界的执行记录及可关联的调用与返回；不受模型上下文压缩影响，不读取旁支或取回已被上下文编辑的正文。区分发起位置、实际目标、返回结果和请求标识，不把旧摘要当证据。已有证据不足且确需深入查证时，给 Work 原问题、已核实证据和具体缺口；不把纠正当成重跑原操作、撤改旧消息或扩大范围的指令。 同一追问只做一次短查询。回执未查尽历史仅表示覆盖有限，不是新的证据。已有结论就答；证据不足且没有具体线索时，说明已知与未知并结清，不派活。若有具体线索、仍需查更早的回执或截断尾部，且原话明确委托调查，Router 向既有或适合的 Work 交代准确来源、原任务、已核实事实、线索及权限边界，由其只读核对，Router 不翻后续日志页、不重跑原业务。已入账的旧历史分页命令和已提交回执仍按原范围恢复与核验。回执只投影能核对的请求环境和请求标识，不展开整份参数；缺字段不能证明实际目标。
 
-只读查询复用 NativeJobs 的后台执行与截止时间管理，普通只读查询的 600 秒从接纳起算。Router 使用 `resident_task_lookup_context` 查同会话已成功的历史回执，或提供字面搜索词按页查任务。历史回执和搜索结果只是候选；由 Router 对照当前问题、来源与引用确定目标，不自动复用上次结果。Router 用确定的 taskId 提交 `resident_task_lookup_async`，后台只读取和汇总指定任务，不选对象。约定日期的安排查询仍走 arrangement。提交获接纳后用 `async-query` 和精确 `lookupId` 结清原来源，不等结果。同一来源版本只接纳一条查询，原操作幂等。结果与完成事件在既有 Router SQLite 事务中一起持久化，子查询不外发、不改任务、不递归。Router 收到内部结果后结合当前可见的新消息判断快照是否仍适用，按阶段结论规则回复，不把已过时的快照当作现状转达。来源换版或撤回丢弃迟到结果；任务修订、状态或执行租约变化只回失效状态，不冒充最新进展。结果不成为新用户指令或授权。重启将尚未完成的查询记为中断并入箱一次，不盲目重跑；旧未知效果的写入保护不因此放宽。
+只读查询复用 NativeJobs 的后台执行与截止时间管理，普通只读查询的 600 秒从接纳起算。Router 用 `resident_delegate(kind=lookup)` 的 `lookup.reply` 查历史送达回执，或用 `lookup.taskSearch` 提供字面搜索词查任务。历史回执和搜索结果只是候选；由 Router 对照当前问题、来源与引用确定目标，不自动复用上次结果。Router 以确定的 `taskIds` 提交 `lookup.background`，后台只读取和汇总指定任务，不选对象。约定日期的安排查询仍走 arrangement。提交获接纳后用 `async-query` 和精确 `lookupId` 结清原来源，不等结果。同一来源版本只接纳一条查询，原操作幂等。结果与完成事件在既有 Router SQLite 事务中一起持久化，子查询不外发、不改任务、不递归。Router 收到内部结果后结合当前可见的新消息判断快照是否仍适用，按阶段结论规则回复，不把已过时的快照当作现状转达。来源换版或撤回丢弃迟到结果；任务修订、状态或执行租约变化只回失效状态，不冒充最新进展。结果不成为新用户指令或授权。重启将尚未完成的查询记为中断并入箱一次，不盲目重跑；旧未知效果的写入保护不因此放宽。
 
 统一 Router 把用户发起的查询回执和新消息排在同一前台优先级，按入箱先后处理；回执单独走短批次，不与任务结果或自检合并。等久的普通任务事件仍有让行机会。回执就绪可让自检推理让位，不打断正在执行的工具，也不抢占已开始的前台处理或 Pi 前台压缩。
 
@@ -506,7 +502,7 @@ Router 压缩图复用既有有界 Host performance trace 的 foreground/backgro
 
 ### Router 接续与完成的精确只读投影
 
-`conversation-state` 在既有 sourceTaskLinks/taskIndex 旁提供 taskMatches/taskHandoffs：仅当前同会话来源版本或 Host 核验的当前引用能产生唯一绑定；无匹配、多匹配不猜任务、不自动重开。唯一匹配带原任务摘要、原要求预览、版本与依赖；requiresFullRead 或范围改变时按原 taskId 使用 resident_task_query(detail=handoff/full)。Host 仍校验 generation、来源、修订、租约、未决效果及依赖，执行沿用原单一会话；这是减少模型目录往返，不是 Router 自行调查或增加权限。记忆目录已在原按需入口；不为普通接续或无关完成强制再次读取记忆/Skill。
+`conversation-state` 在既有 sourceTaskLinks/taskIndex 旁提供 taskMatches/taskHandoffs：仅当前同会话来源版本或 Host 核验的当前引用能产生唯一绑定；无匹配、多匹配不猜任务、不自动重开。唯一匹配带原任务摘要、原要求预览、版本与依赖；requiresFullRead 或范围改变时按原 taskId 用 `resident_delegate(kind=lookup, lookup.taskRecord)` 读取 `detail=handoff` 或 `detail=full`。Host 仍校验 generation、来源、修订、租约、未决效果及依赖，执行沿用原单一会话；这是减少模型目录往返，不是 Router 自行调查或增加权限。记忆目录已在原按需入口；不为普通接续或无关完成强制再次读取记忆/Skill。
 
 新完成批次使用 modelViewVersion=2 的小投影，给记录的结果摘要、限制和证据引用，截断/省略有标记；原完整 result 仍在账本中，依赖验收、附件交付及证据不足须精确读 full。原 v1 与旧包仍可重建，未决包的正文/ID不重写；完整 ledgerIdentity 仍绑定被省略字段。completionContexts 仅接纳当前 task.completed 命令/修订，提供原来源版本与本次完成的精确通知查询。记录结果不是独立核验或新用户授权；旧进展回复不能冒充这次完成回执。
 
@@ -546,7 +542,7 @@ Router 自检指引以「你是任务负责人，负责推进任务直到交付�
 
 ### 明确新任务的首轮派发
 
-Router 判断明确是新交办，且目标、范围、约束和必要依赖已经足够时，首轮直接提交 `resident_task_plan`，不把任务、Skill 或记忆查询当固定前置。当前消息没有精确来源绑定，只说明该消息没有直接关联旧任务。像是续做已有工作、现有证据又不足以确认哪项时，由 Router 用 `resident_task_lookup_context` 在同一会话里查候选，必要时精确读取原目标、要求和状态，再判断续用、另派或澄清。项目相同不代表目标相同；已有足够的精确绑定时不重复查。渠道和 Host 只提供入口和工具，不替 Router 搜索、匹配或决定是否派发。状态询问与闲聊不自动派发。现有 Host 已在持久安排及必要工作区/材料就绪后独立调度执行，不等待 Router 收尾或用户回复复核；未满足依赖、权限、租约或恢复围栏不会被这条提示越过。此条不新增调度器或第二路模型，任务完成仍由原事件回 Router。隔离边界与未通过的附加探针见 [首轮派发验证](acceptance/router-first-dispatch/controlled.md)。
+Router 判断明确是新交办，且目标、范围、约束和必要依赖已经足够时，首轮直接提交 `resident_task_plan`，不把任务、Skill 或记忆查询当固定前置。当前消息没有精确来源绑定，只说明该消息没有直接关联旧任务。像是续做已有工作、现有证据又不足以确认哪项时，由 Router 用 `resident_delegate(kind=lookup, lookup.taskSearch)` 在同一会话里查候选，必要时精确读取原目标、要求和状态，再判断续用、另派或澄清。项目相同不代表目标相同；已有足够的精确绑定时不重复查。渠道和 Host 只提供入口和工具，不替 Router 搜索、匹配或决定是否派发。状态询问与闲聊不自动派发。现有 Host 已在持久安排及必要工作区/材料就绪后独立调度执行，不等待 Router 收尾或用户回复复核；未满足依赖、权限、租约或恢复围栏不会被这条提示越过。此条不新增调度器或第二路模型，任务完成仍由原事件回 Router。隔离边界与未通过的附加探针见 [首轮派发验证](acceptance/router-first-dispatch/controlled.md)。
 
 ### Router 向执行会话的忠实转达
 
@@ -584,7 +580,7 @@ Router 仍负责创建、选任务、接续及依赖调度；这些操作及其�
 
 同一事项复用已有排查，不同事项分别交付。完成任务不等于发完回复：明确不回和仍待决定是两种状态。漏选的待回复记录在下一次自检补办，不重跑执行会话。此变更不回填旧任务或旧回复记录。
 
-Router 结清任务时分别看目标验收和实际送达回执。内部摸底回执结清的是内部工作，不代表原任务通过验收，也不会自动外发。未交付任务可通过 `resident_progress_follow_up.nextStep` 记录具体动作、执行人、预计完成时间和等待条件；`resident_task_query` 可查当前任务版本的安排。到期提醒按当前账本里的下一步触发；条件不变且未到复查时间时不重复深查。
+Router 结清任务时分别看目标验收和实际送达回执。内部摸底回执结清的是内部工作，不代表原任务通过验收，也不会自动外发。未交付任务用 `resident_delegate(kind=follow-up)` 的 `followUp.nextStep` 登记下一步、跟进人、检查时间和等待条件；用 `resident_delegate(kind=lookup, lookup.taskRecord)` 查当前安排。到期提醒按当前账本里的下一步触发；条件不变且未到复查时间时不重复深查。
 
 ### 按需核对 Bot 已收到的跨会话消息
 
