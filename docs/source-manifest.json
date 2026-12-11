@@ -690,7 +690,7 @@
       "source": "observer-pagination.js",
       "sourceSha256": "65b696a47abb79c156a0be102c1ed67ef40378b426bfe36bd60ba6af7a7d439f",
       "status": "adapted",
-      "sha256": "c2170eb837eae38aa3e8c1846e6578c445c9530a4b1910df606f7371b56c240a",
+      "sha256": "461d6c094e9bd685e9442846bd30f848d041314163ce679aa4904b7b86d7c412",
       "adaptation": "Bound message-context notification lookup to the exact source reference, including explicit recipient replies. 首答上下文按精确来源版本读取同会话任务通知，并用准备前提交的事件及命令快照核实共同回复覆盖，保留归档且不回写历史。 按当前租约投影中断，独立索引完成与取消，安装时重建派生状态。任务列表合并非执行态的计数和分页，保留详情状态。"
     },
     {
