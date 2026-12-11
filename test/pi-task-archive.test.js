@@ -21,14 +21,18 @@ async function initializeWorkspace(store,workspaceRoot,taskId){
 }
 
 const completed={tool:'task_result',args:{decision:{action:'complete',summary:'verified local artifact',evidence:['work/proof.txt'],limitations:[],artifacts:['work/proof.txt'],deliveryFiles:[{path:'work/proof.txt',caption:'proof'}]}}}
-const content=body=>body.messages.filter(message=>message.role==='user').map(message=>message.content).findLast(value=>{try{const object=JSON.parse(asText(value));return !!(object.task||object.facts)}catch{return false}})
-const asText=value=>typeof value==='string'?value:value?.map(part=>part.text??'').join('')
+function content(body){
+  for(const message of body.messages.filter(message=>message.role==='user').reverse()){
+    const texts=typeof message.content==='string'?[message.content]:message.content.map(part=>part.text??'')
+    for(const text of texts)try{const object=JSON.parse(text);if(object.task||object.facts)return object}catch{}
+  }
+}
 async function fixture(t){
   const calls=new Map();let reviews=0
   const f=await memoryHost(t,body=>{
-    if(JSON.stringify(body).includes('NIGHT_BOT_TASK_REFLECTION')){reviews++;const input=JSON.parse(asText(content(body)));return {text:JSON.stringify({lessons:[{key:'verify-local-artifact',summary:'A local artifact was produced',evidenceIds:[input.eventId],why:'The completion includes a retained local artifact',howToApply:'Read the local evidence before delivery',skill:{steps:['Inspect the current artifact before delivery'],reason:'Preserves evidence',applicability:'Local file delivery tasks',evidenceBacked:true}}]})}}
+    if(JSON.stringify(body).includes('NIGHT_BOT_TASK_REFLECTION')){reviews++;const input=content(body);return {text:JSON.stringify({lessons:[{key:'verify-local-artifact',summary:'A local artifact was produced',evidenceIds:[input.eventId],why:'The completion includes a retained local artifact',howToApply:'Read the local evidence before delivery',skill:{steps:['Inspect the current artifact before delivery'],reason:'Preserves evidence',applicability:'Local file delivery tasks',evidenceBacked:true}}]})}}
     if(!body.tools?.some(tool=>tool.function.name==='task_result'))return
-    const input=JSON.parse(asText(content(body))),id=input.task.taskId,n=calls.get(id)??0;calls.set(id,n+1)
+    const input=content(body),id=input.task.taskId,n=calls.get(id)??0;calls.set(id,n+1)
     if(n===0)return {tool:'write',args:{path:'work/proof.txt',content:'PROOF:'+id}}
     return completed
   })
@@ -38,14 +42,14 @@ async function fixture(t){
 }
 async function newRoot(t){const root=await mkdtemp(join(tmpdir(),'night-task-archive-restored-'));t.after(()=>rm(root,{recursive:true,force:true}));return root}
 
-test('default application archives two isolated tasks with local sessions, immutable outputs and review destinations; offline single-task backup restores at a new root without the shared collections',{timeout:nativeTestTimeout(30000)},async t=>{
+test('default application retains isolated original sessions, immutable outputs and review destinations; offline single-task backup restores at a new root without the shared collections',{timeout:nativeTestTimeout(30000)},async t=>{
   const f=await fixture(t),tasks=await Promise.all(['alpha','beta'].map(requestId=>f.app.tasks.createTask({requestId,objective:'Create a local proof '+requestId})))
   await f.app.tasks.whenIdle();await f.host.ctx.reflection.whenIdle();await f.app.tasks.whenIdle()
-  for(const task of tasks){const row=await f.app.tasks.store.query({kind:'task.get',taskId:task.taskId}),root=join(f.root,'data/workspaces/tasks',task.taskId);assert.equal(row.status,'completed');assert.equal(await readFile(join(root,'work/proof.txt'),'utf8'),'PROOF:'+task.taskId);const file=row.completion.result.artifactFiles[0].artifact;assert.equal(await readFile(join(root,'outputs',task.taskId,file.artifactId,'proof.txt'),'utf8'),'PROOF:'+task.taskId);assert.ok(f.host.ctx.sessionPersistence.path(row.sessionId).startsWith(join(root,'sessions')));assert.equal((await readdir(join(root,'sessions'))).filter(name=>name.endsWith('.pi.jsonl')).length,1);const review=JSON.parse(await readFile(join(root,'reviews',(await readdir(join(root,'reviews')))[0]),'utf8'));assert.equal(review.taskId,task.taskId);assert.equal(review.destinations[0].memory.topic,'experience');assert.equal(review.destinations[0].memory.key,review.lessons[0].memoryKey);assert.match(review.destinations[0].memory.key,/^verify-local-artifact(?:-2)?$/);assert.ok(review.destinations[0].skill);assert.equal(f.app.tasks.taskArchiveStatus(task.taskId).error,null)}
+  for(const task of tasks){const row=await f.app.tasks.store.query({kind:'task.get',taskId:task.taskId}),root=join(f.root,'data/workspaces/tasks',task.taskId);assert.equal(row.status,'completed');assert.equal(await readFile(join(root,'work/proof.txt'),'utf8'),'PROOF:'+task.taskId);const file=row.completion.result.artifactFiles[0].artifact;assert.equal(await readFile(join(root,'outputs',task.taskId,file.artifactId,'proof.txt'),'utf8'),'PROOF:'+task.taskId);assert.ok(f.host.ctx.sessionPersistence.path(row.sessionId).startsWith(join(root,'sessions')));assert.equal((await readdir(join(root,'sessions'))).filter(name=>name.endsWith('.pi.jsonl')).length,1);const review=JSON.parse(await readFile(join(root,'reviews',(await readdir(join(root,'reviews')))[0]),'utf8'));assert.equal(review.taskId,task.taskId);assert.equal(review.destinations[0].memory.topic,'experience');assert.equal(review.destinations[0].memory.key,review.lessons[0].memoryKey);assert.match(review.destinations[0].memory.key,/^verify-local-artifact(?:-2)?$/);assert.ok(review.destinations[0].skill);await assert.rejects(readFile(join(root,'task.json')),{code:'ENOENT'})}
   const page=await f.app.tasks.boardTasks({limit:20,archived:'all'});assert.ok(page.items.every(task=>task.session.logPath.startsWith(join(f.root,'data/workspaces/tasks',task.taskId,'sessions'))))
   await assert.rejects(backupTask(f.config,tasks[0].taskId,join(f.root,'backups','busy')),error=>error.code==='NIGHT_DATA_IN_USE')
   await f.close();const source=join(f.root,'data/workspaces/tasks',tasks[0].taskId)
-  for(const task of tasks){const root=join(f.root,'data/workspaces/tasks',task.taskId);assert.equal(JSON.parse(await readFile(join(root,'task.json'),'utf8')).consistency,'live-projection');await assert.rejects(readFile(join(root,'archive.manifest.json')),error=>error.code==='ENOENT')}
+  for(const task of tasks){const root=join(f.root,'data/workspaces/tasks',task.taskId);await assert.rejects(readFile(join(root,'task.json')),{code:'ENOENT'});await assert.rejects(readFile(join(root,'archive.manifest.json')),error=>error.code==='ENOENT')}
   const destination=join(f.root,'backups','one-task');await backupTask(f.config,tasks[0].taskId,destination);await inspectTaskArchive(f.config,tasks[0].taskId)
   const configFile=join(f.root,'config.json');await writeFile(configFile,JSON.stringify(f.config));const {spawn}=await import('node:child_process');const cli=await new Promise(resolve=>{const child=spawn(process.execPath,['bin/night-bot-task.js',configFile,'validate',tasks[0].taskId],{stdio:['ignore','pipe','pipe']});let out='',error='';child.stdout.on('data',chunk=>out+=chunk);child.stderr.on('data',chunk=>error+=chunk);child.on('exit',code=>resolve({code,out,error}))});assert.equal(cli.code,0,cli.error);assert.equal(JSON.parse(cli.out).taskId,tasks[0].taskId)
   const other=await newRoot(t),next={...f.config,installRoot:other},attempts=await Promise.allSettled([restoreTask(next,destination),restoreTask(next,destination)]);assert.equal(attempts.filter(row=>row.status==='fulfilled').length,1);const restored=attempts.find(row=>row.status==='fulfilled').value;assert.equal(restored.paused,true);assert.equal(restored.memoryAndSkillsRestored,false)
@@ -108,7 +112,7 @@ test('task file tools edit business files but leave archive originals unchanged'
   const writes=history.context.piMessages.filter(message=>message.role==='toolResult'&&message.toolName==='write')
   assert.deepEqual(writes.map(result=>result.isError),[...hostOwned.map(()=>true),false,true])
   const workspace=task.session.workspaceDir
-  assert.equal(JSON.parse(await readFile(join(workspace,'task.json'),'utf8')).consistency,'live-projection')
+  await assert.rejects(readFile(join(workspace,'task.json')),{code:'ENOENT'})
   for(const path of hostOwned.slice(1))
     await assert.rejects(readFile(join(workspace,path)),{code:'ENOENT'})
   assert.equal(await readFile(join(workspace,'work/proof.txt'),'utf8'),'updated business file')
@@ -119,7 +123,7 @@ test('task file tools edit business files but leave archive originals unchanged'
 test('explicit offline packing preserves Night Bot own Pi bytes and frozen artifacts without importing plugin journals',{timeout:nativeTestTimeout(15000)},async t=>{
   const f=await fixture(t),task=await f.app.tasks.createTask({requestId:'owned-layout',objective:'Create a proof for owned data packing'});await f.app.tasks.whenIdle();await f.host.ctx.reflection.whenIdle();const row=await f.app.tasks.store.query({kind:'task.get',taskId:task.taskId});await f.close()
   const fs=await import('node:fs/promises'),root=join(f.root,'data/workspaces/tasks',task.taskId),session=join(root,'sessions',archiveHash(row.sessionId)+'.pi.jsonl'),original=await readFile(session),central=join(f.root,'data/state/sessions',archiveHash(row.sessionId)+'.pi.jsonl');await fs.rename(session,central)
-  await fs.mkdir(join(f.root,'data/workspaces/delivery-files'),{recursive:true});await fs.rename(join(root,'outputs',task.taskId),join(f.root,'data/workspaces/delivery-files',task.taskId));for(const name of ['.task-session.json','task.json'])await rm(join(root,name));await rm(join(root,'reviews'),{recursive:true})
+  await fs.mkdir(join(f.root,'data/workspaces/delivery-files'),{recursive:true});await fs.rename(join(root,'outputs',task.taskId),join(f.root,'data/workspaces/delivery-files',task.taskId));await rm(join(root,'.task-session.json'));await rm(join(root,'reviews'),{recursive:true})
   const result=await adoptTaskArchive(f.config,task.taskId);assert.equal(result.existingNightBotOnly,true);assert.deepEqual(await readFile(session),original);await assert.rejects(readFile(central),error=>error.code==='ENOENT');const archived=await validateTaskArchive(root);assert.equal(archived.snapshot.reviewCoverage[0].status,'done');assert.equal((await readdir(join(root,'reviews'))).length,1)
 })
 
@@ -132,10 +136,37 @@ test('restored historical sources, Topic facts and notifications cannot re-enter
   const root=await newRoot(t),fs=await import('node:fs/promises');await fs.mkdir(join(root,'data/state'),{recursive:true});const store=await openDynamicTaskStore({...f.config.resident.taskSessions,dbPath:join(root,'data/state/tasks.sqlite'),initialize:true});try{await store.importTaskArchive(snapshot);assert.deepEqual(await store.query({kind:'topic.fact.pending',groupId:'same-room',topicId:'same-topic'}),[]);assert.deepEqual(await store.query({kind:'topic.fact.groups'}),[]);assert.equal(await store.query({kind:'topic.fact.unsettled',groupId:'same-room'}),false);assert.deepEqual(await store.query({kind:'source.list',unrouted:true}),[]);assert.equal((await store.query({kind:'source.get',sourceId:'restored-source'})).text,'historical source');await assert.rejects(store.command({id:'must-not-prepare',kind:'topic.fact.accept',args:{factIds:['held-topic-fact'],groupId:'same-room',topicId:'same-topic'}}),/TOPIC_FACT_STALE/);await assert.rejects(store.command({id:'must-not-send',kind:'notification.start',args:{notificationId:'held-notification'}}),/RESTORE_REVIEW_REQUIRED/)}finally{await store.close()}
 })
 
-test('an archive filesystem failure after a committed completion reports maintenance without reversing task state',{timeout:nativeTestTimeout(15000)},async t=>{
-  const entered=Promise.withResolvers(),release=Promise.withResolvers();let first=true;const f=await memoryHost(t,async body=>{if(JSON.stringify(body).includes('NIGHT_BOT_TASK_REFLECTION'))return {text:'{"lessons":[]}'};if(body.tools?.some(tool=>tool.function.name==='task_result')){if(first){first=false;entered.resolve();await release.promise}return {tool:'task_result',args:{decision:{action:'complete',summary:'durably completed despite archive maintenance',evidence:[],limitations:[]}}}}})
-  f.config.resident={port:0,taskSessions:{instanceId:'archive-failure',ownerActorId:'owner',webActorId:'owner',initialize:true,reasoningMode:'inherit',ingressEpoch:new Date().toISOString()}};await f.host.ctx.plugin({inject,apply:ctx=>applyApplication(ctx,f.config)});const app=f.host.ctx.get('application'),task=await app.tasks.createTask({requestId:'archive-failure',objective:'Return a literal local completion'})
-  await entered.promise;for(let n=0;n<100&&app.tasks.taskArchiveStatus(task.taskId).pending;n++)await new Promise(resolve=>setTimeout(resolve,10));const root=task.session.workspaceDir;await rm(join(root,'task.json'),{force:true});await (await import('node:fs/promises')).mkdir(join(root,'task.json'));release.resolve();await app.tasks.whenIdle();await f.host.ctx.reflection.whenIdle();const row=await app.tasks.store.query({kind:'task.get',taskId:task.taskId});assert.equal(row.status,'completed');assert.equal(row.completion.summary,'durably completed despite archive maintenance');assert.ok(app.tasks.taskArchiveStatus(task.taskId).error);await rm(join(root,'task.json'),{recursive:true});await app.tasks.recover();await app.tasks.whenIdle();assert.equal(app.tasks.taskArchiveStatus(task.taskId).error,null);await f.close();await backupTask(f.config,task.taskId,join(f.root,'backups','maintenance'));await validateTaskArchive(root)
+test('ordinary restart continues the original journal without rewriting a legacy archive; explicit backup exports the latest task',{timeout:nativeTestTimeout(30000)},async t=>{
+  const f=await fixture(t),task=await f.app.tasks.createTask({requestId:'archive-restart',objective:'Write a local proof'})
+  const root=task.session.workspaceDir,snapshot=join(root,'task.json'),journal=join(root,'sessions',archiveHash(task.session.sessionId)+'.pi.jsonl')
+  await f.app.tasks.whenIdle()
+  const route=JSON.parse(await readFile(join(root,'.task-session.json'),'utf8'))
+  assert.equal(route.sessionId,task.session.sessionId)
+  const original=await readFile(journal)
+  const prior='{"consistency":"live-projection","retained":"old archive is not current state"}'
+  await assert.rejects(readFile(snapshot),{code:'ENOENT'})
+  await writeFile(snapshot,prior)
+  await f.close()
+  const host=await f.boot()
+  await host.ctx.plugin({inject,apply:ctx=>applyApplication(ctx,f.config)})
+  const app=host.ctx.get('application')
+  await app.tasks.reopenTask({taskId:task.taskId,requestId:'archive-continue',context:'Read and verify the existing local proof'})
+  await app.tasks.whenIdle()
+  const current=await app.tasks.store.query({kind:'task.get',taskId:task.taskId})
+  assert.equal(current.status,'completed')
+  assert.equal(current.sessionId,route.sessionId)
+  const continued=await readFile(journal)
+  assert.ok(continued.length>original.length)
+  assert.deepEqual(continued.subarray(0,original.length),original)
+  await app.close()
+  await f.close()
+  assert.equal(await readFile(snapshot,'utf8'),prior)
+  const destination=join(f.root,'backups','archive-restart')
+  await backupTask(f.config,task.taskId,destination)
+  const sealed=await validateTaskArchive(destination)
+  assert.equal(sealed.snapshot.consistency,'offline-sealed')
+  assert.equal(sealed.snapshot.ledger.tables.tasks[0].body.requirementRevision,current.requirementRevision)
+  assert.deepEqual(await readFile(join(destination,'sessions',archiveHash(route.sessionId)+'.pi.jsonl')),continued)
 })
 
 test('task index restoration preserves decision chronology independently of command-id lexical order',async t=>{

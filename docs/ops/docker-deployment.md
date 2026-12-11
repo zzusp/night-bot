@@ -258,7 +258,7 @@ docker exec night-bot tail -n 80 /opt/night-bot/data/logs/service.log
 | `state/tasks.sqlite` 及同目录 SQLite 辅助文件 | 任务、来源、操作、通知、效果收据的运行时账本 | 排空停机后一致备份；不能只拷主 DB 忽略 WAL |
 | `state/sessions/`、`state/storage/`、`state/spills/` | 普通/分诊/Router 等会话、域状态、保留输出 | 保留；任务执行会话另见下方 |
 | `state/storage/night_performance.sqlite` | 独立诊断统计，首启导入并保留旧 JSON | 同卷、停机后保留 SQLite 及辅助文件；见[迁移与回退](windows-local-runtime.md#性能统计库升级) |
-| `workspaces/tasks/<taskId>/` | task.json 派生快照、materials、work、冻结 outputs、sessions、reviews、tmp | 保留完整任务档案；task.json 不是命令或账本权威；可迁移封存走 [任务备份命令](../TASK-ARCHIVE.md#offline-commands) |
+| `workspaces/tasks/<taskId>/` | materials、work、冻结 outputs、sessions、reviews、tmp | 保留任务原件；日常不写 task.json；可迁移封存走 [任务备份命令](../TASK-ARCHIVE.md#offline-commands) |
 | `workspaces/` 其余内容、`attachments/` | 会话工作区、业务产物和原始附件 | 保留 |
 | `work-logs/` | 每日工作日报等长期业务记录 | 保留；与诊断日志不同 |
 | `secrets/` | 模型凭据、环境文件、Web access-token、operator 凭据、DWS 账号/keychain | 升级保留；普通备份排除，私有快照须单独授权和保护 |

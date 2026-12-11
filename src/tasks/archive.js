@@ -35,14 +35,8 @@ function ownsTaskSession(session,taskId,sessionId){
   return identities.length===1&&identities[0].version===1&&validateTaskIdentity(identities[0].payload)&&identities[0].payload.taskId===taskId&&identities[0].payload.sessionId===sessionId
 }
 export class TaskArchives{
-  constructor({paths,store,routes,onFailure=()=>{},onSuccess=()=>{}}){Object.assign(this,{paths,store,routes,onFailure,onSuccess});this.tails=new Map();this.dirty=new Set();this.errors=new Map();this.attachments=new AttachmentFiles(paths.data)}
+  constructor({paths,store,routes}){Object.assign(this,{paths,store,routes});this.attachments=new AttachmentFiles(paths.data)}
   async register(task){await taskDirectories(this.paths.workspaces,task.taskId,{task});for(const name of ['sessions','reviews','materials/runtime-evidence/process','materials/runtime-evidence/tools'])await privateDirectory(join(this.paths.workspaces,'tasks',task.taskId,name));return registerTaskSession(this.paths,this.routes,task)}
-  schedule(taskId){
-    if(!taskId)return;this.dirty.add(taskId);if(this.tails.has(taskId))return this.tails.get(taskId)
-    const work=(async()=>{do{this.dirty.delete(taskId);try{await this.capture(taskId);this.errors.delete(taskId);this.onSuccess(taskId)}catch(error){this.errors.set(taskId,error.code??'TASK_ARCHIVE_CAPTURE_FAILED');this.onFailure(taskId,error)}}while(this.dirty.has(taskId))})().finally(()=>{if(this.tails.get(taskId)===work)this.tails.delete(taskId);if(this.dirty.has(taskId))this.schedule(taskId)})
-    this.tails.set(taskId,work);return work
-  }
-
   async capture(taskId){
     const ledger=await this.store.exportTaskArchive(taskId),task=ledger.tables.tasks[0].body,{root}=await this.register(task)
     return withLock(join(root,'.archive.lock'),async()=>{
@@ -66,10 +60,9 @@ export class TaskArchives{
       await atomicWrite(join(root,'task.json'),json(body));return body
     })
   }
-  async recordReview(taskId,report){const task=await this.store.query({kind:'task.get',taskId});if(!task)return;const {root}=await this.register(task);let changed=false;await withLock(join(root,'.archive.lock'),async()=>{const file=join(root,'reviews',archiveHash(report.eventId)+'.json'),value=json(report);if(await readRegular(file)!==value){await atomicWrite(file,value);changed=true}});if(changed)this.schedule(taskId)}
-  async idle(){while(this.tails.size)await Promise.all([...this.tails.values()])}
+  async recordReview(taskId,report){const task=await this.store.query({kind:'task.get',taskId});if(!task)return;const {root}=await this.register(task);await withLock(join(root,'.archive.lock'),async()=>{const file=join(root,'reviews',archiveHash(report.eventId)+'.json'),value=json(report);if(await readRegular(file)!==value)await atomicWrite(file,value)})}
   async seal(taskId){
-    await this.idle();await this.capture(taskId);const root=join(this.paths.workspaces,'tasks',taskId)
+    await this.capture(taskId);const root=join(this.paths.workspaces,'tasks',taskId)
     return withLock(join(root,'.archive.lock'),async()=>{
       const snapshot=JSON.parse(await readRegular(join(root,'task.json'))),task=snapshot.ledger.tables.tasks[0].body
       if(!task.drained||task.recovering||snapshot.ledger.tables.executions.length)throw failure('TASK_ARCHIVE_NOT_DRAINED')

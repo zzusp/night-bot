@@ -1,11 +1,12 @@
-# A task directory is its portable archive
+# Task directories and offline archives
 
-The portable kit uses this layout under `data/workspaces/tasks/<taskId>/`:
+A live task directory stores its original session, material and work. The offline
+backup prepares this sealed layout from `data/workspaces/tasks/<taskId>/`:
 
 ```text
 .task-session.json        # Host-owned session identity/routing, not a task command
 archive.manifest.json     # offline seal and per-file SHA-256/byte count
-task.json                # consistent SQLite export, versions, source/receipt/effect facts
+task.json                 # generated offline: SQLite source/receipt/effect facts
 materials/
   source-<hash>.json       # source snapshots and typed local material paths
   resource-...            # successfully materialized channel resources
@@ -22,8 +23,7 @@ reviews/<completion-event-sha>.json
 tmp/                     # task temporary files; excluded from the offline seal
 ```
 
-The spaces beforetask.json/tmp above are cosmetic. Neither filenames nor task
-folders come from a model-selected title or external path. Exactly one task
+Neither filenames nor task folders come from a model-selected title or external path. Exactly one task
 execution session is routed here. Ordinary conversational/triage sessions remain
 in `data/state/sessions`. Task bodies and retained output no longer depend on the
 shared `delivery-files` or spill roots. Shared attachments may remain as an
@@ -43,18 +43,13 @@ decision/effect chronology when global SQLite rowids are reassigned. It includes
 executed as commands. It does not contain other tasks, channel account credentials
 or entire shared memory/skill catalogs.
 
-在任务领取后，SQLite 提交即可把 `task.json` 投影交给后台队列。任务执行会在打开 Pi 会话前核验并登记准确的任务目录和 journal 路由；挂接工作区时重新核对任务根目录与会话的绑定。材料读取只准备材料目录，仍核验快照来源、版本以及附件字节和哈希。归档投影、Pi journal 和材料分别在自己的文件操作边界校验路径，不把启动时的检查结果长期缓存。
+任务执行在打开 Pi 会话前核验任务目录并登记 `.task-session.json` 与原 journal 的绑定。普通续办和重启使用 SQLite 里的原任务与已有 journal，把消息交给原会话。材料读取、交付产物和单项结果评审仍保存原来的证据；这些动作不生成整份档案。
 
-After committed task-related commands, a coalescing per-task queue writes the
-latest projection through a private file lease and atomic replacement. A projection
-is labeled `live-projection`; the ledger and session can continue changing and an
-old manifest is then invalid. Failures do not reverse a committed task result:
-`taskArchiveStatus(taskId)`, maintenance alerts/logs and retryable projections
-report them. Recovery refreshes the live projection; normal shutdown waits for
-task/review drain and pending projections, without walking or hashing work files.
-Host shutdown owns and waits for the task service's close promise, preventing late
-writes after data cleanup. Ordinary shutdown does not create an offline seal.
-Use the explicit offline backup command before treating a directory as portable.
+Ordinary operation, startup, recovery and shutdown do not create, refresh or
+delete `task.json` or export the whole journal. Any previously written `task.json`
+stays untouched and is not current task state. The Host still waits for the task
+service and in-flight work to close. When a portable archive is needed, run the
+explicit offline backup to generate a fresh SQLite export and seal.
 
 Only offline, drained tasks with no live session writer may be backed up. An offline
 seal compares the current ledger digest, validates Pi commits/identity, verifies
@@ -116,7 +111,7 @@ node bin/night-bot-task.js data/config/config.json recover-restore
 ```
 
 - `backup` produces a new directory beneath this installation's `backups/`, with
-  no overwrite. It refreshes the SQLite projection and copies a validated sealed
+  no overwrite. It generates a fresh SQLite export and copies a validated sealed
   task. Only a directory explicitly sealed and validated by this offline operation
   can also be copied in full; normal shutdown alone does not make it a backup.
 - `validate` checks the installed archive and compares its ledger digest to SQLite.
