@@ -132,6 +132,44 @@ test('an idle FIFO packet settles two direct answers against separate receipts',
  assert.deepEqual(h.sent.map(row=>row.replyToMessageId),['batch-answer-1','batch-answer-2'])
 })
 
+test('an interruption after a known reply resumes its untouched packet sibling exactly once',{timeout:nativeTestTimeout(45000)},async t=>{
+ const collecting=Promise.withResolvers(),collect=Promise.withResolvers(),replyStarted=Promise.withResolvers(),replyRelease=Promise.withResolvers()
+ t.after(()=>{collect.resolve();replyRelease.resolve()})
+ let paused=false
+ const seen=new Map()
+ const h=await residentRouterHost(t,async request=>{
+  const events=requestEnvelope(request,'Router 请求：')?.events
+  const event=events?.find(item=>!seen.has(item.id))
+  if(!event)return {text:'Done'}
+  seen.set(event.id,event)
+  if(event.source.messageId==='interrupt-first'){
+   assert.deepEqual(events.map(item=>item.source.messageId),['interrupt-first','interrupt-second'])
+   replyStarted.resolve();await replyRelease.promise
+  }
+  return {tool:'resident_router_reply',args:{operationId:'answer-'+event.id,sourceId:event.sourceId,messageVersion:event.messageVersion,
+    replyPurpose:'direct-answer',text:event.source.messageId==='interrupt-first'?'The larger exhibit is ready.'
+      :event.source.messageId==='interrupt-second'?'The smaller exhibit is ready.':'The third exhibit is ready.'}}
+ },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){
+  if(!paused&&q.kind==='router.inbox-page'&&q.lane==='foreground'){
+   paused=true;collecting.resolve();await collect.promise
+  }
+  return store.query(q)
+ }})})
+ const original=channelMessage('interrupt-first'),scope=h.host.ctx.channels.identity(original).sessionId
+ await h.receive(original);await collecting.promise
+ await h.receive(channelMessage('interrupt-second',{messageVersion:2}))
+ collect.resolve();await replyStarted.promise
+ await h.receive(channelMessage('interrupt-third'))
+ await eventually(()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages(),'newer event enters Pi queue')
+ replyRelease.resolve();await h.service.whenIdle()
+ const handled=[...seen.values()]
+ assert.deepEqual(handled.map(e=>[e.source.messageId,e.messageVersion]),[['interrupt-first',1],['interrupt-third',1],['interrupt-second',2]])
+ assert.deepEqual(h.sent.map(e=>e.replyToMessageId),['interrupt-first','interrupt-third','interrupt-second'])
+ const events=await h.query('router.batch-events',{conversationId:scope,eventIds:handled.map(e=>e.id)})
+ assert.deepEqual(events.map(e=>[e.sourceId,e.messageVersion,e.state,Boolean(e.sharedHold)]),handled.map(e=>[e.sourceId,e.messageVersion,'consumed',false]))
+ assert.equal(events[2].reviewedPacketIds?.length,1)
+})
+
 test('a FIFO packet stops at another conversation or authorizing sender',{timeout:nativeTestTimeout(45000)},async t=>{
  const collecting=Promise.withResolvers(),collect=Promise.withResolvers()
  t.after(()=>collect.resolve())

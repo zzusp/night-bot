@@ -110,6 +110,23 @@ function receiptedRouterTurn(native,scope){
   if(calls.size===0)return {turn,effects}
 }
 
+export function receiptedOtherSourceReplies(native,scope,pending,batch){
+  if(pending.kind!=='source.message'||!pending.sourceId||batch.length<2||!isGlobalRouter(native.header))return
+  const proof=receiptedRouterTurn(native,scope)
+  if(!proof?.effects.length)return
+  const siblings=batch.filter(event=>event.id!==pending.id&&event.kind==='source.message'&&event.sourceId!==pending.sourceId)
+  if(proof.effects.every(({call,message})=>{
+    const receipt=message.details?.nativeResult?.value
+    const notice=receipt?.notification
+    if(call.name!=='resident_router_reply'||message.isError!==false||receipt?.sourceProcessed!==true
+      ||notice?.kind!=='router-reply'||notice.payload?.conversationId!==scope.conversationId
+      ||notice.payload?.replyPurpose!=='direct-answer')return false
+    return siblings.some(event=>proof.turn.eventIds.includes(event.id)&&event.sourceId===call.arguments?.sourceId
+      &&event.sourceId===notice.payload.sourceId&&event.messageVersion===call.arguments?.messageVersion
+      &&event.messageVersion===notice.payload.sourceVersion)
+  }))return proof.turn.id
+}
+
 export function settledSelfCheckPacket(native,scope){
   const proof=receiptedRouterTurn(native,scope)
   if(proof?.effects.length)return proof.turn.id

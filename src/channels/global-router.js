@@ -1,4 +1,4 @@
-import {failedRouterPacket,routerModelUnavailable,routerProviderUnavailable,noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
+import {failedRouterPacket,routerModelUnavailable,routerProviderUnavailable,noEffectRouterPacket,receiptedOtherSourceReplies,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {setImmediate as yieldToHost} from 'node:timers/promises'
@@ -363,7 +363,8 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(laterAdmitted){
           native??=await readRouterProof().catch(()=>false)
           const scope={conversationId:row.id,generation:row.generation,eventId:event.id,packetId:packet.id}
-          if(native&&!failedRouterPacket(native,scope)&&noEffectRouterPacket(native,scope)===packet.id){
+          if(native&&!failedRouterPacket(native,scope)
+            &&(noEffectRouterPacket(native,scope)===packet.id||receiptedOtherSourceReplies(native,scope,event,batch)===packet.id)){
             await command('router.shared.defer-steered',{conversationId:row.id,generation:row.generation,sessionId:GLOBAL_ROUTER_SESSION,eventId:event.id,packetId:packet.id})
             void schedule(row.id).catch(cause=>errors.set(row.id,cause))
             continue
