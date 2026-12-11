@@ -72,7 +72,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
     throw failure('CHANNEL_CORRECTION_RECEIPT_MISMATCH')
    return from
  }
- const correct=async function({source,notificationId,messageId,action,text,recipientActorIds,generation},exec,validate){
+ const correct=async function({source,notificationId,messageId,action,text,recipientActorIds,generation,selfDetected=false},exec,validate){
   if(!['edit','recall','recall-and-resend'].includes(action))throw failure('CHANNEL_CORRECTION_INVALID')
   const old=await find({notificationId,messageId})
   notificationId=old?.id
@@ -82,8 +82,19 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
      payload.artifact||payload.artifactFiles?.length||payload.taskDelivery||payload.audience==='operator')
    throw failure('CHANNEL_CORRECTION_DELIVERED_TEXT_REQUIRED')
   const {to,principal}=authenticate(source)
-  let from
-  if(direct){
+  let from,replySource=source
+  const audience=notificationAudience(payload)
+  if(selfDetected){
+   if(old.kind!=='router-reply'||source.groupId!==oldGroup||!principal||action==='edit'||recipientActorIds!==undefined)
+    throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
+   from=to
+   if(receipt.conversationId!==from.context.conversationId)throw failure('CHANNEL_CORRECTION_RECEIPT_MISMATCH')
+   if(action==='recall-and-resend'){
+    replySource=await query('source.get',{sourceId:payload.sourceId})
+    if(!replySource||replySource.groupId!==oldGroup||replySource.channel!=='im'||audience.atAll)
+     throw failure('CHANNEL_CORRECTION_SOURCE_MISMATCH')
+   }
+  }else if(direct){
    // Directory deliveries have no subscribed source conversation. Authorize
    // the exact recipient or original requester for a known send receipt.
    if(action!=='recall')throw failure('CHANNEL_CORRECTION_DIRECT_RECALL_ONLY')
@@ -95,7 +106,7 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
   if(action!=='recall-and-resend'&&recipientActorIds!==undefined)
    throw failure('CHANNEL_CORRECTION_AUDIENCE_REQUIRES_RESEND')
   if(action==='recall'&&text!==undefined)throw failure('CHANNEL_CORRECTION_TEXT_INVALID')
-  const recipients=action==='recall'?[]:action==='edit'?notificationAudience(payload).recipientActorIds??[]
+  const recipients=action==='recall'?[]:action==='edit'||selfDetected?audience.recipientActorIds??[]
    :recipientActorIds??(to.context.type==='chat-room'?[source.actorId]:[])
   if(new Set(recipients).size!==recipients.length||recipients.some(id=>!Object.hasOwn(to.context.participants,id)))
    throw failure('CHANNEL_CORRECTION_RECIPIENT_MISMATCH')
@@ -104,7 +115,8 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
    assertConversationReply(text,[notificationId,oldGroup,target,receipt.messageId,principal,...recipients,...recipients.map(id=>to.context.participants[id])])
    assertNoConversationReplySecrets(text)
   }
-  const selection=digestOf([source.sourceId,source.version]),digest=digestOf([notificationId,action,text,recipients])
+  const selection=selfDetected?digestOf(['self-correction',notificationId]):digestOf([source.sourceId,source.version])
+  const digest=digestOf([notificationId,action,text,recipients])
   const key=digestOf([from.identity,from.context.conversationId,receipt.messageId])
   const file=correctionFile(from,receipt)
   const replacementId='channel-correction:'+digestOf([key,selection])
@@ -143,8 +155,11 @@ export function createMessageCorrection({channels,query,prepareReply,stateDirect
    // outbox owns send deduplication; a recall never grants access to a new scope.
    await validate()
    exec.signal?.throwIfAborted()
-   const {notification}=await prepareReply({source,generation,outboundId:replacementId,text,recipientActorIds:recipients,
-    unquoted:true,replyPurpose:'direct-answer'},exec)
+   if(selfDetected&&(!await query('router.source-latest',{conversationId:oldGroup,sourceId:replySource.sourceId,messageVersion:payload.sourceVersion})
+     ||replySource.version!==payload.sourceVersion||replySource.retracted||replySource.authorizationRevoked||replySource.triageHold||replySource.archiveRestoreHold))
+    return {state:'recalled-replacement-unavailable',notificationId}
+   const {notification}=await prepareReply({source:replySource,generation,outboundId:replacementId,text,recipientActorIds:recipients,
+    ...(selfDetected&&audience.replyToMessageId===replySource.messageId?{replyToSource:true}:{unquoted:true}),replyPurpose:'direct-answer'},exec)
    await save('replacement-queued')
    return {state:notification.state==='delivered'?'replacement-delivered':'replacement-queued',notificationId:replacementId}
   })
