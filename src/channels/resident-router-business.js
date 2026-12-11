@@ -793,8 +793,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       if(storedResult&&args.continuationOutcomeId!==undefined&&args.eventId===undefined)
         args={...args,continuationOutcomeId:storedResult.id}
       const implicitSpecial=conversationId===STANDALONE_SELF_CHECK_SCOPE
-      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial||args.kind==='supplement'
-        ||args.kind==='resume'&&args.continuation!==undefined&&admitted.some(event=>event.kind==='task.inspection'&&event.taskId===args.taskId))
+      if([args.eventId,args.selfCheckEventId,args.externalProgressEventId,args.continuationOutcomeId,args.watchId].some(value=>value!==undefined)||implicitSpecial||args.kind==='supplement')
         args=normalizeTaskActionEvent(args,packet)
       const legacyIds=[args.selfCheckEventId,args.continuationOutcomeId,args.externalProgressEventId].filter(value=>value!==undefined)
       const freshSameGoal=args.kind==='reopen'&&args.sameGoal===true&&args.handoff!==undefined&&args.sourceId!==undefined
@@ -1053,7 +1052,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     delegate.parameters.properties.kind.enum=[...new Set([...delegate.parameters.properties.kind.enum,...actionKinds.enum,'lookup'])]
     delegate.parameters.properties.taskAction={type:'object',additionalProperties:false,required:['operationId'],properties:{...scopedFields,
       sourceHandled:{type:'boolean',description:'True only if this handoff fully handles the exact source message. Omit when a reply or other action is still needed. The Host consumes the source only after durable acceptance.'}}}
-    delegate.description+=' To continue known work on the same goal, call resume with taskId, taskAction.operationId and taskAction.continuation; for a closed task use reopen and taskAction.sameGoal=true. No receipt ID is needed for ordinary continuation. When the decision depends on a specific verified event, pass just that event: continuationOutcomeId for a Work result, selfCheckEventId for a due review, externalProgressEventId (with watchId when applicable) for an external update, or eventId for a scheduled occurrence. For new source-bound input use sourceId, messageVersion and handoff; for a dependency arrangement supply all dependencies. Do not change the work goal without explicit authority.'
+    delegate.description+=' To continue known work on the same goal, call resume with taskId, taskAction.operationId and taskAction.continuation; for a closed task use reopen and taskAction.sameGoal=true. No receipt ID is needed for ordinary continuation. When the decision depends on a specific verified event, pass just that event: continuationOutcomeId for a Work result, selfCheckEventId for a due review, externalProgressEventId (with watchId when applicable) for an external update, or eventId for an inspection or scheduled occurrence. For new source-bound input use sourceId, messageVersion and handoff; for a dependency arrangement supply all dependencies. Do not change the work goal without explicit authority.'
   }
   if(inboxDecision){
     const delegate=publicTools.find(tool=>tool.name==='resident_delegate')
