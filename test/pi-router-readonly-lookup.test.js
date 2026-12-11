@@ -49,7 +49,7 @@ for(const scenario of ['prior-result','no-result','policy-refusal','native-reply
   if(scenario==='native-reply'&&event?.source.messageId==='actual-native-progress-reply'&&!done(body)){
    if(lookupAttempts===0){
     lookupAttempts++
-    return call('resident_lookup',{background:{operationId:'actual-native-progress',sourceId:event.sourceId,messageVersion:event.messageVersion,taskIds:[taskId]}})
+    return call('resident_delegate',{kind:'lookup',lookup:{background:{operationId:'actual-native-progress',taskIds:[taskId]}}})
    }
    const {lookupId}=JSON.parse(body.messages.at(-1).content)
    return call('resident_router_settle',{operationId:'accept-native-lookup',eventIds:[event.id],noTaskDispositions:[

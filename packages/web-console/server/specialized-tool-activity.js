@@ -4,7 +4,7 @@ import {residentLookupArgs} from '../../../src/channels/router-identity.js'
 // Memory/Skills bodies keep their independent read boundary. The actual Router
 // lookup is a tool-free NativeJob, not a child AgentSession with an openable tab.
 const lookupName = 'resident_task_lookup_async'
-const lookupMode = 'resident_lookup.background'
+const lookupMode = name => name + '.background'
 const lookupStates = new Set(['pending', 'completed', 'failed', 'timed-out', 'interrupted'])
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const router = identity => object(identity) && identity.taskId == null
@@ -15,8 +15,9 @@ const projected = (toolName, value) => ({toolName, text: JSON.stringify(value, n
 
 export function specializedToolInput(name, args, identity) {
   const lookup = residentLookupArgs(name,args)
-  const mode = object(lookup?.background) ? lookupMode : name === lookupName ? lookupName : undefined
-  const input = mode === lookupMode ? lookup.background : args
+  const background = object(lookup?.background)
+  const mode = background ? lookupMode(name) : name === lookupName ? lookupName : undefined
+  const input = background ? lookup.background : args
   if (!mode || !router(identity) || !object(input)) return null
   const ids = input.taskIds
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3
@@ -26,7 +27,7 @@ export function specializedToolInput(name, args, identity) {
 }
 
 export function specializedToolOutput(name, raw, identity, background = false) {
-  const mode = (name === 'resident_lookup'||name === 'resident_delegate') && background ? lookupMode : name === lookupName ? lookupName : undefined
+  const mode = (name === 'resident_lookup'||name === 'resident_delegate') && background ? lookupMode(name) : name === lookupName ? lookupName : undefined
   if (!mode || !router(identity) || !object(raw)
     || raw.readOnly !== true || !lookupStates.has(raw.status)) return null
   // A returned pending receipt is not a completed lookup or a completed task.
