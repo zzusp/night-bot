@@ -495,8 +495,8 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
        tasks:[{taskId:workId,title:'Verify a fixture record',objective:'Verify R-7',requirements:[],handoff:'Check the existing evidence.'}],dependencies:[]})
    }
    if(last==='resident_lookup'||last==='resident_delegate'||last==='task_peer_send')return settle(batch)
-   if(source.messageId==='temporary-delegate-append')return call('task_peer_send',{taskId:lookup,messageId:'append-r8',text:extra})
-   if(source.messageId==='temporary-delegate-read')return call('resident_lookup',{lookupSessionId:lookup})
+   if(source.messageId==='temporary-delegate-append')return call('resident_delegate',{taskId:workId,kind:'note',instruction:extra})
+   if(source.messageId==='temporary-delegate-read')return call('resident_lookup',{taskId:workId,lookupSessionId:lookup})
    return call('resident_delegate',{taskId:workId,kind:live?'note':'resume',instruction:note})
  },{config:{globalRouter:true},strictModelDecisions:true})
  const room={conversationId:'temporary-delegate-room'}
@@ -510,6 +510,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  const receipt=result.value??JSON.parse(result.content[0].text)
  assert.equal(receipt.result.result.task.taskId,workId)
  lookup=receipt.lookupSessionId
+ assert.equal(h.host.ctx.agents.get('control-'+lookup),undefined)
  if(live)release.resolve()
  await h.service.whenIdle()
  await h.receive(channelMessage('temporary-delegate-read',room))
@@ -522,7 +523,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  const read=h.results.find(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup')?.result
  assert.equal(read?.isError,false,JSON.stringify(read))
  const answer=read.value??JSON.parse(read.content[0].text)
- assert.equal(answer.lookupSessionId,lookup)
+ assert.notEqual(answer.lookupSessionId,lookup)
  assert.equal(answer.result.task.taskId,workId)
  assert.equal(h.results.filter(row=>row.name==='resident_delegate'&&['note','resume'].includes(row.args.kind)).length,1)
  assert.equal(h.sent.length,0)
@@ -534,8 +535,11 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
  assert.equal(appended.completion.summary,'Original Work consumed R-8')
  assert.equal(controlPackets,2)
  assert.equal(workRuns,3)
- const control=h.host.ctx.agents.get('control-'+lookup).piSession.sessionManager.getEntries()
- assert.equal(control.filter(row=>row.customType==='night.business-input'&&row.details?.source?.kind==='router-control').length,2)
+ const second=h.results.find(row=>row.name==='resident_delegate'&&row.args?.instruction===extra)?.result
+ assert.equal(second?.isError,false,JSON.stringify(second))
+ const secondReceipt=second.value??JSON.parse(second.content[0].text)
+ assert.notEqual(secondReceipt.lookupSessionId,lookup)
+ assert.equal(h.host.ctx.agents.get('control-'+secondReceipt.lookupSessionId),undefined)
 })
 
 test('Control accepts independent lookups in one delegate call and keeps each result', {timeout:nativeTestTimeout(50000)},async t=>{

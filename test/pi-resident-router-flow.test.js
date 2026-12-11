@@ -1770,10 +1770,12 @@ test('Work reads Bot history across conversations and an explicit achieved resul
    case 1:
     controlId=observed.result.controlSessionId
     assert.equal(controlId,'control-'+observed.lookupSessionId)
+    assert.equal(h.host.ctx.agents.get(controlId),undefined)
     assert.deepEqual(observed.result.records.messages.sources.map(s=>s.messageId),['other-calibration','calibration-record'])
     return {tool:'resident_delegate',args:{kind:'lookup',lookup:{lookupSessionId:observed.lookupSessionId,batch:[{taskRecord:{}},{sourceRecord:{sourceId:observed.result.records.messages.sources.find(s=>s.messageId==='calibration-record').sourceId}}]}}}
    default:
-    assert.equal(observed.result.controlSessionId,controlId)
+    assert.notEqual(observed.result.controlSessionId,controlId)
+    assert.equal(h.host.ctx.agents.get(observed.result.controlSessionId),undefined)
     assert.equal(observed.result.records.results[0].task.taskId,'work-check-calibration')
     assert.equal(observed.result.records.results[1].source.text,'Official calibration is 42.')
     return {tool:'task_result',args:{decision:{action:'complete',summary:'Calibration is 42.',evidence:[observed.result.records.results[1].source.sourceId],limitations:[]}}}
