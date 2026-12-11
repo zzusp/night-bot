@@ -1147,7 +1147,7 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
       if(!sameCollaboration(task,target)||!peerAvailable(task))fail('TASK_PEER_SCOPE')
       const key=peerMessageKey(target.taskId,task.taskId,a.requestId)
       wake(task.taskId,'task.peer.message',{senderTaskId:target.taskId,senderRole:target.metadata.work.role,targetRequirementRevision:task.requirementRevision,
-        messageId:a.requestId,text:'Router 已派发该成员。请与此会话直接协作。'},key)
+        messageId:a.requestId,text:a.text??'Router 已派发该成员。请与此会话直接协作。'},key)
       return changed({wakeId:key,peerWake:get('dynamic_wakes',key)})
     }
     if (kind === 'task.wake' || kind === 'wake.enqueue') {

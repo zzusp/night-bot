@@ -313,7 +313,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       receipt={...receipt,result:{...receipt.result,...(receipt.result?.task?{task:await query('task.get',{taskId:receipt.result.task.taskId})}:{}),
         ...(receipt.result?.tasks?{tasks:await Promise.all(receipt.result.tasks.map(task=>query('task.get',{taskId:task.taskId})))}:{})}}
     }
-    if(kind==='router.plan'&&receipt.result?.peerWake&&!receipt.replayed)dispatchPeer(receipt.result.peerWake)
+    if(kind==='router.plan'&&!receipt.replayed){
+      if(receipt.result?.peerWake)dispatchPeer(receipt.result.peerWake)
+      for(const wake of receipt.result?.peerWakes??[])dispatchPeer(wake)
+    }
     if(kind==='router.settle'&&!receipt.replayed)for(const taskId of receipt.result?.peerDecisionTaskIds??[])
       void hostScheduler(()=>kickTask(taskId)).catch(()=>{})
     const archiveTaskIds=new Set([...(receipt.result?.tasks??[]).map(task=>task.taskId),receipt.result?.task?.taskId??receipt.result?.operation?.taskId??receipt.result?.notification?.taskId??(kind==='router.materials.complete'?receipt.result?.materials?.taskId:undefined)??args.binding?.taskId??args.taskId].filter(Boolean))
