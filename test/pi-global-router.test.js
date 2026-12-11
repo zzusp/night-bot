@@ -3688,7 +3688,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
  const message={id:'event',kind:'source.message',state:'pending',directRouter:true,sourceId:'source',messageVersion:1}
  const source={sourceId:'source',groupId:'current-room',version:1,channel:'im',routed:true}
  let events=[message,{id:'outcome',kind:'task.completed',state:'pending'}],stale=false
- const reads=[]
+ const reads=[],recordedWork={summary:'The focused draft was prepared; acceptance is still pending.'}
  registerResidentRouterTools({get:key=>({tools,systemPrompt:{section(){},context(){}}})[key]},binding,{
   query:async(kind,args)=>{
    if(kind==='router.get')return {generation:1,phase:'active'}
@@ -3698,6 +3698,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
    if(kind==='task.get')return args.taskId===task.taskId?task:null
    if(kind==='router.work-scope')return 'original-room'
    if(kind==='router.task-review-status'){assert.deepEqual(args.taskIds,[task.taskId]);return []}
+   if(kind==='router.task-recorded-work'){assert.equal(args.taskId,task.taskId);reads.push([kind,args.conversationId]);return recordedWork}
    if(['router.dependencies','router.team-outcome','task.reported-delivery-files'].includes(kind)){
     reads.push([kind,args.conversationId]);return []
    }
@@ -3712,8 +3713,10 @@ test('mixed Router batch reads an exact prior task in its original scope without
  const read=detail=>toolsByName.get('resident_task_query').execute({taskId:task.taskId,detail},exec)
  assert.equal((await read('summary')).task.taskId,task.taskId)
  assert.equal((await read('handoff')).request,task.request)
- assert.equal((await read('full')).task,task)
- assert.deepEqual(reads.map(([,scope])=>scope),Array(5).fill('original-room'))
+ const full=await read('full')
+ assert.equal(full.task,task)
+ assert.deepEqual(full.recordedWork,{...recordedWork,fromOtherConversation:true})
+ assert.deepEqual(reads.map(([,scope])=>scope),Array(6).fill('original-room'))
  events=[{...message,kind:'operator.message'}]
  const requireNoEffect=code=>error=>error.code===code&&reportedToolEffect(error)==='not-executed'
  await assert.rejects(read('full'),requireNoEffect('ROUTER_TASK_FORBIDDEN'))
@@ -3721,7 +3724,7 @@ test('mixed Router batch reads an exact prior task in its original scope without
    requireNoEffect('ROUTER_SOURCE_FORBIDDEN'))
  events=[message];stale=true
  await assert.rejects(read('handoff'),/ROUTER_TASK_FORBIDDEN/)
- assert.equal(reads.length,5)
+ assert.equal(reads.length,6)
 })
 
 test('mixed Router batch allows an admitted ordinary task and reply beside an unrelated self-check',async()=>{
