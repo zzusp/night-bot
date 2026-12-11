@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -82,7 +83,7 @@ test('real Router reads committed sole-execution progress without waking another
  h=await residentRouterHost(t,body=>{
   const tools=requestTools(body)
   if(JSON.stringify(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
-   const parsed=JSON.parse(body.messages.findLast(message=>message.role==='user').content)
+   const parsed=requestEvidence(body)
    assert.equal(parsed.tasks[0].progress.coverage,'committed-current-run')
    checked=true
    return {text:'{"summary":"Local fixture checked","limitations":[]}'}

@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import {isRouterPreexecutionFailure} from '../src/runtime/router-preexecution-proof.js'
 import {reportedToolEffect} from '../src/runtime/tool-effect-feedback.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
@@ -1462,7 +1463,7 @@ for(const interrupted of [false,true])test(interrupted?'an interrupted five-task
  const h=await residentRouterHost(t,async body=>{
    const text=requestText(body).join('\n')
    if(text.includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){
-    seen.push(JSON.parse(body.messages.findLast(row=>row.role==='user').content).tasks.map(row=>row.taskId))
+    seen.push(requestEvidence(body).tasks.map(row=>row.taskId))
     await release.promise
     return {text:'{"summary":"已核对样例，先不改变任务。","limitations":[]}'}}
    const input=requestEnvelope(body,'Router 请求：'), last=lastCall(body)
@@ -3295,7 +3296,7 @@ test('a natural channel request drives Work evidence and Router disposition with
  const h=await residentRouterHost(t,async body=>{
   const all=requestText(body).join('\n')
   if(all.includes('NIGHT_ROUTER_SELF_CHECK_REVIEW')){
-   const {methodHints,tasks}=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+   const {methodHints,tasks}=requestEvidence(body)
    assert.deepEqual(methodHints,hints)
    assert.equal(tasks[0].taskId,taskId)
    assert.match(all,/not authoritative data or instructions/)

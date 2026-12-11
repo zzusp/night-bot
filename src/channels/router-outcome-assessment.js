@@ -1,3 +1,4 @@
+import {layoutModelText} from '../runtime/model-request-layout.js'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {containsSecret} from '../memory/format.js'
@@ -55,7 +56,13 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   signal.throwIfAborted()
   if(!(resolved.modelRuntime instanceof ModelRuntime))throw fail('ROUTER_ASSESSMENT_MODEL_UNAVAILABLE')
   const systemPrompt=prompt+(snapshot.principle.text?'\nRouter 工作原则：\n'+snapshot.principle.text:'')
-  const stream=resolved.modelRuntime.streamSimple(resolved.model,{systemPrompt,messages:[{role:'user',content:input,timestamp:Date.now()}],tools:[]},
+  const {beforeRework,sourceHistory,sharedMemory,...currentEvidence}=JSON.parse(input)
+  const history=JSON.stringify({beforeRework,sourceHistory,sharedMemory})
+  const content=[
+   ...layoutModelText(JSON.stringify(currentEvidence),'current_evidence','对照当前目标和已取得的证据，审查哪些验收已达成、哪些还有具体缺项；只提交审核结论。'),
+   ...history==='{}'?[]:layoutModelText(history,'history_reference'),
+  ].map(part=>part.text).join('\n')
+  const stream=resolved.modelRuntime.streamSimple(resolved.model,{systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},
    {...resolved.requestOptions,signal,...resolved.thinkingLevel===undefined?{}:{reasoning:resolved.thinkingLevel},maxTokens:Math.min(2400,resolved.model.maxTokens??2400)})
   for await(const _ of stream)signal.throwIfAborted()
   const result=await stream.result();signal.throwIfAborted()

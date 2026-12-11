@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -200,7 +201,7 @@ test('bound schedules continue the original Work in two channel scopes, includin
   }
   const h=await residentRouterHost(t,async body=>{
     if(requestText(body).join(' ').includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
-      reviewedInput=JSON.parse(body.messages.at(-1).content)
+      reviewedInput=requestEvidence(body)
       return {text:JSON.stringify({met:['Routine verified'],gaps:[{item:'Missing repeat-run evidence',nextStep:'Verify the new run'}]})}
     }
     const input=requestEnvelope(body,'Router 请求：'),last=lastCall(body)

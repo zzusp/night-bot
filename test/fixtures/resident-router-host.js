@@ -130,3 +130,12 @@ export async function scheduleFixtureReview(h,taskIds,at) {
    args:{conversationId,taskId,taskVersion:[t.requirementRevision,t.controlRevision,t.contextRevision??0],nextStep:{action:'Check fixture acceptance',owner:'Router',waitKind:'scheduled',expectedAt:nextAt,estimated:false}}})
  }
 }
+
+export function requestEvidence(body){
+  const content=body.messages.findLast(message=>message.role==='user')?.content
+  const text=Array.isArray(content)?content.map(part=>part.text??'').join('\n'):content
+  const current=text?.match(/<current_evidence>\n([\s\S]+?)\n<\/current_evidence>/)
+  if(!current)return JSON.parse(text)
+  const history=text.match(/<history_reference>\n([\s\S]+?)\n<\/history_reference>/)
+  return {...JSON.parse(current[1]),...history?JSON.parse(history[1]):{}}
+}

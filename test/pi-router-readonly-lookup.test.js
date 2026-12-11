@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import {initializeMemoryTaskWorkspace} from './fixtures/memory-host.js'
 import {routerModelEvent} from '../src/channels/router-model-input.js'
 import {SettingsManager} from '@earendil-works/pi-coding-agent'
@@ -26,7 +27,7 @@ for(const scenario of ['prior-result','no-result','policy-refusal','native-reply
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
    modelCalls++
    assert.deepEqual(requestTools(body),[])
-   modelInput=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+   modelInput=requestEvidence(body)
    if(scenario==='policy-refusal')return {errorStatus:400,error:'400 litellm.ContentPolicyViolationError: synthetic refusal'}
    return {text:'Synthetic non-JSON summary'}
   }
@@ -278,7 +279,7 @@ for(const globalRouter of [false,true])for(const retractWhileActive of [false,tr
  t.after(()=>releaseActive.resolve())
  const h=await residentRouterHost(t,async body=>{
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
-   const {tasks}=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+   const {tasks}=requestEvidence(body)
    assert.equal(tasks[0].progress.coverage,'committed-current-run')
    assert.ok(urls.every(url=>!JSON.stringify(tasks[0].progress.activities).includes(url)))
    return {text:JSON.stringify({summary,limitations:[]})}
@@ -374,7 +375,7 @@ test('known completed task retains its verified ledger result when summary infer
  const h=await residentRouterHost(t,body=>{
   const tools=requestTools(body),last=body.messages.at(-1)?.role==='tool'&&body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
-   const {tasks}=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+   const {tasks}=requestEvidence(body)
    assert.equal(tasks[0].status,'completed');assert.equal(tasks[0].result,fact)
    if(++lookupCalls===1)return {errorStatus:400,error:'invalid fixture response request'}
    assert.deepEqual(tasks[0].progress,{coverage:'unavailable',activities:[]})
@@ -714,7 +715,7 @@ test('Router reuses a verified A03 receipt and can page a search for a different
   const sys=system(body)
   assert.doesNotMatch(sys,/NIGHT_ROUTER_TASK_LOOKUP_SELECT/)
   if(sys.includes('NIGHT_ROUTER_TASK_LOOKUP。')){
-   const taskIds=JSON.parse(body.messages.at(-1).content).tasks.map(task=>task.taskId)
+   const taskIds=requestEvidence(body).tasks.map(task=>task.taskId)
    seen.push(...taskIds)
    return {text:'{"summary":"Read the selected fixture task.","limitations":[]}'}
   }
@@ -833,7 +834,7 @@ test('date-based arrangement question without a task reference uses the durable 
  const h=await residentRouterHost(t,body=>{
   if(system(body).includes('NIGHT_ROUTER_ARRANGEMENT_LOOKUP')){
    workers++
-   const facts=JSON.parse(requestText(body).at(-1))
+   const facts=requestEvidence(body)
    assert.deepEqual(requestTools(body),[])
    assert.deepEqual(facts.range,{day:localDay,through:localDay,timezone})
    assert.deepEqual(facts.records.map(row=>row.title),facts.question.includes('归档核对')||facts.question.includes('还有巡检')?['客户巡检安排','另一个任务']:['客户巡检安排'])
@@ -922,7 +923,7 @@ test('single oversized self-check can review ledger first then paginate committe
  }}
  const h=await residentRouterHost(t,body=>{
   if(!system(body).includes('NIGHT_ROUTER_SELF_CHECK_REVIEW'))return {text:'No work'}
-  const input=JSON.parse(body.messages.findLast(row=>row.role==='user').content)
+  const input=requestEvidence(body)
   sent.push({mode:input.evidenceMode,progress:input.tasks[0].progress})
   if(modelErrors.length)return {errorStatus:modelErrors.shift(),error:'fixture summary gateway error'}
   return {text:'{"summary":"Reviewed the bounded fixture input.","limitations":[]}'}
@@ -1000,8 +1001,8 @@ for(const refused of [false,true])test(refused?'multipage ordinary lookup drops 
  let accepted=false,completion,lookupId
  const h=await residentRouterHost(t,body=>{
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
-   const text=body.messages.findLast(row=>row.role==='user').content
-   const {tasks}=JSON.parse(text)
+   const {tasks}=requestEvidence(body)
+   const text=JSON.stringify({tasks})
    assert.ok(tasks?.length);assert.ok(Buffer.byteLength(text)<=16*1024)
    pageSizes.push(tasks.length);seen.push(...tasks.map(task=>task.taskId))
    if(refused){
@@ -1103,7 +1104,7 @@ for(const scenario of ['recent','earlier status without evidence','earlier inves
   const tools=requestTools(body),last=body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name
   if(system(body).includes('NIGHT_ROUTER_TASK_LOOKUP。')){
    assert.deepEqual(tools,[])
-   const data=JSON.parse(body.messages.at(-1).content)
+   const data=requestEvidence(body)
    assert.equal(data.lookupFocus,focus)
    assert.deepEqual(data.tasks.map(task=>task.taskId),[taskId])
    const activities=data.tasks[0].progress.activities

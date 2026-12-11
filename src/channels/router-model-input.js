@@ -1,3 +1,4 @@
+import {layoutModelPacketMessages} from '../runtime/model-request-layout.js'
 import {residentLookupArgs} from './router-identity.js'
 import {completionResultView} from './router-task-context.js'
 import {routerTriageConclusion} from './triage-conclusion.js'
@@ -105,6 +106,16 @@ const parseRouterBody=text=>{
     const body=JSON.parse(text.slice(routerPacketPrefix.length))
     if(Array.isArray(body?.events))return body
   }catch{}
+}
+export function formatRouterRequestMessages(messages,isCurrent){
+  return layoutModelPacketMessages(messages,message=>routerPacketMessage(message)
+    ?{current:isCurrent(message.details.packetId,message.details.source),goal:text=>{
+      const body=parseRouterBody(text)
+      if(!body?.events.length)return
+      return body.events.every(event=>(event.kind==='source.message'&&!event.channelNotice)||event.kind==='operator.message')
+        ?'判断每条新消息是否需要答复，以及是接续原任务还是新建；无需行动的只作参考。结合原文、引用和相关历史，不把参考记录当成新交办。'
+        :'按本轮事件逐项处理：核对现有任务和真实结果，再决定下一步。历史仅供参考，不重复执行已处理的动作。'
+    }}:undefined)
 }
 const isLookupEvent=event=>event?.kind==='router.lookup.completed'&&event.lookupResult
 const lookupMetadata=(result,state)=>({...pick(result,['lookupId','sourceId','messageVersion','completedAt']),state})
