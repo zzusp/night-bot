@@ -41,13 +41,14 @@ export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=
     if(senderId!==undefined)quotes.push({messageId:quote.messageId,senderId,text:quote.text??''})
   }
   const recipientProof=[{platformFlags:e.platformFlags??{},mentions:e.mentions}]
-  if(e.platformFlags?.messageAiSendFlag==='DWS'&&e.platformFlags.automated===true
-    &&Object.keys(e.platformFlags).every(key=>['messageAiSendFlag','automated'].includes(key))){
-    recipientProof.push({platformFlags:{},mentions:e.mentions})
-    if(exactRead&&prior.automated!==true&&e.mentionedAgent!==true
-      &&e.mentions?.length===1&&e.mentions[0]===e.quotedMessage?.senderId)
-      recipientProof.push({platformFlags:{},mentions:[]})
-  }
+  const flagKeys=Object.keys(recipientProof[0].platformFlags)
+  const dwsFlagOnly=e.platformFlags?.messageAiSendFlag==='DWS'&&e.platformFlags.automated===true
+    &&flagKeys.every(key=>['messageAiSendFlag','automated'].includes(key))
+  if(dwsFlagOnly)recipientProof.push({platformFlags:{},mentions:e.mentions})
+  if(exactRead&&prior.automated!==true&&e.mentionedAgent!==true
+    &&e.mentions?.length===1&&e.mentions[0]===e.quotedMessage?.senderId
+    &&(dwsFlagOnly||flagKeys.length===0&&anchors!==incomingAnchors))
+    recipientProof.push({platformFlags:{},mentions:[]})
   if(prior.automated===true&&Object.keys(recipientProof[0].platformFlags).length===0)
     recipientProof.push({platformFlags:{messageAiSendFlag:'DWS',automated:true},mentions:e.mentions})
   const mentioned=[e.mentionedAgent]
