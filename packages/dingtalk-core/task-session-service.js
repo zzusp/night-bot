@@ -219,12 +219,12 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
   const sourceHeldNotifications = new Map()
   const query = (kind, args = {}) => store.query({ kind, ...args })
   if((await query('execution.list')).length)fail('TASK_SPLIT_EXECUTION_DATA_UNSUPPORTED')
-  const archives=new TaskArchives({paths:ctx.get('runtimePaths'),store,routes:ctx.get('taskSessionRoutes'),onSuccess:taskId=>failures.delete('task-archive:'+taskId),onFailure:(taskId,error)=>{failures.set('task-archive:'+taskId,{id:taskId,code:error.code??'TASK_ARCHIVE_CAPTURE_FAILED'});ctx.logger?.warn?.('task archive '+taskId+': '+(error.code??'TASK_ARCHIVE_CAPTURE_FAILED'))}})
+  const archives=new TaskArchives({paths:ctx.get('runtimePaths'),store,routes:ctx.get('taskSessionRoutes')})
   const responsibilityFor=()=>''
   const reflection=ctx.get?.('reflection')
   let dailyMaintenanceFlight,dailyTasksReviewFlight
   let nextSelfCheckAt=0,selfCheckFlight,taskReminderTimer,outcomeGapFlight,outcomeGapAfter
-  const stopReflection=config.globalRouter===true?undefined:reflection?.attachStore(store,{ownerActorId:config.ownerActorId,responsibilityFor,onReview:archives?(taskId,report)=>archives.recordReview(taskId,report):undefined,model:{provider:config.provider,model:config.model,...config.reasoningEffort?{reasoningEffort:config.reasoningEffort}:{}}})
+  const stopReflection=config.globalRouter===true?undefined:reflection?.attachStore(store,{ownerActorId:config.ownerActorId,responsibilityFor,onReview:(taskId,report)=>archives.recordReview(taskId,report),model:{provider:config.provider,model:config.model,...config.reasoningEffort?{reasoningEffort:config.reasoningEffort}:{}}})
 
   if (residentStore.retireIndependentCoordination)
     await residentStore.retireIndependentCoordination(await query('coordination.retirement'))
@@ -307,7 +307,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         }
         const current=await query('task.get',{taskId:created.taskId})
         if(!taskWorkspaceReady(current))workspaceFailures.push({taskId:current.taskId,...current.workspaceInitialization})
-        else failures.delete('task-workspace:'+current.taskId)
+        else {
+          failures.delete('task-workspace:'+current.taskId)
+          if(!receipt.replayed)await archives.register(current).catch(error=>ctx.logger?.warn?.('task session route '+current.taskId+': '+(error.code??'TASK_ARCHIVE_NOT_READY')))
+        }
       }
       // 仅更新本次返回投影，不回写已提交的创建收据快照。
       receipt={...receipt,result:{...receipt.result,...(receipt.result?.task?{task:await query('task.get',{taskId:receipt.result.task.taskId})}:{}),
@@ -319,15 +322,6 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     }
     if(kind==='router.settle'&&!receipt.replayed)for(const taskId of receipt.result?.peerDecisionTaskIds??[])
       void hostScheduler(()=>kickTask(taskId)).catch(()=>{})
-    const archiveTaskIds=new Set([...(receipt.result?.tasks??[]).map(task=>task.taskId),receipt.result?.task?.taskId??receipt.result?.operation?.taskId??receipt.result?.notification?.taskId??(kind==='router.materials.complete'?receipt.result?.materials?.taskId:undefined)??args.binding?.taskId??args.taskId].filter(Boolean))
-    if(archives)for(const taskId of archiveTaskIds){
-      const current=await query('task.get',{taskId})
-      if(!current||!taskWorkspaceReady(current))continue
-      // The execution registers its journal route before opening it. The claim
-      // only needs to request a snapshot; the archive worker validates its own paths.
-      if(kind==='task.claim'){archives.schedule(taskId);continue}
-      try{await archives.register(current);archives.schedule(taskId)}catch(error){archives.errors.set(taskId,error.code??'TASK_ARCHIVE_NOT_READY');archives.onFailure(taskId,error);receipt.archiveMaintenance={pending:true,taskId,code:error.code??'TASK_ARCHIVE_NOT_READY'}}
-    }
     if(receipt.completionEvent&&config.globalRouter!==true)ctx.get?.('reflection')?.scan()
     observerGroupPage?.sourceChanged(receipt.result?.source ?? args.source)
     for(const row of receipt.result?.dispositions??[]){const source=await query('source.get',{sourceId:row.sourceId});observerGroupPage?.sourceChanged(source)}
@@ -1430,7 +1424,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
           if(!await reflection.review({store,taskSnapshot:record.task,selfCheck:true,ownerActorId:config.ownerActorId,model:roleModels('router'),signal,acceptTimestamp:evidenceAt,
             readProgress:task=>routerTaskProgress(task,{persistence:ctx.get('sessionPersistence'),limit:40,acceptTimestamp:evidenceAt}).catch(()=>({coverage:'unavailable',activities:[]})),
             validate:async()=>!closed&&!signal?.aborted&&(await completion())?.drained===true,
-            onReview:archives?(id,report)=>archives.recordReview(id,report):undefined},record.event))pending.push(candidate)
+            onReview:(id,report)=>archives.recordReview(id,report)},record.event))pending.push(candidate)
         }catch(error){
           pending.push(candidate)
           if(!signal?.aborted)ctx.logger?.warn?.(error.code??'DAILY_TASK_REVIEW_FAILED')
@@ -2400,7 +2394,6 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         try{await admitTask(task.taskId,async()=>projectEffectReconciliation(task,row))}catch(error){failures.set('effect-reconciliation:'+task.taskId,{id:task.taskId,code:error.code??'TASK_EFFECT_RECONCILIATION_RECOVERY_FAILED'})}
       }
       await disableSingleProviderRetries()
-      if(archives)for(const taskId of archives.errors.keys())archives.schedule(taskId)
       // A process restart cannot prove detached external operations stopped. Recover only native handles known absent;
       // unfinished operation rows remain unknown and fence execution until explicit readback reconciliation.
       const pending = await query('recovery.pending')
@@ -2941,7 +2934,6 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     },
     listObserverGroups:()=>residentStore.listGroups().map(({groupId,name,responsibility,residentSessionId})=>({groupId,name,responsibility,residentSessionId})),
     listAuthorizationRequests: listHumanRequests, respondHumanRequest, respondPrivateHumanReply,
-    taskArchiveStatus:taskId=>({pending:archives?.tails.has(taskId)??false,error:archives?.errors.get(taskId)??null}),
     store, ingest:unifiedIngress, recover, taskDetail, taskExecutions, isOwnNotification,
     async taskIdentity(taskId) { return await query('task.get', { taskId }) ? { taskId, legacyReadonly: false } : null },
     messageProcessingRequests: groupId => [],
@@ -3090,7 +3082,6 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         await schedulePending()
         await deliverNotifications(notificationAttempts)
       } while (scheduling || notificationScan || admissions.size || sourceProjections.size || [inflightTasks,inflightExecutions,inflightGroups,inflightNotifications,materialJobs,scheduleOriginJobs].some(map => map.size))
-      await archives?.idle()
     },
     close() {return closingService??=(async()=>{
       closed = true
@@ -3128,12 +3119,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       await attempt(()=>observeClose(closeTrace, 'service.observation-tail', () => observationQueue.close(), counts))
       await attempt(()=>stopInboxProjection?.())
       await attempt(()=>observeClose(closeTrace, 'service.observer-page.close', () => observerGroupPage.close(), counts))
-      // 完整文件封存由离线 backup 显式执行；普通停机只等待已提交投影。
-      if(archives)await attempt(()=>archives.idle())
       if (!suppliedStore) await attempt(()=>observeClose(closeTrace, 'service.store.close', () => store.close(), counts))
       if(errors.length)throw new AggregateError(errors,'Task service shutdown failed')
     })()},
   }
-  if(archives)ctx.effect(()=>()=>api.close(),'portable task archive shutdown')
+  ctx.effect(()=>()=>api.close(),'task session service shutdown')
   return api
 }

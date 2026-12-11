@@ -4,7 +4,7 @@
 
 使用 Windows 11、PowerShell 7、Node.js 24+ 和 pnpm。这里的隔离实例用于本机验收，不替换已有安装，不注册开机服务；默认不监听或发送渠道消息。指定群接入按本页分阶段操作，真实连接和发送须分别得到明确授权。运行时使用源码 ESM 入口，项目没有独立的 `build` 脚本。
 
-已有 `scripts/deploy-local.ps1` 属于历史 DSH 安装流程，不适用于当前 Night Bot。代码升级只更新代码与依赖，保留各安装自己的 `data/`；不搬运账号文件、业务数据或旧 DSH 历史。正常 IPC 停机仍须等待业务、复盘、投影和真实进程排空，但不为每个任务遍历文件并生成离线 seal。需要备份时，在进程退出后显式执行 [单任务离线备份](../TASK-ARCHIVE.md#offline-commands)；普通停机后的 live-projection 不能直接当作封存备份。
+已有 `scripts/deploy-local.ps1` 属于历史 DSH 安装流程，不适用于当前 Night Bot。代码升级只更新代码与依赖，保留各安装自己的 `data/`；不搬运账号文件、业务数据或旧 DSH 历史。正常 IPC 停机仍须等待业务、复盘和真实进程排空，但不生成 task.json 或离线封存。需要可迁移备份时，在进程退出后显式执行 [单任务离线备份](../TASK-ARCHIVE.md#offline-commands)，它会读取当前账本并生成新的封存。
 
 新建独立发行检出时，必须在首次 checkout 前设置 `core.autocrlf=false`；Windows 无符号链接权限的检出同时沿用 `core.symlinks=false`。例如 `git clone --config core.autocrlf=false --config core.symlinks=false --no-checkout <source> <release>`，再签出已合并提交。来源清单按文件原始字节校验，CRLF 转换会触发 `Unrecorded core change`；不要改清单哈希掩盖，也不要用归档解包覆盖 Git 检出来修复（链接可能被解为实体目录）。准备后核对提交、`git status --porcelain`、依赖、Web 构建及 `pnpm check`，正常排空旧实例后再由现有监督器自检和启动。
 
