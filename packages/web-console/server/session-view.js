@@ -289,7 +289,7 @@ function toolOutput(call, message, identity, entry) {
     if(specialized)return specialized
   }
   const activityName=call.activityName??name
-  if (isResidentRouterActivity(activityName)) {
+  if (isResidentRouterActivity(activityName) || call.delegateLookup) {
     let raw
     if (text.length <= 1048576 && !state.hidden) try {raw = JSON.parse(text)} catch {}
     let input
@@ -570,7 +570,8 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
           const activityName=settlementArgs&&block.name==='resident_delegate'?inboxDecisionToolName:undefined
           const selected = toolInput(activityName??block.name, settlementArgs??block.arguments, scope)
           const resultText = businessResultText(block.name, selected.text)
-          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(residentLookupArgs(block.name,block.arguments)?.background!==undefined?{backgroundLookup:true}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(settlementArgs?{activityName,publicInput:selected.text,settlementEvents:residentRouterSettleDetails(settlementArgs,provedRouterEvents)}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
+          const lookup=residentLookupArgs(block.name,block.arguments),delegateLookup=block.name==='resident_delegate'&&lookup&&lookup.background===undefined
+          if (typeof block.id === 'string') calls.set(block.id, calls.has(block.id) ? null : {id: callId, name: block.name, ...(lookup?.background!==undefined?{backgroundLookup:true}:{}), ...(delegateLookup?{delegateLookup:true,publicInput:selected.text}:{}), ...(executionActivity?{entryId:entry.id}:{}), ...(settlementArgs?{activityName,publicInput:selected.text,...!activityName?{settlementEvents:residentRouterSettleDetails(settlementArgs,provedRouterEvents)}:{}}:{}), ...(resourceCandidates&&isResourceTool(block.name)?{resourceArgs:block.arguments}:{}), ...(block.name==='resident_operator_reply'&&typeof block.arguments?.eventId==='string'?{operatorEventKey:opaque('operator-reply',block.arguments.eventId)}:{}), ...(resultText ? {resultText} : {})})
           add(entry, 'call-' + index + '-' + blockIndex, 'tool', selected.text, {kind: 'tool-call', toolName: selected.toolName, ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), callId, status: 'result-unrecorded'}, message)
           const args = block.arguments
           if (editReceipts && block.name === 'edit' && entry.type === 'message' && entry.message?.role === 'assistant'

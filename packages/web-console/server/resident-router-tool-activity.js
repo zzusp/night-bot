@@ -81,6 +81,72 @@ export function residentRouterActivityInput(name, args, identity) {
   if (name === 'resident_source_get' && typeof args.sourceId === 'string' && args.sourceId) return summary(name,{by:'source'})
 }
 
+const lookupKinds = ['taskRecord','taskSearch','sourceRecord','sourceHistory','inbox','reply']
+const lookupStates = ['found','not-found','unavailable','retracted','superseded','more','ambiguous-conversation','conversation-not-found','ready',
+  'open','active','paused','closed','cancelled','pending','running','completed','failed','blocked','waiting','queued','delivered','interrupted']
+const lookupCodes = ['ROUTER_LOOKUP_ARGUMENT_INVALID','ROUTER_LOOKUP_FAILED','ROUTER_LOOKUP_CONTEXT_INVALID','ROUTER_LOOKUP_CLOSED',
+  'ROUTER_TASK_FORBIDDEN','ROUTER_TASK_DETAIL_REQUIRES_ID','ROUTER_TASK_PAGE_INVALID','ROUTER_SOURCE_UNAVAILABLE','ROUTER_REPLY_QUERY_INVALID',
+  'ROUTER_SOURCE_HISTORY_INVALID','ROUTER_CONTEXT_PAGE_INVALID']
+const scopeMatches = (row, identity) => (row?.conversationId ?? row?.groupId) === identity.conversationId
+  && (row.groupId === undefined || row.groupId === identity.conversationId)
+const scopedRows = (rows, identity, select) => Array.isArray(rows) ? rows.filter(row=>scopeMatches(row,identity)).map(select) : undefined
+const lookupTask = (row, identity) => object(row)?{
+  ...(scopeMatches(row,identity)&&typeof row.title==='string'?{title:row.title}:{}),...boolean(row.pendingReview,'pendingReview'),
+  status:oneOf(row.status,lookupStates),state:oneOf(row.state,lookupStates),control:oneOf(row.control,['active','paused','cancelled']),
+  ...boolean(row.drained,'drained'),...boolean(row.dependenciesReady,'dependenciesReady'),updatedAt:date(row.updatedAt),
+}:undefined
+const recordedDate = value => value===null?null:date(value)
+const lookupTiming = value => object(value)?{
+  deliveryAt:recordedDate(value.deliveryAt),reassessAt:recordedDate(value.reassessAt),...boolean(value.deliveryAtEstimated,'deliveryAtEstimated'),
+  nextStep:object(value.nextStep)?{expectedAt:recordedDate(value.nextStep.expectedAt),waitKind:oneOf(value.nextStep.waitKind,['reply','prerequisite','scheduled'])}:undefined,
+}:undefined
+const lookupDependencies = value => Array.isArray(value)?value.filter(object).map(row=>({
+  state:oneOf(row.state,['pending','satisfied','cancelled','invalidated']),
+})):undefined
+const lookupSource = row => ({timestamp:date(row.timestamp),...boolean(row.retracted,'retracted'),...boolean(row.truncated,'truncated'),...boolean(row.hasAttachments,'hasAttachments')})
+const replyMetadata = value=>Array.isArray(value)?value.filter(object).map(row=>({
+  kind:oneOf(row.kind,['triage-reply','router-reply','schedule-reply','cross-channel-reply','platform-reply','fixed-topic-reply','question','status']),
+  state:oneOf(row.state,states),createdAt:date(row.createdAt),deliveredAt:date(row.deliveredAt),
+})):undefined
+const inboxReceipt = value => object(value)?{status:oneOf(value.status,lookupStates),...boolean(value.backgroundOnly,'backgroundOnly'),
+  ...boolean(value.unavailable,'unavailable'),...boolean(value.readableOnly,'readableOnly')}:undefined
+const replyReceipt = value => object(value)?{status:oneOf(value.status,lookupStates),...boolean(value.hasMore,'hasMore'),replies:replyMetadata(value.replies)}:undefined
+
+function lookupResult(value, identity, kind) {
+  if(!object(value))return
+  const source = kind==='sourceRecord'?value:value.source
+  const sourceFields=scopeMatches(source,identity)?lookupSource(source):undefined
+  return {
+    status:oneOf(value.status,lookupStates),asOf:date(value.asOf),...boolean(value.hasMore,'hasMore'),
+    total:Number.isSafeInteger(value.total)&&value.total>=0?value.total:undefined,
+    task:lookupTask(value.task,identity),tasks:Array.isArray(value.tasks)?value.tasks.filter(object).map(row=>lookupTask(row,identity)):undefined,
+    dependencies:lookupDependencies(value.dependencies),timing:lookupTiming(value.timing),
+    ...kind==='sourceRecord'?sourceFields:{source:sourceFields},
+    sources:scopedRows(value.sources,identity,lookupSource),
+    ...kind==='inbox'?{inbox:inboxReceipt(value.inbox)}:{},
+    ...kind==='reply'?{reply:replyReceipt(value.reply)}:{},
+  }
+}
+
+function lookupEnvelope(value,identity,kind) {
+  const record=value?.result??value
+  const result=lookupResult(record,identity,kind??(record?.inbox?'inbox':record?.reply?'reply':undefined))
+  return result&&object(value?.result)?{result}:result
+}
+
+function delegateLookupOutput(name,value,identity,input) {
+  const rows=value.results
+  if(count(rows,8)!==undefined && rows.length===input.requestedCount) {
+    return summary(name,{results:rows.map(row=> {
+      const kind=oneOf(row?.kind,lookupKinds)
+      return {kind,ok:typeof row?.ok==='boolean'?row.ok:undefined,code:oneOf(row?.code,lookupCodes),
+        result:row?.ok===true&&kind?lookupEnvelope(row.result,identity,kind):undefined}
+    })})
+  }
+  if(has(value,'results')||input.requestedCount!==1)return
+  return summary(name,lookupEnvelope(value,identity))
+}
+
 export function residentRouterActivityOutput(name, value, identity, input, events) {
   if (!router(identity) || !object(value)) return
   if (settlementName(name)) {
@@ -92,6 +158,12 @@ export function residentRouterActivityOutput(name, value, identity, input, event
     const pendingCount = pending === undefined ? 0 : count(pending,input.requestedEventCount)
     const pendingReasons = ['ROUTER_TASK_LIFECYCLE_DISPOSITION_REQUIRED','ROUTER_DEPENDENCY_FOLLOW_UP_REQUIRED','ROUTER_EVENT_DELIVERY_HELD','ROUTER_FOLLOW_UP_DISPOSITION_REQUIRED']
     if (pendingCount === undefined || pending?.some(row=>!object(row) || !pendingReasons.includes(row.reason))) return
+    if(name===inboxDecisionToolName){
+      const projectedConversation={phase:oneOf(conversation.phase,['active','paused','rotating','closed']),updatedAt:date(conversation.updatedAt)}
+      const receipt={...boolean(value.replayed,'replayed'),...boolean(value.dispatchEligible,'dispatchEligible')}
+      if(pending!==undefined||Object.values(projectedConversation).some(field=>field!==undefined)||Object.keys(receipt).length)
+        return summary(name,{result:{conversation:projectedConversation,pendingTaskOutcomes:pending?.map(({reason})=>({reason}))},...receipt})
+    }
     // Report the whole request as settled only when no task outcome was left.
     // This still makes no claim about business completion or delivery.
     return summary(name,{settled:pendingCount===0,requestedEventCount:input.requestedEventCount,
@@ -112,11 +184,8 @@ export function residentRouterActivityOutput(name, value, identity, input, event
       recipientCount:count(payload.recipientActorIds),deliveryFileCount:count(payload.artifactFiles,20),
     })
   }
-  if(name==='resident_delegate'&&input?.lookup){
-    const rows=value.results
-    if(count(rows,8)!==undefined)return summary(name,{lookup:true,resultCount:rows.length,failedCount:rows.filter(row=>row?.ok===false).length})
-  }
-  if (name === 'resident_lookup'||name==='resident_delegate'&&input?.lookup) {
+  if(name==='resident_delegate'&&input?.lookup)return delegateLookupOutput(name,value,identity,input)
+  if (name === 'resident_lookup') {
     const reply=value.result?.reply, inbox=value.result?.inbox
     return summary(name,{...reply?{replyCount:count(reply.replies??reply.rows),hasMore:reply.hasMore===true||Boolean(reply.nextCursor??reply.nextOffset)}:{},
       ...inbox?{inboxCount:inbox.source?1:count(inbox.sources),hasMore:inbox.nextCursor!=null}:{} })
