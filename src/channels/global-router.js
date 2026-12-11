@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util'
 import {sessionWorkspace} from '../../packages/dingtalk-core/session-workspaces.js'
 import {pendingBusinessInputs} from '../runtime/pi-business-inputs.js'
 import {independentlyVerifiedRouterFileEffect} from '../runtime/pi-router-recovery-view.js'
-import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,refreshActiveRouterLookups,refreshRouterIntakeEvidence,requiresDueFollowUpDisposition} from './router-model-input.js'
+import {routerModelBatch,routerModelEvent,redactHistoricalRouterLookups,formatRouterRequestMessages,refreshActiveRouterLookups,refreshRouterIntakeEvidence,requiresDueFollowUpDisposition} from './router-model-input.js'
 import {routerPacketViews,sameRouterPacket} from './router-lifecycle.js'
 import {sourceStageTiming} from './source-stage-timing.js'
 import {scopeOf} from '../native-scope.js'
@@ -164,8 +164,8 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       }
       const options={agentOptions:typeof models==='function'?models():models,
         requestBusinessInput:()=>current?.inputs?activeBusinessInput(current):undefined,
-        scopePreflightContext:(messages,packet)=>scopedRouterMessages(messages,packet.source.conversationId,
-          packet.source.webOnly===true,packet.id,packet.source.intakeEvidenceOnly===true),
+        scopePreflightContext:(messages,packet)=>formatRouterRequestMessages(scopedRouterMessages(messages,packet.source.conversationId,
+          packet.source.webOnly===true,packet.id,packet.source.intakeEvidenceOnly===true),id=>id===packet.id),
         filterContext:async(messages,signal)=>{
           const turn=current
           if(!turn)throw fail('ROUTER_SCOPE_REQUIRED')
@@ -176,7 +176,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             ?await refreshRouterIntakeEvidence(scoped,activePacket,(conversationId,eventId)=>query('router.intake-evidence.read',{conversationId,eventId}),signal)
             :await refreshActiveRouterLookups(scoped,activePacket,(conversationId,eventIds)=>query('router.batch-events',{conversationId,eventIds}),signal)
           if(current!==turn)throw fail('ROUTER_SCOPE_REQUIRED')
-          return result
+          return formatRouterRequestMessages(result,activePacket)
         },
         compactedRouterRecall:async (actor,{includeWork})=>{
           const turn=await assertCurrent(actor)
