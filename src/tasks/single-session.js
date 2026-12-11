@@ -391,18 +391,6 @@ ${communicationReplyPrinciple}`})
       await entry.handle.agent.receipts.commit();await onSessionBound(binding)
       if(!await current())return {status:'stale'}
       const session=entry.handle.agent.piSession
-      if(entry.peerInbox){
-        const original=session.agent.beforeToolCall
-        session.agent.beforeToolCall=async function (...args){
-          const policy=await original?.apply(this,args)
-          if(policy?.block)return policy
-          // Let work already executing drain. Do not start old planned calls
-          // once a peer steer is waiting for Pi's next model request.
-          if(session.agent.peekQueuedMessages().some(message=>message.details?.source?.kind==='task-peer-message'))
-            return {block:true,reason:'A teammate message is queued. Read it before deciding whether to reissue this tool.'}
-          return policy
-        }
-      }
       let native
       // Pi may remove an overflow response from the active context before compaction.
       // Observe this execution only; a later response replaces a recovered failure.

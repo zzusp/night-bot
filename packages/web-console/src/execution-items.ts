@@ -22,7 +22,7 @@ export function toolTiming(...records: Array<Message['timing']>): Message['timin
 export function toolState(item: ToolItem): string {
   const result = item.results.at(-1);
   if (item.resultStatus) return item.resultStatus;
-  if (result) return result.isError ? 'error' : result.status || 'completed';
+  if (result) return result.status === 'not-executed' ? result.status : result.isError ? 'error' : result.status || 'completed';
   const status = item.call?.status;
   return !status || status === 'pending' ? 'result-unrecorded' : status;
 }
@@ -67,7 +67,7 @@ export function transcriptItems(messages: Message[]): TranscriptItem[] {
   return items;
 }
 
-const settled = new Set(['completed', 'complete', 'done', 'succeeded', 'error', 'failed', 'cancelled', 'canceled', 'aborted']);
+const settled = new Set(['completed', 'complete', 'done', 'succeeded', 'error', 'failed', 'cancelled', 'canceled', 'aborted', 'not-executed']);
 export function executionItems(messages: Message[]): ExecutionItem[] {
   const items: ExecutionItem[] = [];
   let run: ToolItem[] = [];

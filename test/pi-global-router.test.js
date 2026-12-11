@@ -1330,8 +1330,8 @@ test('recorded prerequisite results can be reviewed after their original complet
  assert.equal(starts,1);assert.equal(h.sent.length,1)
 })
 
-test('a busy Work reads a peer handoff at the tool boundary in the same Pi execution', {timeout:nativeTestTimeout(40000)},async t=>{
- let planned=false, actor, firstLease, staleToolRan=false
+test('a busy Work finishes planned tools and reads a peer handoff at the next model request', {timeout:nativeTestTimeout(40000)},async t=>{
+ let planned=false, actor, firstLease, secondToolRan=false
  const toolStarted=Promise.withResolvers(), releaseTool=Promise.withResolvers()
  const queued=()=>actor?.piSession.agent.peekQueuedMessages().some(msg=>msg.details?.source?.kind==='task-peer-message')
  const marker='please revise before your next tool: peer-while-busy'
@@ -1366,7 +1366,7 @@ test('a busy Work reads a peer handoff at the tool boundary in the same Pi execu
  h.host.ctx.on('agent/created',({agent})=>{if(agent.piSession)agent.piSession.agent.toolExecution='sequential'})
  h.host.ctx.on('tools/pre-execute',async(exec,next)=>{
    if(exec.name==='task_peer_list'){
-     if(actor){staleToolRan=true;return next()}
+     if(actor){secondToolRan=true;return next()}
      actor=exec.agent;toolStarted.resolve();await releaseTool.promise
    }
    return next()
@@ -1384,7 +1384,7 @@ test('a busy Work reads a peer handoff at the tool boundary in the same Pi execu
  const task=await h.query('task.get',{taskId:'busy-development'})
  assert.equal(task.completion?.summary,'Updated in original execution',JSON.stringify({results:h.results.slice(-10),alerts:h.service.listAlerts()}))
  assert.equal(task.leaseEpoch,firstLease)
- assert.equal(staleToolRan,false,'obsolete tool must be reconsidered after the steer')
+ assert.equal(secondToolRan,true,'queued peer input does not block the current tool batch')
  const page=await taskSessionView({task,persistence:h.host.ctx.sessionPersistence,executionActivity:true})
  const peer=page.items.filter(row=>row.kind==='peer-handoff')
  assert.deepEqual(peer.map(row=>({text:row.text,role:row.workRole})),[{text:marker,role:'verification'}])
