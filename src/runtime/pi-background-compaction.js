@@ -11,7 +11,7 @@ const isConversationStatePatch=message=>message.role==='system'&&message.content
 
 /** Disposable native Pi snapshots never own business effects. Adoption appends
  * an official compaction and commits it before admitting another model turn. */
-export function createBackgroundCompaction({session,store,admission,compact,commit,signal,isHealthy=()=>true,isInputHealthy=isHealthy,measurePhase=(_phase,run)=>run(),onError=()=>{},onAdopted=()=>{},outputReserveTokens,getInitialPromptTokens=()=>0,scopePreflightContext}) {
+export function createBackgroundCompaction({session,store,admission,compact,commit,signal,isHealthy=()=>true,isInputHealthy=isHealthy,measurePhase=(_phase,run)=>run(),onError=()=>{},onAdopted=()=>{},outputReserveTokens,getInitialPromptTokens=()=>0,scopePreflightContext,waitForCandidate=true}) {
  let candidate,adopting,closed=false,timer,lastAttempt,preflight
  const running=new Set()
  const settingsKey=()=>JSON.stringify({model:session.model,thinking:session.thinkingLevel,tools:session.getActiveToolNames(),prompt:session.systemPrompt,settings:session.settingsManager?.getSettings()})
@@ -75,14 +75,14 @@ export function createBackgroundCompaction({session,store,admission,compact,comm
   if(current>budget.foregroundTokens){
    preflight=(async()=>{
     const attempt=candidate
-    if(attempt&&canAdopt()&&compatible(attempt.base)){
+    if(waitForCandidate&&attempt&&canAdopt()&&compatible(attempt.base)){
      await attempt.work
      assertLive()
      if(!session.isIdle)return
-     if(await adopt(attempt,true)){
-      messages=projection()
-      if(plannedTokens()<=available)return
-     }
+    }
+    if(attempt&&await adopt(attempt,true)){
+     messages=projection()
+     if(plannedTokens()<=available)return
     }
     invalidate()
     const settings=session.settingsManager,model=session.model,key=`${model.provider}/${model.id}`

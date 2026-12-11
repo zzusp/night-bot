@@ -87,12 +87,13 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
   if(!deferResources){await bridge.refreshResources();await bridge.reloadResources()}
   if(['channel-triage','conversation-router'].includes(store.header.runtimeOwner))background=createBackgroundCompaction({session,store,admission,signal:actor.lifecycle?.signal,commit:()=>durability.commit(),measurePhase,outputReserveTokens:resolved.requestOptions?.maxTokens,getInitialPromptTokens:()=>bridge.estimateInputPromptTokens(),
    scopePreflightContext:deferRouterTools?scopePreflightContext:undefined,
+   waitForCandidate:store.header.runtimeOwner==='channel-triage',
    onAdopted:(entryId,elapsedMs)=>observeAdoptedPiCompaction(actor,entryId,elapsedMs),
    isHealthy:()=>!failure&&!durability.failure&&!durability.requestFailure&&!bridge.policyFailure&&!imageBudget?.failure,
    // The next agent_start clears a prior per-request rejection. It must not
    // prevent a fresh durable input; permanent durability/policy fences remain.
    isInputHealthy:()=>!failure&&!durability.failure&&!bridge.policyFailure,
-   compact:store.header.runtimeOwner==='channel-triage'?({signal})=>compactPiCandidate({snapshot:snapshotPiCompaction(store.manager),cwd:store.header.cwd,resolved:{...resolved,model:session.model,thinkingLevel:session.thinkingLevel},agentDir,settingsManager,signal,role:store.header.runtimeOwner}):undefined,
+   compact:({signal})=>compactPiCandidate({snapshot:snapshotPiCompaction(store.manager),cwd:store.header.cwd,resolved:{...resolved,model:session.model,thinkingLevel:session.thinkingLevel},agentDir,settingsManager,signal,role:store.header.runtimeOwner}),
    onError:()=>ctx.logger?.warn('Background Pi compaction failed; original session retained'),
   })
   return {actor,session,tools,bridge,durability,background,get requestImageFailure(){return imageBudget?.failure},
