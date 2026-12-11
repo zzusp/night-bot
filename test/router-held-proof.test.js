@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {createHash} from 'node:crypto'
-import {noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from '../src/channels/router-held-proof.js'
+import {createRouterRecoveryProof,failedRouterPacket,noEffectRouterPacket,receiptedOtherTaskContinuation,settledSelfCheckPacket} from '../src/channels/router-held-proof.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION,residentOperationId} from '../src/channels/router-identity.js'
 
 const scope={conversationId:'test',generation:1,eventId:'event',packetId:'packet'}
@@ -155,4 +155,44 @@ test('only the direct lookup variant is observational during Router recovery',()
  assert.equal(noEffectRouterPacket(native(ask(durable)),scope),undefined)
  assert.equal(noEffectRouterPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
  assert.equal(settledSelfCheckPacket(native(ask(durable),result(durable.id,durable.name)),scope),undefined)
+})
+
+test('incremental recovery keeps exact packet boundaries and replaces the old epoch',async()=>{
+ const index=createRouterRecoveryProof(),noop=async()=>{}
+ const j=native(entry({role:'assistant',stopReason:'aborted',content:[]}))
+ const foreign={...j.entries[0],id:'next',details:{packetId:'next',source:{...j.entries[0].details.source,conversationId:'other'}}}
+ const cut={epoch:'a',count:j.entries.length,last:'end-a'}
+ let proof=await index.append({...j,offset:0,cut},noop)
+ assert.equal(failedRouterPacket(proof,scope,{includeAborted:true}),true)
+ assert.equal(noEffectRouterPacket(proof,scope),'packet')
+ proof=await index.append({offset:cut.count,cut:{epoch:'a',count:cut.count+2,last:'end-b'},entries:[foreign,ask(tool('send','resident_router_reply'))],audit:[]},noop)
+ assert.equal(noEffectRouterPacket(proof,scope),'packet')
+ assert.equal(noEffectRouterPacket(proof,{...scope,conversationId:'other'}),undefined)
+ proof=await index.append({offset:0,cut:{epoch:'b',count:2,last:'again'},entries:j.entries,audit:[j.audit[0],j.audit[0]]},noop)
+ assert.equal(noEffectRouterPacket(proof,scope),undefined)
+ proof=await index.append({offset:0,cut:{epoch:'c',count:1,last:'new'},entries:[foreign],audit:[]},noop)
+ assert.equal(noEffectRouterPacket(proof,scope),undefined)
+})
+
+test('matching successful batched Control lookups have no pending external effect',()=>{
+ const read={...tool('control-read','resident_delegate'),arguments:{kind:'lookup',lookup:{batch:[{sourceRecord:{sourceId:'source'}},{taskSearch:{query:'related'}}]}}}
+ const ok=result(read.id,read.name)
+ assert.equal(noEffectRouterPacket(native(ask(read),ok),scope),'packet')
+ for(const suffix of [[],[result(read.id,read.name,true)],[result('different',read.name)],[result(read.id,'resident_router_reply')],[ok,ok]])
+   assert.equal(noEffectRouterPacket(native(ask(read),...suffix),scope),undefined)
+ const write={...read,arguments:{kind:'supplement',taskId:'original'}}
+ assert.equal(noEffectRouterPacket(native(ask(write),ok),scope),undefined)
+})
+
+test('an old shared hold can resume after an admitted next input proves a read-only turn was left',async()=>{
+ const j=native(),read={...tool('lookup','resident_delegate'),arguments:{kind:'lookup',lookup:{batch:[{sourceRecord:{sourceId:'source'}},{taskSearch:{query:'follow up'}}]}}}
+ const ok=result(read.id,read.name),next={...j.entries[0],id:'next-entry',details:{...j.entries[0].details,packetId:'next-packet'}}
+ const admitted={domain:'admission',kind:'admitted',payload:{id:'next-packet',entryId:'next-entry'}}
+ const proof=(entries,audit)=>createRouterRecoveryProof().append({entries,audit,offset:0,cut:{epoch:'test',count:entries.length}},async()=>{})
+ const check=async(entries,audit)=>noEffectRouterPacket(await proof(entries,audit),scope,{requireSteeredControlRead:true})
+ assert.equal(await check([...j.entries,ask(read),ok,next],[...j.audit,admitted]),'packet')
+ assert.equal(await check([...j.entries,ask(read),ok,next],j.audit),undefined)
+ assert.equal(await check([...j.entries,ask(read),ok],j.audit),undefined)
+ assert.equal(await check([...j.entries,ask(read,tool('change','resident_router_reply')),ok,next],[...j.audit,admitted]),undefined)
+ assert.equal(await check([...j.entries,ask(read),ok,next],[...j.audit,admitted,admitted]),undefined)
 })

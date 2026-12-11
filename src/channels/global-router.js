@@ -1,4 +1,4 @@
-import {failedRouterPacket,routerModelUnavailable,routerProviderUnavailable,noEffectRouterPacket,receiptedOtherSourceReplies,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
+import {createRouterRecoveryProof,failedRouterPacket,routerModelUnavailable,routerProviderUnavailable,noEffectRouterPacket,receiptedOtherSourceReplies,receiptedOtherTaskContinuation,settledSelfCheckPacket} from './router-held-proof.js'
 import {interruptedOutcomeRead} from './router-task-context.js'
 import {createHash} from 'node:crypto'
 import {setImmediate as yieldToHost} from 'node:timers/promises'
@@ -566,19 +566,25 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     return true
   }
 
+  const recoveryProof=createRouterRecoveryProof()
+  let releaseRecoveryHistory
   async function recoverModelFailures(){
     const choices=await query('router.held-review.next',{technicalModelRecovery:true})
     if(!choices.length)return
-    const native=await readRouterProof().catch(()=>null)
-    if(!native)return
+    releaseRecoveryHistory??=persistence.retainRouterHistoryIndex?.()
+    const proof=await (persistence.routerHistoryIndexToken?.()&&persistence.readRouterJournal
+      ? persistence.readRouterJournal(recoveryProof.cut).then(delta=>recoveryProof.append(delta,yieldToHost))
+      : readRouterProof().then(delta=>createRouterRecoveryProof().append(delta,yieldToHost))).catch(()=>null)
+    if(!proof)return
     let recovered=0
     for(const {id,conversationId,generation,packetId,previousPacketIds} of choices){
       if(recovered===ROUTER_PROCESSING_WINDOW||closed)break
       const scope={conversationId,generation,eventId:id,packetId}
-      const packets=[packetId,...previousPacketIds??[]]
-      if(!failedRouterPacket(native,scope,{includeAborted:true})
-        ||!packets.some(packetId=>failedRouterPacket(native,{...scope,packetId}))
-        ||!packets.every(packetId=>noEffectRouterPacket(native,{...scope,packetId})===packetId))continue
+      const packets=[...new Set([packetId,...previousPacketIds??[]])]
+      const failed=failedRouterPacket(proof,scope,{includeAborted:true})
+        &&packets.some(packetId=>failedRouterPacket(proof,{...scope,packetId}))
+      const steeredRead= !failed&&noEffectRouterPacket(proof,scope,{requireSteeredControlRead:true})===packetId
+      if(!failed&&!steeredRead||!packets.every(packetId=>noEffectRouterPacket(proof,{...scope,packetId})===packetId))continue
       try{ctx.get('channels').assertGroupTarget(conversationId)}catch{continue}
       const candidate=await query('router.held-review.next',{conversationId,eventId:id,technicalModelRecovery:true})
       if(!candidate)continue
@@ -1131,7 +1137,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       await opening?.catch(()=>{})
       const interruption=handle?.interrupt();void interruption?.catch(()=>{})
       await Promise.allSettled([runner,operator,heldOutcomeScan].filter(Boolean))
-      try{await interruption}finally{stopProviderObserver?.();await handle?.dispose()}
+      try{await interruption}finally{releaseRecoveryHistory?.();stopProviderObserver?.();await handle?.dispose()}
     })()},
   }
 }

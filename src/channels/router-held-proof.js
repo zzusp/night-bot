@@ -4,10 +4,60 @@ import {isGlobalRouter,residentActionName,residentActionArgs,residentLookupArgs}
 import {classifyPiFailure} from '../pi-provider-events.js'
 
 const readOnly=new Set([ROUTER_TOOL_SEARCH,'resident_task_query','resident_task_lookup_context','resident_source_query','resident_source_get','resident_inbox_query','resident_reply_query','resident_lookup','platform_task_query','platform_config_query','platform_schedule_list','communication_guidance_read','resident_self_check_tasks','resident_external_progress_readers','resident_external_progress_query'])
-const observationalCall=call=>(readOnly.has(call.name)||residentLookupArgs(call.name,call.arguments))&&residentLookupArgs(call.name,call.arguments)?.background===undefined
+const observationalCall=call=>{
+  const lookup=residentLookupArgs(call.name,call.arguments)
+  return (readOnly.has(call.name)||lookup)&&lookup?.background===undefined
+    &&(lookup?.batch===undefined||Array.isArray(lookup.batch)&&!lookup.batch.some(item=>item?.background!==undefined))
+}
+const businessInput=entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'
+
+export function createRouterRecoveryProof(){
+  let cut,inputs,receipts,active
+  return {
+    get cut(){return cut},
+    async append(delta,yieldToHost){
+      if(!cut||delta.offset!==cut.count||delta.cut?.epoch!==cut.epoch){
+        inputs=new Map();receipts=new Map();active=undefined
+      }
+      for(let i=0;i<delta.entries.length;i++){
+        const entry=delta.entries[i]
+        if(businessInput(entry)){
+          const source=entry.details?.source,id=entry.details?.packetId
+          if(active)active.next=entry
+          active=source?.kind==='conversation-router'&&id?{input:entry,source,entries:[]}:undefined
+          if(active){
+            if(!inputs.has(id))inputs.set(id,[])
+            inputs.get(id).push(active)
+          }
+        }else if(active)active.entries.push(entry)
+        if((i+1)%4096===0)await yieldToHost()
+      }
+      for(let i=0;i<delta.audit.length;i++){
+        const item=delta.audit[i]
+        if(item.domain==='admission'&&item.kind==='admitted'){
+          const id=item.payload?.id
+          receipts.set(id,receipts.has(id)?null:item.payload?.entryId)
+        }
+        if((i+1)%4096===0)await yieldToHost()
+      }
+      cut=delta.cut
+      return {header:delta.header,recoveryTurn({conversationId,generation,eventId,packetId}){
+        const matches=(inputs.get(packetId)??[]).filter(({source})=>source.conversationId===conversationId
+          &&source.generation===generation&&source.eventIds?.includes(eventId))
+        if(matches.length!==1||!receipts.has(packetId)||receipts.get(packetId)!==matches[0].input.id)return
+        const turn=matches[0]
+        const nextId=turn.next?.details?.packetId
+        return {id:packetId,eventIds:turn.source.eventIds,entries:turn.entries,
+          steered:Boolean(nextId&&receipts.has(nextId)&&receipts.get(nextId)===turn.next.id)}
+      }}
+    },
+  }
+}
+
 function committedRouterTurn(native,{conversationId,generation,eventId,packetId}){
+  if(native.recoveryTurn)return native.recoveryTurn({conversationId,generation,eventId,packetId})
   const entries=native.entries
-  const inputs=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'
+  const inputs=entries.filter(entry=>businessInput(entry)
     &&entry.details?.source?.kind==='conversation-router'&&entry.details.source.conversationId===conversationId
     &&entry.details.source.generation===generation&&entry.details.source.eventIds?.includes(eventId)
     &&(!packetId||entry.details.packetId===packetId))
@@ -18,7 +68,7 @@ function committedRouterTurn(native,{conversationId,generation,eventId,packetId}
   // Later channels can advance the shared journal; their calls cannot
   // establish anything about this exact admitted turn.
   const suffix=entries.slice(entries.indexOf(input)+1)
-  const end=suffix.findIndex(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input')
+  const end=suffix.findIndex(businessInput)
   return {id,eventIds:input.details.source.eventIds,entries:end<0?suffix:suffix.slice(0,end)}
 }
 export function routerProviderUnavailable(message){
@@ -36,10 +86,11 @@ export function failedRouterPacket(native,scope,{includeAborted=false}={}){
   return routerModelUnavailable(terminal?.message)||includeAborted&&terminal?.message.role==='assistant'&&terminal.message.stopReason==='aborted'
 }
 
-export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireInterrupted=false}={}){
+export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireInterrupted=false,requireSteeredControlRead=false}={}){
   const turn=committedRouterTurn(native,scope)
-  if(!turn)return
-  const calls=new Map(),seen=new Set()
+  if(!turn||requireSteeredControlRead&&!turn.steered)return
+  const calls=new Map(),controlReads=new Map(),seen=new Set()
+  let successfulControlRead=false
   const lastMessage=turn.entries.findLast(entry=>entry.type==='message'&&entry.message.role!=='system')
   if(requireInterrupted&&!(lastMessage?.message.role==='assistant'&&['error','aborted'].includes(lastMessage.message.stopReason)))return
   for(const entry of turn.entries){
@@ -52,8 +103,16 @@ export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireIn
         if(seen.has(call.id))return
         seen.add(call.id)
         if(!observationalCall(call))calls.set(call.id,{assistant:entry,call})
+        else if(call.name==='resident_delegate')controlReads.set(call.id,call.name)
       }
     }else if(message.role==='toolResult'){
+      const controlRead=controlReads.get(message.toolCallId)
+      if(controlRead){
+        if(message.toolName!==controlRead||message.isError!==false)return
+        controlReads.delete(message.toolCallId)
+        successfulControlRead=true
+        continue
+      }
       const pending=calls.get(message.toolCallId)
       if(pending||!readOnly.has(message.toolName)){
         // Pi uses the same name for other readers. Only a matching successful
@@ -71,7 +130,7 @@ export function noEffectRouterPacket(native,scope,{staleReminderTaskId,requireIn
       }
     }
   }
-  if(!calls.size)return turn.id
+  if(!calls.size&&!controlReads.size&&(!requireSteeredControlRead||successfulControlRead))return turn.id
 }
 
 // These tools synchronously return the durable action/outbox receipt or
