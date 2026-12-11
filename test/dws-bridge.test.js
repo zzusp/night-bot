@@ -1385,3 +1385,94 @@ test('identity deferral persistence failure is explicit and preserves the previo
   assert.ok(f.warnings.includes('CHANNEL_INGRESS_RECOVERY_PERSIST_FAILED'))
   assert.deepEqual(JSON.parse(await readFile(file,'utf8')),old)
 })
+
+test('same-PID DingTalk recovery reads once after reconnect and retries only the failed range',async()=>{
+  const lifecycle=new EventEmitter(),ranges=[],completed=[],deferred=[]
+  const first=Promise.withResolvers(),retry=Promise.withResolvers(),catchUp=Promise.withResolvers()
+  let live,health
+  const runtime={listGroups:()=>[{groupId:'room'}],onGroupSubscribed:()=>()=>{},onOutboxAppended:()=>()=>{}}
+  const adapter={
+    startGroupSubscription(_id,callback){live=callback;return {lifecycle,done:Promise.resolve(),stop(){}}},
+    async readGroupRange(_id,range){
+      ranges.push(range)
+      if(ranges.length===1){first.resolve();return {messages:[],complete:false}}
+      if(ranges.length===2)retry.resolve()
+      if(ranges.length===3)catchUp.resolve()
+      return {messages:[],complete:true}
+    },
+    async completeGroupRange(_id,cursor){completed.push(cursor)},
+    retryDeferredIngress(groupId){deferred.push(groupId)},
+    directVerifiedIngress:true,
+  }
+  const stop=startDwsBridge({runtime,adapter,logger:{warn(){}},humanPollIntervalMs:0,groupBackfillIntervalMs:0,
+    subscriptionHealthIntervalMs:0,groupRecoveryRetryMs:8,outboxRetryIntervalMs:0,onHealthChange:value=>{health=value}})
+  try{
+    await first.promise
+    const hold=setTimeout(()=>{},3000)
+    try{await retry.promise}finally{clearTimeout(hold)}
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(completed.length,1)
+    assert.equal(typeof live,'function')
+    lifecycle.emit('transport','connected')
+    lifecycle.emit('transport','reconnecting')
+    lifecycle.emit('transport','reconnecting')
+    assert.equal(health.groups[0].backfill.recoveryRequired,true)
+    assert.equal(ranges.length,2)
+    lifecycle.emit('transport','connected')
+    lifecycle.emit('transport','idle')
+    await catchUp.promise
+    await new Promise(resolve=>setTimeout(resolve,25))
+    assert.equal(ranges.length,3)
+    assert.equal(completed.length,2)
+    assert.equal(health.groups[0].backfill.recoveryRequired,undefined)
+    const before=deferred.length
+    await stop.retryDeferredIngress('room')
+    assert.equal(deferred.length,before+1)
+    assert.equal(ranges.length,3)
+  }finally{await stop()}
+})
+
+test('subscription watchdog touches only confirmed inactive or missing IDs on the same live bus',async()=>{
+  const streams=[],probes=[]
+  const stopped=Promise.withResolvers(),reconnected=Promise.withResolvers()
+  const runtime={listGroups:()=>[{groupId:'room'}],onGroupSubscribed:()=>()=>{},onOutboxAppended:()=>()=>{}}
+  const active=new Map([['known',{eventKey:'user_im_message_receive_group',status:'active'}]])
+  const statusSequence=[
+    undefined,new Error('status timed out'),
+    {busPid:88,subscriptions:new Map()},
+    {busPid:77,subscriptions:new Map([['known',{eventKey:'other',status:'deleted'}]])},
+    {busPid:77,subscriptions:new Map([['known',{eventKey:'user_im_message_receive_group',status:'unknown'}]])},
+    {busPid:77,subscriptions:active},
+    {busPid:77,subscriptions:new Map()},
+  ]
+  const adapter={
+    startGroupSubscription(){
+      const outcome=Promise.withResolvers(),index=streams.length
+      const stream={outcome,index,lifecycle:new EventEmitter(),
+        registration:{busPid:77,subscriptions:new Map([[index===0?'known':'replacement','user_im_message_receive_group']])},
+        done:outcome.promise,stop(){if(index===0)stopped.resolve();else outcome.resolve()}}
+      streams.push(stream)
+      if(index===1)reconnected.resolve()
+      return stream
+    },
+    async readGroupRange(){return {messages:[],complete:true}},
+    async readSubscriptionStatus(){
+      const i=probes.length
+      probes.push(i)
+      const result=statusSequence[i]
+      if(result instanceof Error)throw result
+      return result
+    },
+  }
+  const stop=startDwsBridge({runtime,adapter,logger:{warn(){}},humanPollIntervalMs:0,groupBackfillIntervalMs:0,outboxRetryIntervalMs:0,
+    subscriptionHealthIntervalMs:8,listenerReconnectBaseMs:0,listenerReconnectMaxMs:0})
+  const hold=setTimeout(()=>{},3000)
+  try{
+    await stopped.promise
+    assert.deepEqual(probes,[0,1,2,3,4,5,6])
+    assert.equal(streams.length,1)
+    streams[0].outcome.resolve()
+    await reconnected.promise
+    assert.equal(streams.length,2)
+  }finally{clearTimeout(hold);streams[0].outcome.resolve();await stop()}
+})

@@ -677,3 +677,47 @@ test('DWS edit updates its exact message with the full text and paired native me
   await assert.rejects(()=>adapter.editMessage({...edit,messageId:'other'}),/edit_unconfirmed/)
   assert.deepEqual(adapter.compileMessageRecall('old-msg'),['chat','+messages-recall','--msg-id','old-msg','--format','json','--yes','--profile','corp:user'])
 })
+
+test('DWS separates multi-stream readiness, observed transport, and server registration',async()=>{
+  let hooks,response
+  const runner={
+    spawn(_args,value){hooks=value;return {done:Promise.resolve(),terminate(){}}},
+    async run(args){
+      assert.deepEqual(args,['event','status','--status','all','--format','json','--timeout','8','--profile','fixture'])
+      return response
+    },
+  }
+  const adapter=createDwsAdapter({enabled:true,profile:'fixture',runner})
+  const stream=adapter.startPrivateSubscription('sender',()=>{},{recalls:true,reactions:true})
+  const transport=[]
+  stream.lifecycle.on('transport',state=>transport.push(state))
+  const subscriptions=[
+    ['msg-id','user_im_message_receive_user'],
+    ['recall-id','user_im_message_recall_o2o'],
+    ['reaction-id','user_im_message_reaction_o2o'],
+  ]
+  for(const [id,key] of subscriptions)hooks.onStderrLine('[event] subscription event_key='+key+' subscribe_id='+id)
+  hooks.onStderrLine('[event] ready event_count=3 bus_pid=77')
+  await stream.ready
+  assert.deepEqual(stream.registration,{busPid:77,subscriptions:new Map(subscriptions)})
+  hooks.onStderrLine('[event] transport {"state":"connecting","source":"inferred","reconnect_count":0}')
+  hooks.onStderrLine('[event] transport malformed')
+  hooks.onStderrLine('[event] transport {"observed":true,"state":"reconnecting","source":"sdk","reconnect_count":1}')
+  hooks.onStderrLine('[event] transport {"observed":true,"state":"connected","source":"sdk","reconnect_count":0}')
+  assert.deepEqual(transport,['reconnecting','connected'])
+  const identity={identity_hash:'hash',source_id:'open'}
+  const report={identity,bus:{live:{bus:{pid:77,...identity}}},subscriptions:[
+    {subscribe_id:'msg-id',event_key:subscriptions[0][1],source_id:'open',status:'active'},
+    {subscribe_id:'recall-id',event_key:subscriptions[1][1],source_id:'open',status:'deleted'},
+  ]}
+  response={exitCode:0,stdout:JSON.stringify(report)}
+  assert.deepEqual(await adapter.readSubscriptionStatus(),{busPid:77,subscriptions:new Map([
+    ['msg-id',{eventKey:subscriptions[0][1],status:'active'}],
+    ['recall-id',{eventKey:subscriptions[1][1],status:'deleted'}],
+  ])})
+  for(const bad of [{...report,bus:{}},{...report,subscriptions:null},{...report,partial:true},
+    {...report,bus:{live:{bus:{pid:77,...identity,identity_hash:'other'}}}}]){
+    response={exitCode:0,stdout:JSON.stringify(bad)}
+    assert.equal(await adapter.readSubscriptionStatus(),undefined)
+  }
+})
