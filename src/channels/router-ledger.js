@@ -1597,8 +1597,9 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     return all('dynamic_router_inbox',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.state')='pending' AND json_extract(body,'$.kind') IN ('task.completed','task.inspection')",[task.taskId,scope])
       .filter(row=>{const event=row.taskEventId&&readEvent(row.taskEventId);return event&&outcomeBinding(task,event,scope)})
   }
-  function claimedInterruptedReopen(task,wake){
-    return task.drained===true&&!task.recovering&&wake.kind==='task.reopen'&&wake.state==='claimed'
+  function claimedInterruptedContinuation(task,wake){
+    return task.drained===true&&!task.recovering&&wake.state==='claimed'
+      &&(wake.kind==='task.reopen'||wake.kind==='task.control'&&!!wake.payload?.routerContinuation)
       &&wake.leaseEpoch===task.leaseEpoch
       &&(interruptionIsCurrent(task)||inspectionHoldsExecution(task)&&task.inspection.reason==='host-restart')
   }
@@ -1660,7 +1661,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const missingPrerequisitePlan=task.status==='active'&&pendingPrerequisite&&(!step||follow.nextStep.waitKind!=='prerequisite')
     if(!missingPrerequisitePlan&&!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(!missingPrerequisitePlan&&all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
-      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
+      .some(wake=>!claimedInterruptedContinuation(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
     let unavailablePrerequisite
     for(const edge of dependencies){
       if(edge.state!=='pending')continue
@@ -2440,11 +2441,12 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const reopening=!incident&&a.kind==='reopen'&&a.sameGoal===true&&task.status==='completed'
           &&task.control==='active'&&task.drained&&!!task.completion&&!taskGoalDelivered(task)
         if(!(reopening||a.kind==='resume'&&selfCheckIdleCandidate(task))||!dependenciesReady(task)||blockers(task.taskId).operations.length
-          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!postCompletionArrangementWake(task,wake)&&!(stateGap&&(claimedInterruptedReopen(task,wake)||unreadPeerInput(task,wake)))||((task.lastDecision?.at??'')<=wake.createdAt
+          ||!incident&&pendingWakes.some(wake=>wake.state!=='acked'&&!postCompletionArrangementWake(task,wake)&&!(stateGap&&(claimedInterruptedContinuation(task,wake)||unreadPeerInput(task,wake)))||((task.lastDecision?.at??'')<=wake.createdAt
             &&wake.kind==='task.peer.park-permit'&&wake.payload?.senderLease===task.leaseEpoch&&!peerGapMatches))
           ||taskMilestonePending(task,id=>read('notifications',id,true)))fail('ROUTER_TASK_RESUME_NOT_QUIESCENT')
         const inspected=incident||inspectionHoldsExecution(task)
         const continuation=optionalContinuation(a.continuation,event.id)
+        const superseded=stateGap&&continuation?pendingWakes.filter(wake=>wake.kind==='task.control'&&claimedInterruptedContinuation(task,wake)):[]
         const args={taskId:task.taskId,expectedRequirementRevision:a.expectedRequirementRevision,expectedControlRevision:a.expectedControlRevision,operationId:a.operationId,
           ...continuation?{routerContinuation:continuation}:{}}
         if(external){
@@ -2477,6 +2479,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
         const {result:{wakeId}}=reduce('task.wake',{taskId:task.taskId,kind:'router.self-check.resume',
           ...(inspected||continuation?{payload:{...inspected?{inspectionKey:task.inspection.key}:{},
             ...continuation?{routerContinuation:continuation,requirementRevision:task.requirementRevision,controlRevision:task.controlRevision,contextRevision:task.contextRevision??0}:{}}}:{})},commandId)
+        for(const wake of superseded)put('dynamic_wakes',{...wake,state:'acked',ackedAt:new Date().toISOString(),supersededBy:wakeId})
         saveTask(task)
         recordEventInput(event,task,a.operationId,wakeId)
         return receipt.record(changed({task,wakeId}))
