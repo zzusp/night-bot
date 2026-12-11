@@ -10,7 +10,7 @@ import {piJournalFilename} from '../runtime/pi-journal.js'
 
 export const taskSubagentToolName='task_subagent'
 const toolNames=new Set(['read','read_window','read_image','find','grep'])
-const maxActive=3,maxPerRun=12,maxMs=90_000,maxSummary=2400
+const maxActive=16,maxPerRun=500,stallMs=600_000,maxSummary=2400
 const text=(length)=>({type:'string',minLength:1,maxLength:length})
 const handleIds={type:'array',items:text(64),minItems:1,maxItems:maxPerRun}
 const description='Delegate independent read-only work inside this task: run waits for a batch, start returns IDs immediately, wait joins those IDs once when needed. Submit one batch of independent assignments; queued helpers start as slots free. A helper can only read and search within this task workspace; it cannot run commands, use network or API tools, or inherit earlier messages. Before delegating verification, give the helper the relevant readable task-local paths or enough evidence in its assignment. Keep steps that require other tools or unavailable sources with the execution owner. Do not delegate short direct checks, dependent work, writes, or final delivery.'
@@ -24,6 +24,27 @@ function waitWithSignal(value,signal){
  signal.addEventListener('abort',stop,{once:true})
  return Promise.race([value,promise]).finally(()=>signal.removeEventListener('abort',stop))
 }
+function watchForStall(){
+ const controller=new AbortController(),tools=new Set()
+ let timer
+ const refresh=()=>{
+  if(tools.size){clearTimeout(timer);timer=undefined;return}
+  if(controller.signal.aborted)return
+  if(timer)timer.refresh()
+  else timer=setTimeout(()=>controller.abort(error('TASK_SUBAGENT_STALLED')),stallMs).unref()
+ }
+ refresh()
+ return {
+  signal:controller.signal,
+  observe(event){
+   if(event.type==='tool_execution_start'){tools.add(event.toolCallId);refresh()}
+   else if(event.type==='tool_execution_end'){tools.delete(event.toolCallId);refresh()}
+   else if(event.type==='message_update'&&event.message?.role==='assistant'&&
+    ['text_delta','thinking_delta','toolcall_delta'].includes(event.assistantMessageEvent?.type))refresh()
+  },
+  close(){clearTimeout(timer)},
+ }
+}
 
 /** Pi owns every child transcript and turn. This registry contains only live,
  * execution-round-local handles; interrupted research is never auto-replayed. */
@@ -34,8 +55,8 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
  const parentSignal=AbortSignal.any([signal,parent.lifecycle.signal,open.signal])
  const current=()=>!parentSignal.aborted&&parent.lifecycle.isLive()
  async function run(job,assignment,callerSignal,assignmentCurrent){
-  const timeout=AbortSignal.timeout(maxMs)
-  const signal=AbortSignal.any([parentSignal,timeout,...callerSignal?[callerSignal]:[]])
+  const stall=watchForStall()
+  const signal=AbortSignal.any([parentSignal,stall.signal,...callerSignal?[callerSignal]:[]])
   const live=async()=>current()&&await assignmentCurrent()
   const check=async()=>{signal.throwIfAborted();if(!await live())throw error('TASK_SUBAGENT_STALE')}
   const packet={id:'task-subagent:'+job.id,source:{kind:'task-subagent'},content:[{type:'text',text:JSON.stringify({kind:'task-subagent',...assignment})}]}
@@ -69,7 +90,10 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
     },
    })
    signal.addEventListener('abort',abort,{once:true})
-   unsubscribe=handle.session.subscribe(event=>{if(event.type==='agent_start'&&signal.aborted)abort()})
+   unsubscribe=handle.session.subscribe(event=>{
+    stall.observe(event)
+    if(event.type==='agent_start'&&signal.aborted)abort()
+   })
    await check()
    await handle.agent.input.enqueue(packet)
    await check()
@@ -82,8 +106,10 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
    return {id:job.id,state:'completed',summary:summary.slice(0,maxSummary),...summary.length>maxSummary?{truncated:true}:{}}
   }catch(cause){
    if(cause?.cleanupFailure){mustKeep=true;drainFailure??=cause.cleanupFailure}
-   return {id:job.id,state:timeout.aborted?'timed-out':signal.aborted?'cancelled':'failed',...signal.aborted?{}:{code:'TASK_SUBAGENT_FAILED'}}
+   const stalled=stall.signal.aborted&&signal.reason===stall.signal.reason
+   return {id:job.id,state:stalled?'timed-out':signal.aborted?'cancelled':'failed',...stalled?{code:'TASK_SUBAGENT_STALLED'}:signal.aborted?{}:{code:'TASK_SUBAGENT_FAILED'}}
   }finally{
+   stall.close()
    signal.removeEventListener('abort',abort);unsubscribe?.()
    try{await abortRun;await handle?.dispose()}catch(cause){mustKeep=true;drainFailure??=cause}
    if(directory&&!mustKeep){
@@ -108,7 +134,7 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
   jobs.set(job.id,job);pending.push({job,assignment,signal,assignmentCurrent:input.current,resolve})
   return job
  }
- const tool={name:taskSubagentToolName,description,timeoutMs:Math.ceil(maxPerRun/maxActive)*maxMs+15_000,isConcurrencySafe:()=>true,
+ const tool={name:taskSubagentToolName,description,isConcurrencySafe:()=>true,
   parameters:{type:'object',additionalProperties:false,required:['action'],properties:{
    action:{type:'string',enum:['run','start','wait']},
    assignments:{type:'array',minItems:1,maxItems:maxPerRun,items:{type:'object',additionalProperties:false,required:['goal'],properties:{goal:text(1200),context:{type:'string',maxLength:2600}}}},
