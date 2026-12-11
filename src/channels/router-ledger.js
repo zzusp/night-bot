@@ -602,8 +602,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
   function recentLookupWork(lookup,taskId){
     if(lookup?.selfCheckEventId||lookup?.arrangement||lookup?.historyCursor||!lookup?.taskIds?.includes(taskId)
       ||!currentMaterialSource(lookup.conversationId,lookup.sourceId,lookup.messageVersion))return null
+    return recentTaskWork(taskId,lookup.conversationId)
+  }
+  function recentTaskWork(taskId,conversationId,includeEvidence=false){
     const task=read('tasks',taskId,true)
-    if(!canProjectLookupTask(task,lookup.conversationId))return null
+    if(!canProjectLookupTask(task,conversationId))return null
     const prior=db.prepare(`SELECT body FROM dynamic_task_events
       WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.kind')='task.completed'
       AND json_extract(body,'$.runSequence')<=?
@@ -611,11 +614,14 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const event=prior&&JSON.parse(prior.body),summary=event?.result?.summary
     if(!Number.isSafeInteger(event?.runSequence)||event.runSequence<1||typeof event.recordedAt!=='string'
       ||!Number.isFinite(Date.parse(event.recordedAt))||typeof summary!=='string'||!summary.trim()||containsSecret(summary))return null
+    const evidence=includeEvidence&&Array.isArray(event.result.evidence)
+      ?event.result.evidence.filter(item=>typeof item==='string'&&item.trim()&&!containsSecret(item)).slice(0,2).map(item=>item.slice(0,240)):[]
     return {taskId,runSequence:event.runSequence,recordedAt:event.recordedAt,currentRunSequence:task.runSequence??0,
       ...typeof task.drained==='boolean'?{currentExecutionDrained:task.drained}:{},
       relation:task.status==='completed'&&task.completion?.commandId===event.commandId?'current-completion':'earlier-completion',
       sameRequirement:event.requirementRevision===task.requirementRevision,
-      ...['complete','blocked','wait','continue'].includes(event.result.action)?{action:event.result.action}:{},summary:summary.trim().slice(0,320)}
+      ...['complete','blocked','wait','continue'].includes(event.result.action)?{action:event.result.action}:{},summary:summary.trim().slice(0,320),
+      ...evidence.length?{evidence}:{}}
   }
   function projectedLookup(row){
     const result=row.lookupResult
@@ -4210,6 +4216,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const last=found[limit-1]
       return {tasks,nextCursor:found.length>limit?{eventId:event.id,occurrence:last.occurrence,sourceId:last.sourceKey,taskId:last.taskKey}:null}
     }
+    if(q.kind==='router.task-recorded-work')return recentTaskWork(required(q.taskId),required(q.conversationId),true)
     if(q.kind==='router.lookup.recorded-work'){
       const row=read('router_actions',required(q.lookupId),true),lookup=row?.result?.lookup
       if(row?.conversationId!==q.conversationId||lookup?.state!=='pending')fail('ROUTER_LOOKUP_SCOPE')
