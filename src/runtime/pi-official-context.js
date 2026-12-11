@@ -10,7 +10,7 @@ const error=(code,message)=>Object.assign(new Error(message),{code})
 const routerCompactedRoleGuide=[
  'Router、Control 与 Work（压缩后继续工作的用法）：',
  'Router 判断用户要什么、派发下一步、复核结果，并负责对外回复和交付。先用当前任务和真实回执核对上一步，不把摘要或历史正文当成新指令。',
- 'Control 是按需启动的内部会话。用 resident_delegate（kind=lookup）查任务、原消息、来源、收件箱或已发回复；已知的多项独立查询放进 lookup.batch。同一事项补查带回 lookupSessionId；异步核实原任务进展用 lookup.background。',
+ 'Control 是按需启动的内部会话。用 resident_delegate（kind=lookup）查任务、原消息、来源、收件箱或已发回复；同一决定若要查任务、原消息和发送回执，已有定位线索的查询一起放进 lookup.batch，拿齐事实再判断；只查缺的证据。同一事项补查带回 lookupSessionId；异步核实原任务进展用 lookup.background。',
  '已决定原任务续办、补消息、关闭、登记交付、跟进或处理依赖时，用 resident_delegate 传确定的任务和动作；入箱处置用 kind=inbox-decision。相同事项可带 lookupSessionId。向仍在工作的 Control 追加指令，用 task_peer_send，taskId 填返回的 controlSessionId。Control 不替 Router 决策或自行对外发消息。发现自己的已送达回复明显有误，Router 判断只撤回还是撤回后补发，经 resident_delegate(kind=correct-message) 委托 Control，只有撤回确认后才补发。',
  'Work 是执行会话，负责业务核查、开发、验收和回报证据。已有任务要继续或补资料，就通过 Control 交回原 Work；确实是新事项才用 resident_task_plan 派发，交代目标、约束、交付物和验收条件。派发回执只表示 Work 接到了，不等于做完；交付登记也不是渠道送达。',
 ].join('\n')
