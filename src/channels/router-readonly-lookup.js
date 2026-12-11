@@ -15,6 +15,7 @@ import {arrangementDays} from './router-arrangement-history.js'
 import {currentTaskClaim} from './router-task-view.js'
 
 const MODEL_INPUT_BYTES=16*1024
+const MODEL_PAGE_CONCURRENCY=3
 export {LOOKUP_TIMEOUT_MS} from './router-lookup-constants.js'
 import {LOOKUP_TIMEOUT_MS,lookupLinkEvidence,lookupTaskReadable} from './router-lookup-constants.js'
 const answerSchema=z.strictObject({summary:z.string().min(1).max(700),limitations:z.array(z.string().max(160)).max(2)})
@@ -248,18 +249,31 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
    limitations.add('本次有执行详情未汇总，仅确认相应任务的账本记录。')
    return code
   }
-  for(const page of pages){
-   try{
-    const result=await infer(describe(page),signal,lookupFocus?focusedPrompt:prompt)
-    summaries.push(result.summary)
-    for(const limitation of result.limitations)limitations.add(limitation)
-   }catch(error){
-    signal.throwIfAborted()
-    const code=summaryFailure(error)
-    if(code==='POLICY_REFUSAL')break
-    if(providerUnavailableCode(code)){summaries.splice(0,summaries.length,ledgerSummary(tasks).slice(0,4000));break}
-    summaries.push(ledgerSummary(page).slice(0,700))
-    if(page.length>1)limitations.add('个别任务的账本详情可能未在摘要中展开。')
+  for(let offset=0;offset<pages.length;offset+=MODEL_PAGE_CONCURRENCY){
+   const batch=pages.slice(offset,offset+MODEL_PAGE_CONCURRENCY),stop=new AbortController()
+   const branchSignal=AbortSignal.any([signal,stop.signal])
+   const reports=await Promise.all(batch.map(async page=>{
+    try{return {result:await infer(describe(page),branchSignal,lookupFocus?focusedPrompt:prompt)}}
+    catch(error){if(error?.code==='POLICY_REFUSAL')stop.abort(error);return {error}}
+   }))
+   signal.throwIfAborted()
+   if(stop.signal.aborted){summaryFailure(stop.signal.reason);break}
+   const unavailable=reports.find(({error})=>providerUnavailableCode(error?.code))
+   if(unavailable){
+    summaryFailure(unavailable.error)
+    summaries.splice(0,summaries.length,ledgerSummary(tasks).slice(0,4000))
+    break
+   }
+   for(const [index,{result,error}] of reports.entries()){
+    if(result){
+     summaries.push(result.summary)
+     for(const limitation of result.limitations)limitations.add(limitation)
+    }else{
+     summaryFailure(error)
+     const page=batch[index]
+     summaries.push(ledgerSummary(page).slice(0,700))
+     if(page.length>1)limitations.add('个别任务的账本详情可能未在摘要中展开。')
+    }
    }
   }
   const policyLimited=()=>({summary:'本次未能核实执行详情。',limitations:[],snapshots,diagnostics})
