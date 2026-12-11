@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS dynamic_task_progress_followup(
 
 // Persist addresses and evidence, not business decisions. All timing and
 // disposition inputs originate with the Router; no provider runs on a clock.
-export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,reviewEvidenceKey,assistanceReceiptValid,assistanceIntentValid,deliveryWindow=()=>({}),dueTaskForRound}){
+export function createExternalProgressLedger({db,changed,conversationOf,taskFor,viewTask,enqueue,reviewEvidenceKey,assistanceReceiptValid,assistanceIntentValid,hasBoundPrerequisite,deliveryWindow=()=>({}),dueTaskForRound}){
  const read=id=>{const row=db.prepare('SELECT body FROM dynamic_external_progress WHERE id=?').get(id);return row&&JSON.parse(row.body)}
  const save=w=>db.prepare(`INSERT INTO dynamic_external_progress(id,scope,due,flight,read_key,body) VALUES (?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET due=excluded.due,flight=excluded.flight,read_key=excluded.read_key,body=excluded.body`).run(w.id,w.conversationId,w.nextAt,w.flight?.id??null,group(w),JSON.stringify(w))
@@ -105,11 +105,15 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
    if(!body)return
    const {reminderSent,operatorCheck,...follow}=JSON.parse(body)
    if(follow.conversationId!==scope)return
+   const current=sameVersion(follow.taskVersion,version(task))
+   const retainedPrerequisite=!current&&follow.nextStep?.waitKind==='prerequisite'&&follow.taskVersion.length===3
+     &&follow.taskVersion[0]===task.requirementRevision&&follow.taskVersion[1]===task.controlRevision
+     &&Number.isSafeInteger(follow.taskVersion[2])&&follow.taskVersion[2]<(task.contextRevision??0)&&hasBoundPrerequisite(task,scope)
    return {...follow,
      nextAt:follow.taskVersion[0]===task.requirementRevision?follow.nextAt:undefined,
-     nextStep:(openTask(task)||task.control==='paused'&&openTask({...task,control:'active'}))&&!task.completion?.internalSettledAt&&sameVersion(follow.taskVersion,version(task))?follow.nextStep:undefined,
+     nextStep:(openTask(task)||task.control==='paused'&&openTask({...task,control:'active'}))&&!task.completion?.internalSettledAt&&(current||retainedPrerequisite)?follow.nextStep:undefined,
      collaborators:follow.taskGoal===progressGoalKey(task)?follow.collaborators:undefined,
-     investigation:sameVersion(follow.taskVersion,version(task))?follow.investigation:undefined,
+     investigation:current?follow.investigation:undefined,
      deliveryAt:follow.deliveryRequirement===task.requirementRevision?follow.deliveryAt:undefined}
  }
  const setFollowUp=(taskId,record)=>db.prepare(`INSERT INTO dynamic_task_progress_followup(task_id,body) VALUES (?,?)
@@ -151,8 +155,8 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
  return {
   followUp,
   clearPrerequisiteFollowUp(task,scope){
-   const prior=followUp(task,scope)
-   if(prior?.nextStep?.waitKind==='prerequisite')setFollowUp(task.taskId,{...prior,nextStep:undefined,continuationStep:undefined})
+   db.prepare("UPDATE dynamic_task_progress_followup SET body=json_remove(body,'$.nextStep','$.continuationStep','$.reminderSent') WHERE task_id=? AND json_extract(body,'$.conversationId')=? AND json_extract(body,'$.nextStep.waitKind')='prerequisite'")
+     .run(task.taskId,scope)
   },
   normalizeNextStep:nextStepRecord,
   reminderMetadata(taskId,savedBody){
