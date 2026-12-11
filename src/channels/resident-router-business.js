@@ -30,6 +30,13 @@ import {isDeepStrictEqual} from 'node:util'
 import {peerRoles} from '../tasks/peer-work.js'
 import {scopeOf} from '../native-scope.js'
 
+function routerTeamSummary({members,feedback,...snapshot},{includeFeedback=false}={}){
+  return {...snapshot,members:members.map(({taskId,role,reportsFinal,status,control,drained,failed,blocked,pendingFeedback,result})=>({
+    taskId,role,reportsFinal,status,control,drained,failed,blocked,pendingFeedback,
+    ...result?{result:{...result.action===undefined?{}:{action:result.action},...result.workConclusion===undefined?{}:{workConclusion:result.workConclusion},summary:result.summary.slice(0,320)}}:{}
+  })),feedbackCount:feedback.length,...includeFeedback?{feedback:feedback.map(({from,to,state})=>({from,to,state}))}:{}}
+}
+
 const fail=code=>{throw Object.assign(new Error(code),{code})}
 const refusedRead=code=>{throw reportToolEffect(Object.assign(new Error(code),{code}),'not-executed')}
 // Router checks omitted history before it decides to notify; the Host does not gate sends on read receipts.
@@ -395,7 +402,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       sameRolePeers:await query('task.peer.list',{taskId:event.taskId,role:event.taskEvent.request.role}),
     }))
     const teamOutcomes=(await mapIndependentReads(outcomes.filter(({event})=>event.kind==='task.completed'&&!isAchievedWorkOutcome(event)),concurrency,
-      ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(Boolean)
+      ({task,event})=>query('router.team-outcome',{conversationId,taskId:task.taskId,eventId:event.id}))).filter(team=>team?.members?.length).map(team=>routerTeamSummary(team,{includeFeedback:true}))
     if(events.length===1&&events[0].outcomeGapReview)
       return currentContextPolicy+'\n'+JSON.stringify({...context,...taskOutcomeReplies.length?{taskOutcomeReplies,taskOutcomeQuestions}:{}})
     const outcomesAdmitted=events.filter(event=>event.state==='pending'&&!event.deliveryHold).map(event=>event.taskEvent)
@@ -409,7 +416,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       +(events.some(event=>event.kind==='task.completed'&&!isAchievedWorkOutcome(event.taskEvent)&&event.state==='pending'&&!event.deliveryHold&&!event.schedule&&context.completionContexts.some(({completion})=>completion?.status==='current'&&completion.eventId===event.taskEventId))?'\n'+ordinaryCompletionRule:'')
       +(context.completionContexts.some(({completion})=>completion?.status==='current'&&completion.reviewReturnStreak>=2)?'\n'+stalledReviewRule:'')
       +(reusableOutcomes.length?'\n根据 reusableOutcomes 和上下文决定这一个事项要回哪些原提问、分别怎么回。按各来源的提问和受众分别决定是否回复，不因同一人跨渠道发过消息就跳过某个来源，也不向同一来源重发已送达的回报。相关但目标不同的事项独立交付，即使发起人相同。选原渠道时照常用 resident_router_reply；不回原渠道就在 sharedOutcomes 明确 replyOriginal=false。给其他来源的每条回复在 sharedOutcomes 单独填对应 audienceId 和正文；确定不需要回复的放进 skipAudienceIds；省略代表还没决定，不会代替你设为不回复。不照搬另一渠道的消息或材料。':'')
-      +(teamOutcomes.length?'\n团队验收：核对同组结果、失败和反馈，入队或恢复动作不等于已核实。needsReview=true 时，最终回报带当前 teamReview.snapshotId，不写进用户正文。':'')
+      +(teamOutcomes.length?'\n团队验收：核对同组结果、失败和反馈；需要成员证据或反馈正文时，用 '+taskReadName+' 查同一 taskId，传 detail=team-details。入队或恢复动作不等于已核实。needsReview=true 时，最终回报带当前 teamReview.snapshotId，不写进用户正文。':'')
       +(outcomes.length?'\n由 Router 决定续办、另派、等候或回复，不依赖后台审核。确需独立复核时，可用 resident_task_outcome_review 交给异步会话；接纳后不等结果。已有 outcomeAssessment 仅供参考，审核不可用时仍由你处理。明确不回原提问时，结清可传 noReplyOutcomeEventIds；不要重复已送达的内容。发送返回证据已过期时，先核对当前任务和送达回执，再决定是否重试；不要结清成已送达。':'')
 
   }})
@@ -638,7 +645,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         return result
       }},
     ...!discussLookup?[taskLookupAsync]:[],
-    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 '+backgroundLookupName+' 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查原发起人的任务，包含已关闭等历史状态；detail=full按taskId查完整单项；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,detail:{enum:['summary','full','index','handoff','outcome-sources']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
+    {name:'resident_task_query',isConcurrencySafe:()=>true,description:'用于安排、接续、核对依赖和交付。普通渠道交办已确定 taskId 时，常驻 Router 可按原任务跨会话内部读取，不改变执行、回复和发送权限。渠道进度追问由 Router 先确认目标，再用 '+backgroundLookupName+' 查进度；认证 Web 操作者批次只能用本会话内允许的只读工具，可用此工具回答当前任务状态，不启动业务任务或向渠道外发。detail=handoff按taskId读取原要求及依赖；detail=index读取任务索引；定时跟进时每页最多25项，使用nextOffset续查原发起人的任务，包含已关闭等历史状态；detail=full按taskId查完整单项和团队摘要；detail=team-details按taskId查团队明细；前置任务有待评估依赖时，dependencyCompletion 返回当前完成事件及可原样提交的证据引用。detail=outcome-sources 用当前结果的 outcomeEventId 分页查看同目标补充的原文预览和引用；自检时改传本轮 selfCheckEventId 和 taskId，不填 outcomeEventId；第一页含原交办 original。页内可见的完整原文用 resident_source_get。',parameters:{type:'object',additionalProperties:false,properties:{taskId:string,outcomeEventId:string,selfCheckEventId:string,teamMemberTaskId:{...string,description:'detail=team-details：填写成员 ID 读取该成员结果及证据；省略则用 offset、limit 分页读取已记录的团队反馈摘录。'},detail:{enum:['summary','full','index','handoff','outcome-sources','team-details'],description:'full 返回完整单项及团队摘要；team-details 按 taskId 读取团队证据或反馈。'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}},execute:async(args,exec)=>{
       const unavailable=()=>{throw reportToolEffect(routerPreexecutionFailure('ROUTER_TASK_FORBIDDEN','未读取任务。请核对任务 ID，或回原交办会话查询；处理定时通知时，使用回执绑定的任务。'),'not-executed')}
       if(args.detail==='progress'||args.sourceId!==undefined||args.messageVersion!==undefined||args.cursor!==undefined)fail('ROUTER_PROGRESS_DELEGATE_REQUIRED')
       if(args.detail==='outcome-sources'){
@@ -680,6 +687,16 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
             unavailable()
         }
         if(args.detail==='handoff'){const result=await routerTaskContext(query,targetScope,args.taskId);await current(exec);if(result.status!=='ready')unavailable();return result}
+
+        if(args.detail==='team-details'){
+          const team=await query('router.team-outcome',{conversationId:targetScope,taskId:task.taskId})
+          await current(exec)
+          if(!team?.members?.length)return {team:null}
+          const {eventId,snapshotId}=team
+          if(args.teamMemberTaskId)return {eventId,snapshotId,member:team.members.find(row=>row.taskId===args.teamMemberTaskId)??null}
+          const offset=args.offset??0,limit=Math.min(args.limit??10,20)
+          return {eventId,snapshotId,feedback:team.feedback.slice(offset,offset+limit),nextOffset:offset+limit<team.feedback.length?offset+limit:null}
+        }
         const dependencyRead=await query('router.dependencies',{conversationId:targetScope,taskId:args.taskId,...args.detail==='full'?{includeCompletionEvidence:true}:{}})
         const dependencies=Array.isArray(dependencyRead)?dependencyRead:dependencyRead.dependencies
         const timing=externalProgress?await query('router.external-progress.timing',{conversationId:targetScope,taskId:args.taskId}):undefined
@@ -690,9 +707,9 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
         const reportedFiles=await query('task.reported-delivery-files',{taskId:task.taskId,conversationId:targetScope,requirementRevision:task.requirementRevision})
         const reportedFileHistory=reportedFiles.filter(file=>file.requirementRevision<task.requirementRevision)
         await current(exec)
-        return {task:pendingReview?{...task,pendingReview:true}:task,dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?{team}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
+        return {task:pendingReview?{...task,pendingReview:true}:task,dependencies,...dependencyRead.dependencyCompletion?{dependencyCompletion:dependencyRead.dependencyCompletion}:{},...timing?{timing}:{},...internalWorkReceipt?{internalWorkReceipt}:{},...team?.members?.length?{team:routerTeamSummary(team)}:{},...reportedFileHistory.length?{reportedFileHistory}:{}}
       }
-      if(['full','handoff'].includes(args.detail))fail('ROUTER_TASK_DETAIL_REQUIRES_ID')
+      if(['full','handoff','team-details'].includes(args.detail))fail('ROUTER_TASK_DETAIL_REQUIRES_ID')
       const tasks=await query('router.work-list',{conversationId}),offset=args.offset??0,limit=args.limit??10
       await current(exec)
       if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)fail('ROUTER_TASK_PAGE_INVALID')
@@ -1040,7 +1057,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
   const lookup=publicTools.find(tool=>tool.name==='resident_lookup')
   let batchLookupFields
   if(controlOperations.size){
-    lookup.description+=' Use only taskRecord for an exact task read: summary, full (including dependencyCompletion), index, handoff or outcome-sources (provide outcomeEventId, or selfCheckEventId with taskId; continue with nextOffset). It returns authoritative ledger records, not a model summary.'
+    lookup.description+=' Use only taskRecord for an exact task read: summary, full (including dependencyCompletion), index, handoff, team-details (member evidence or paged feedback) or outcome-sources (provide outcomeEventId, or selfCheckEventId with taskId; continue with nextOffset). It returns authoritative ledger records, not a model summary.'
     lookup.description+=' Use only taskSearch for paged candidate tasks or past lookup receipts, sourceHistory to page current-channel history, or sourceRecord for the exact stored source and its attachments, version and task links. These records keep their original read scope.'
     for(const [field,name]of Object.entries(controlLookupFields))lookup.parameters.properties[field]=controlOperations.get(name).parameters
     const delegate=publicTools.find(tool=>tool.name==='resident_delegate')
@@ -1049,7 +1066,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     delegate.parameters.required=['kind']
     delegate.parameters.properties.lookup={type:'object',additionalProperties:false,properties:{...lookupFields,batch:{type:'array',minItems:1,maxItems:8,items:{type:'object',additionalProperties:false,properties:batchLookupFields}}}}
     delegate.isConcurrencySafe=args=>args?.kind==='lookup'&&args.lookup?.background===undefined
-    delegate.description+=' For read-only evidence use kind=lookup and lookup: taskRecord for exact task facts, taskSearch for candidate tasks, sourceRecord/sourceHistory for originals, inbox for received messages or reply for sent receipts. When one decision needs multiple independent facts and their IDs or filters are already known, get them in one lookup.batch (one selector per item), rather than calling Control again for each fact. Example: {"kind":"lookup","lookup":{"batch":[{"taskRecord":{"taskId":"<taskId>"}},{"sourceRecord":{"sourceId":"<sourceId>"}},{"reply":{"sourceId":"<sourceId>"}}]}}. Include only the reads you need. Results stay in order; a missing result does not stop the others. If a later read needs an ID returned by the first, resolve that dependency before querying it. Use lookup.background only for an asynchronous source-bound progress or arrangement question, not in batch. Give a taskId for Work actions, not for lookup. Use task_peer_send only to add a follow-up to the same active Control session.'
+    delegate.description+=' For read-only evidence use kind=lookup and lookup: taskRecord for exact task facts (team-details for on-demand evidence or feedback), taskSearch for candidate tasks, sourceRecord/sourceHistory for originals, inbox for received messages or reply for sent receipts. When one decision needs multiple independent facts and their IDs or filters are already known, get them in one lookup.batch (one selector per item), rather than calling Control again for each fact. Example: {"kind":"lookup","lookup":{"batch":[{"taskRecord":{"taskId":"<taskId>"}},{"sourceRecord":{"sourceId":"<sourceId>"}},{"reply":{"sourceId":"<sourceId>"}}]}}. Include only the reads you need. Results stay in order; a missing result does not stop the others. If a later read needs an ID returned by the first, resolve that dependency before querying it. Use lookup.background only for an asynchronous source-bound progress or arrangement question, not in batch. Give a taskId for Work actions, not for lookup. Use task_peer_send only to add a follow-up to the same active Control session.'
     const {kind:actionKinds,taskId:_taskId,...scopedFields}=controlOperations.get('resident_task_action').parameters.properties
     delegate.parameters.properties.kind.enum=[...new Set([...delegate.parameters.properties.kind.enum,...actionKinds.enum,'lookup'])]
     delegate.parameters.properties.taskAction={type:'object',additionalProperties:false,required:['operationId'],properties:{...scopedFields,
