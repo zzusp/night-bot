@@ -4198,7 +4198,7 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  assert.equal(received.task.liveSupplements.at(-1).routerContinuation.sourceOutcome,'failed')
  assert.ok((await f.query('wake.list',{taskId:'a'})).some(wake=>wake.id===received.wakeId&&wake.payload.routerContinuation.sourceOutcome==='failed'))
  const freshId='actual-new-message'
- await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'alice',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:freshId,groupId:scope.conversationId,messageId:freshId,actorId:'bob',version:1,channel:'im',text:'Also confirm the response agrees with the contract.'},conversation:{conversationId:scope.conversationId}})
  const incoming=(await f.query('router.inbox',scope)).find(event=>event.sourceId===freshId)
  assert.ok(incoming)
  await f.command('router.settle',{...scope,eventIds:[incoming.id],operationId:'settled-message-before-use',noTaskDispositions:[{eventId:incoming.id,outcome:'context-only',sourceQuote:'Also confirm the response agrees with the contract.',reason:'Remember for the original task.'}]})
@@ -4216,7 +4216,7 @@ test('current task input accepts a real review receipt, then inserts a fresh mes
  await assert.rejects(f.command('router.task-action',{...input,operationId:'no-implied-resume',action:{taskId:'b'}}),/ROUTER_TASK_INPUT_STOPPED/)
  assert.equal((await f.query('task.get',{taskId:'b'})).control,'paused')
 })
-test('authorized new task input reopens uncertain Work without reviving unrelated or delivered Work',async t=>{
+test('another sender can continue the same Work without replaying a delivered outcome',async t=>{
  const f=await fixture(t,{channel:'im'}),scope={conversationId:f.conversationId,generation:f.generation}
  await f.plan({dependencies:[]})
  await f.complete('a')
@@ -4231,12 +4231,13 @@ test('authorized new task input reopens uncertain Work without reviving unrelate
  const ingress=async(id,actorId)=>f.command('source.record-direct',{routeDirect:true,source:{sourceId:id,groupId:scope.conversationId,messageId:id,
    actorId,version:1,channel:'im',text:'Request a different verification under the same goal.'},conversation:{conversationId:scope.conversationId}})
  await ingress('observer-message','bob')
- await assert.rejects(move('a','observer-message','observer-reopen',{text:'Repeat after the observer asked.'}),/ROUTER_TASK_INPUT_STOPPED/)
- await ingress('actual-owner-request','alice')
+ await f.command('source.record-direct',{routeDirect:true,source:{sourceId:'foreign-feedback',groupId:'other-room',messageId:'foreign-feedback',actorId:'bob',version:1,channel:'im',text:'Check the same candidate.'},conversation:{conversationId:'other-room'}})
+ await assert.rejects(move('a','foreign-feedback','foreign-source',{text:'Check the same candidate.'}),/ROUTER_TASK_INPUT_SCOPE/)
+
  const uncertainBefore=await f.query('task.get',{taskId:'b'})
- const reopened=(await move('b','actual-owner-request','uncertain-reopen',{text:'Read the existing evidence without repeating the previous operation.'})).result.task
+ const reopened=(await move('b','observer-message','uncertain-reopen',{text:'Read the existing evidence without repeating the previous operation.'})).result.task
  assert.equal(reopened.sessionId,uncertainBefore.sessionId)
- assert.equal(reopened.currentInput.sourceId,'actual-owner-request')
+ assert.equal(reopened.currentInput.sourceId,'observer-message')
  const reclaimed=(await f.command('task.claim',{taskId:'b'})).result
  assert.equal(reclaimed.task.sessionId,uncertainBefore.sessionId)
  assert.equal(reclaimed.task.currentInput.text,'Read the existing evidence without repeating the previous operation.')
@@ -4245,11 +4246,11 @@ test('authorized new task input reopens uncertain Work without reviving unrelate
    JSON.stringify({action:'blocked',summary:'Prior run had an uncertain effect',evidence:[],limitations:['TASK_EFFECT_UNCERTAIN_NO_REPLAY']}),
    JSON.stringify(['TASK_HISTORICAL_EFFECT_OUTCOME_UNKNOWN']))}finally{historical.close()}
  const original=await f.query('task.get',{taskId:'a'})
- const {task}= (await move('a','actual-owner-request','owner-reopen',{text:'Perform the newly requested verification.'})).result
+ const {task}= (await move('a','observer-message','same-task-feedback-reopen',{text:'Perform the newly requested verification.'})).result
  assert.equal(task.sessionId,original.sessionId)
  assert.ok(task.lastDecision.limitations.includes('TASK_EFFECT_UNCERTAIN_NO_REPLAY'))
  assert.equal(task.status,'active')
- assert.equal(task.currentInput.sourceId,'actual-owner-request')
+ assert.equal(task.currentInput.sourceId,'observer-message')
 })
 for(const newerFirst of [true,false])test('a timed occurrence is accepted once across both task input paths: '+newerFirst,async t=>{
  const f=await fixture(t,{channel:'chat-room'}),scope={conversationId:f.conversationId,generation:f.generation}
