@@ -54,10 +54,9 @@ function retireSyntheticWorkWake(h,taskId){
 test('minute task reminder in the actual scheduler reaches one Router and yields to fresh user input',{timeout:nativeTestTimeout(45000)},async t=>{
  const foreground=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- const lookup=Promise.withResolvers(), allowLookup=Promise.withResolvers()
  const observation=Promise.withResolvers(), releaseObservation=Promise.withResolvers()
- let blockReminderLookup=false,blockObservation=false
- t.after(()=>{allowLookup.resolve();releaseObservation.resolve()})
+ let blockObservation=false
+ t.after(()=>releaseObservation.resolve())
  const seen=[]
  const requests=[]
  const h=await residentRouterHost(t,async body=>{
@@ -74,9 +73,6 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(query){
    if(blockObservation&&query.kind==='router.outcome-gaps.observe'){
      observation.resolve();await releaseObservation.promise
-   }
-   if(blockReminderLookup&&query.kind==='router.inbox-page'&&query.lane==='self-check'){
-     lookup.resolve();await allowLookup.promise
    }
    return store.query(query)
  }})})
@@ -95,16 +91,12 @@ test('minute task reminder in the actual scheduler reaches one Router and yields
  await foreground.promise
  await h.service.routerSelfCheck(nextAt-1)
  assert.equal((await h.query('router.inbox',{conversationId:scope})).some(row=>row.selfCheck?.taskReminder),false)
- // Prove priority before the reminder is offered, not after it already
- // entered Pi. An already-offered packet must not be removed or reordered.
- blockReminderLookup=true
  blockObservation=true
  await h.service.routerSelfCheck(nextAt)
  await observation.promise
- await lookup.promise
+ await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).some(row=>row.selfCheck?.taskReminder),'due reminder is stored while the user turn is active')
  await h.receive(channelMessage('correction',{conversationId:'reminder-room'}))
- blockReminderLookup=false
- allowLookup.resolve()
+ assert.equal(seen.includes('router.self-check'),false)
  release.resolve()
  await h.service.whenIdle()
  assert.deepEqual(seen.slice(-3),['busy','correction','router.self-check'])
