@@ -1860,6 +1860,10 @@ test('DWS normalizes equivalent fingerprints and late media without routing orig
   assert.ok(h.detailReads.includes(original.messageId),'richer projection is checked against the original native message')
   const read=await h.channels.readResource('readMessage',h.identity.sessionId,original.messageId)
   assert.deepEqual(read.resourceRefs,[media],'the same message can still provide the media reference on demand')
+  assert.ok(first.inboxAccountKey)
+  h.current(original)
+  assert.equal((await h.receive({...original,text:'A stale projection with old text'})).reason,'retained-source')
+  assert.equal((await rows()).length,1)
   const edited={...projection,text:'A genuine edit to the source body'}
   h.current(edited)
   assert.equal((await h.receive(edited)).accepted,true)

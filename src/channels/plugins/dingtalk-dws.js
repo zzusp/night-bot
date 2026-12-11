@@ -266,6 +266,8 @@ export async function apply(ctx,config={},dependencies={}){
             verifiedSender=sameAccountPrivate||latest.senderIdentityVerified!==false
             channelInput={...channelInputFor(latest),messageVersion:prior.version??1}
             identity=ctx.channels.identity(channelInput)
+            if(source?.routed===true&&source.actorId===identity.principal&&source.inboxAccountKey
+              &&prior.payloadHash===dingtalkInputFingerprint(identity))return retained()
             if(retainedDingtalkDuplicate(identity,prior,source,{...options,exactRead:verifiedSender}))return retained()
           }
           if(prior.payloadHash!==dingtalkInputFingerprint(ctx.channels.identity(channelInput)))channelInput.messageVersion=(prior.version??1)+1
