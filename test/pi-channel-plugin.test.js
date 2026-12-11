@@ -1601,6 +1601,10 @@ test('历史重复只认可冻结指纹，附件字段顺序和引用作者省�
  const originalTime={...quotedPrior,occurredAt:'2026-12-11T01:53:22.001Z'}
  const decorated={...mediaAliased,envelope:{...mediaAliased.envelope,mentions:['bot'],platformFlags:{messageAiSendFlag:'DWS',automated:true}}}
  assert.equal(retainedDingtalkDuplicate(decorated,originalTime,quotedSource,{...options,exactRead:true}),true)
+ const historyWithoutFlag={...decorated,envelope:{...decorated.envelope,platformFlags:undefined}}
+ assert.equal(retainedDingtalkDuplicate(historyWithoutFlag,originalTime,quotedSource,{...options,exactRead:true}),true)
+ for(const changed of [{resourceRefs:[]},{mentions:['unrelated']},{mentionedAgent:true}])
+  assert.equal(retainedDingtalkDuplicate({...historyWithoutFlag,envelope:{...historyWithoutFlag.envelope,...changed}},originalTime,quotedSource,{...options,exactRead:true}),false)
  for(const changed of [{mentions:['different-recipient']},{mentionedAgent:true},{quotedMessage:{...quote,messageId:'different'}}])
   assert.equal(retainedDingtalkDuplicate({...decorated,envelope:{...decorated.envelope,...changed}},originalTime,quotedSource,{...options,exactRead:true}),false)
 
@@ -1881,6 +1885,9 @@ test('DWS normalizes equivalent fingerprints and late media without routing orig
   const [first]=await rows()
   h.current(projection)
   assert.equal((await h.receive(projection)).reason,'retained-source')
+  const unflagged={...hydrated,messageAiSendFlag:undefined}
+  h.current(unflagged)
+  assert.equal((await h.receive(unflagged)).reason,'retained-source')
   h.current(hydrated)
   assert.equal((await h.receive(hydrated)).reason,'retained-source')
   await h.app.tasks.whenIdle()
