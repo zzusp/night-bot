@@ -793,6 +793,10 @@ export {Config,apply,inject,name};
  * authorize a real host file path; sandbox display paths and runtime providers
  * must never become implicit filesystem authority. Pi owns skill presentation
  * and invocation; this does not inspect prior skill messages/publications. */
+export const officialSkillResource=(skill,filePath)=>{
+ const baseDir=dirname(filePath)
+ return {name:skill.name,description:skill.description??'',filePath,baseDir,sourceInfo:{path:filePath,source:'night-authorized',scope:'temporary',origin:'top-level',baseDir},disableModelInvocation:!isModelInvocable(skill)}
+}
 export async function officialSkillResources(snapshot,{resolveFilePath,maxConcurrency=4}={}){
  if(!snapshot?.complete)throw Object.assign(new Error('Complete scoped skill snapshot required'),{code:'PI_OFFICIAL_SKILL_SNAPSHOT_REQUIRED'})
  if(!Number.isSafeInteger(maxConcurrency)||maxConcurrency<1||maxConcurrency>8)throw new TypeError('Skill mapping concurrency must be between 1 and 8')
@@ -807,8 +811,7 @@ export async function officialSkillResources(snapshot,{resolveFilePath,maxConcur
    try{
     const filePath=await resolveFilePath?.(skill)
     if(typeof filePath!=='string'||!isAbsolute(filePath))throw Object.assign(new Error('Authorized host skill file mapping required: '+skill.name),{code:'PI_OFFICIAL_SKILL_FILE_REQUIRED'})
-    const baseDir=dirname(filePath)
-    resources[index]={name:skill.name,description:skill.description??'',filePath,baseDir,sourceInfo:{path:filePath,source:'night-authorized',scope:'temporary',origin:'top-level',baseDir},disableModelInvocation:!isModelInvocable(skill)}
+    resources[index]=officialSkillResource(skill,filePath)
    }catch(error){failure??={error}}
   }
  }

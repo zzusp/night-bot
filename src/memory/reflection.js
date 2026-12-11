@@ -34,6 +34,7 @@ export default class Reflection extends Service {
     const provider={name:'learned',list:async options=>({candidates:await this.catalog(options?.scope),complete:!!options?.scope||!this.host.agents.currentInitiator()}),get:async(candidate,options)=>this.skill(candidate,options?.scope,{resourceOnly:options?.resourceOnly===true})}
     ctx.skills.registerProvider(()=>provider)
     this.officialResources=(skills,options)=>this.readOfficialResources(provider,skills,options)
+    this.officialCatalog=async (skills,options)=>new Map((await skills.officialCandidates(provider,options)).map(row=>[row.name,row]))
     ctx.effect(()=>async()=>{this.closed=true;this.abort.abort();await this.maintenance.stop();await this.whenIdle()},'reflection drain')
   }
   async reservedSkillNames(inventory){
@@ -490,7 +491,7 @@ export default class Reflection extends Service {
       if(verifyState&&!isDeepStrictEqual((await this.state(scope)).skills,state.skills))throw failure('PI_OFFICIAL_SKILL_AUTHORIZATION_CHANGED')
       signal?.throwIfAborted()
       for(const [key,value]of Object.entries(state.skills))if(value.active&&learnedSkillSupported(value,entries)){
-        const candidate={name:value.publicName??key,description:value.applicability,provider:'learned',source:value.origin??'task-reflection',rank:700,locator:{scope,key},invocation:{modelInvocable:true,userInvocable:true}}
+        const candidate={name:value.publicName??key,description:value.applicability,provider:'learned',source:value.origin??'task-reflection',rank:700,locator:{scope,key},temperatureCreatedAt:learnedCreation(value),temperatureKey:value.temperatureKey??key,invocation:{modelInvocable:true,userInvocable:true}}
         result.push({candidate,value})
       }
     }

@@ -29,10 +29,11 @@ export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,i
   ...(hasTools()?{night_tool_parallelism:SAFE_TOOL_PARALLELISM_POLICY}:{}),
  })
  const bindActor=()=>{const current=actor();assertActive(current);return measurePhase('memory-bind',()=>memory?.bindActor?.(current))}
- async function refreshResources({startRun=false}={}){
+ const readInstructions=(current,startRun)=>Promise.all([measurePhase('instructions',()=>instructions?.(current)??[]),startRun&&runInstructions?runInstructions(current):runInstructionFiles])
+ async function refreshResources({startRun=false,skillName,preparedInstructions}={}){
   const current=actor();assertActive(current)
   await bindActor();assertActive(current)
-  const [agentsFiles,skillList,roleFiles]=await Promise.all([measurePhase('instructions',()=>instructions?.(current)??[]),measurePhase('skills',()=>skills?.(current)??[]),startRun&&runInstructions?runInstructions(current):runInstructionFiles])
+  const [[agentsFiles,roleFiles],skillList]=await Promise.all([preparedInstructions??readInstructions(current,startRun),measurePhase('skills',()=>skills?.(current,{skillName})??[])])
   assertActive(current)
   if(!Array.isArray(agentsFiles)||!Array.isArray(skillList)||!Array.isArray(roleFiles))throw error('PI_OFFICIAL_RESOURCES_INVALID','Official resource arrays required')
   // Commit both snapshots together; a failed scoped read keeps neither half.
@@ -40,12 +41,14 @@ export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,i
   resources={agentsFiles:[...agentsFiles,...roleFiles],skills:skillList}
   return resources
  }
- const refreshPolicyResources=(current,startRun,reload)=>measurePhase(startRun?'resources-before-run':'resources-turn-end',async()=>{
-  await refreshResources({startRun});assertActive(current)
+ const refreshPolicyResources=(current,startRun,reload,preparedInstructions)=>measurePhase(startRun?'resources-before-run':'resources-turn-end',async()=>{
+  const prepared=await preparedInstructions
+  if(prepared?.failed)throw prepared.error
+  await refreshResources({startRun,preparedInstructions:prepared?.value});assertActive(current)
   if(reload){await reloadResources();assertActive(current)}
  })
- async function refreshRunResources(current,startRun){
-  try{await refreshPolicyResources(current,startRun,!startRun)}catch(cause){
+ async function refreshRunResources(current,startRun,preparedInstructions){
+  try{await refreshPolicyResources(current,startRun,!startRun,preparedInstructions)}catch(cause){
    if(lastPolicyFailure===undefined)resourceFailure={cause,startRun}
    throw cause
   }
@@ -70,8 +73,10 @@ export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,i
   if(compactedRouterRecall)pi.on('session_compact',()=>{compactionRecallPending=true})
   pi.on('before_agent_start',guarded((event,ctx)=>measurePhase('before-run',async()=>{
    const current=actor();lastOutcome=undefined;lastPolicyFailure=undefined;resourceFailure=undefined;assertActive(current)
+   const preparedInstructions=compactionRole==='conversation-router'&&runInstructions
+    ?readInstructions(current,true).then(value=>({value}),error=>({failed:true,error})):undefined
    await measurePhase('memory-before-run',()=>memory?.beforeRun?.(current,ctx));assertActive(current)
-   await refreshRunResources(current,true)
+   await refreshRunResources(current,true,preparedInstructions)
    const sections=await measurePhase('system-prompt',()=>applicationSections(current));assertActive(current)
    for(const key of Object.keys(event.systemPromptOptions.sections))if(key.startsWith('night_'))delete event.systemPromptOptions.sections[key]
    Object.assign(event.systemPromptOptions.sections,sections)

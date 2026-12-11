@@ -7,7 +7,10 @@ import {isAbsolute,join,dirname,resolve} from 'node:path'
 import {lstat,realpath} from 'node:fs/promises'
 import {officialInstructionFiles} from './native-agent-instructions.js'
 import {readExecutionPrinciples,readRouterPrinciples} from './settings/execution-principles.js'
-import {officialSkillResources} from './native-tool-skill.js'
+import {officialSkillResource,officialSkillResources} from './native-tool-skill.js'
+import {isModelInvocable,isUserInvocable} from './native-skill-protocol.js'
+import {routerLearnedSkillPath} from './memory/router-learned-skill-files.js'
+import {isGlobalRouter} from './channels/router-identity.js'
 import {memoryWriteAuthorization} from './memory/tools.js'
 import {scopeOf} from './native-scope.js'
 import {inside} from './runtime/paths.js'
@@ -110,7 +113,21 @@ export function createOfficialHostResourceResolver(ctx,{paths=service(ctx,'runti
    assertCurrent();if(missing)await atomicWrite(path,content)
    await safePath(path,{file:true})
   }
-  async function skillResources(current){
+  async function routerSkillCatalog(snapshot,options,skillName){
+   if(!snapshot.complete)fail('PI_OFFICIAL_SKILL_SNAPSHOT_REQUIRED')
+   const learned=reflection?.officialCatalog?await withActor(()=>reflection.officialCatalog(skills,options)):new Map()
+   const memory=service(ctx,'memory'),temperature=memory?.store?await readTemperature(memory.store):undefined
+   const resources=await Promise.all(snapshot.skills.filter(skill=>isModelInvocable(skill)||isUserInvocable(skill)).map(async skill=>{
+    const meta=learned.get(skill.name),path=skill.name===skillName?await skillFile(skill):meta?routerLearnedSkillPath(meta.locator.key)
+      :isAbsolute(skill.path??'')&&[cwd,...roots].some(root=>inside(root,skill.path))?skill.path:undefined
+    if(!path)return
+    const resource=officialSkillResource(skill,path)
+    if(memory?.store&&await skillTemperature(temperature,skill,path,paths,meta?.temperatureCreatedAt,meta?.temperatureKey)==='cold')resource.disableModelInvocation=true
+    return resource
+   }))
+   return resources.filter(Boolean)
+  }
+  async function skillResources(current,{skillName}={}){
    if(current!==actor)fail('PI_OFFICIAL_RESOURCE_ACTOR_REQUIRED')
    // Retrospectives can publish a new shared skill/memory revision between the
    // catalog and body reads, including during Pi's turn_end after a tool ran.
@@ -123,6 +140,13 @@ export function createOfficialHostResourceResolver(ctx,{paths=service(ctx,'runti
     let revision=revisionForActor()
     try{
      const snapshot=await withActor(()=>skills.snapshot(options));revision=revisionForActor()
+     if(isGlobalRouter(header)){
+      if(!snapshot.complete)fail('PI_OFFICIAL_SKILL_SNAPSHOT_REQUIRED')
+      const resources=await routerSkillCatalog(snapshot,options,skillName)
+      assertCurrent()
+      if(revision!==revisionForActor())fail('PI_OFFICIAL_SKILL_AUTHORIZATION_CHANGED')
+      return resources
+     }
      const readLearned=()=>withActor(()=>reflection.officialResources(skills,options))
      const learned=snapshot.complete&&reflection?await readLearned():new Map(),learnedFiles=[]
      const resources=await officialSkillResources(snapshot,{resolveFilePath:async summary=>{

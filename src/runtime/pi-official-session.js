@@ -105,7 +105,8 @@ export async function createNightOfficialSession({ctx,store,resolved,agentDir,re
      if(!session.isStreaming)tools.beginTurn()
      // Ordinary packets refresh at actual before_agent_start; slash skills need
      // a current loader before Pi expands their command.
-     if(skillCommand(packet))await measurePhase('resources-deliver',async()=>{await bridge.refreshResources();await bridge.reloadResources()})
+     const command=skillCommand(packet)
+     if(command)await measurePhase('resources-deliver',async()=>{await bridge.refreshResources({skillName:command.name});await bridge.reloadResources()})
     }}).finally(()=>background?.settled())
     if(imageBudget?.failure)throw imageBudget.failure
     if(bridge.policyFailure)throw bridge.policyFailure
