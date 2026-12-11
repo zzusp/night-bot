@@ -62,13 +62,13 @@ export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=
     dingtalkInputFingerprint({...identity,envelope:{...e,text:source.text,resourceRefs,quotedMessage,mentionedAgent,...fields}})===prior.payloadHash))))
 }
 /** 原始回读保留作者的 open ID；不能用投影 senderId 代替。 */
-export async function readExactDingtalkMessages(runner,binding,rows,{before}={}){
+export async function readExactDingtalkMessages(runner,binding,rows,{before,timeoutMs}={}){
   const ids=new Set(rows.map(row=>row.messageId)),messages=[]
   if(ids.size!==rows.length||[...ids].some(id=>!present(id)||/[\s,\u0000-\u001f]/u.test(id)))throw failure('DINGTALK_DEFERRED_IDENTITY_INVALID')
   const cutoff=before===undefined?Infinity:Date.parse(before)
   for(let offset=0;offset<rows.length;offset+=50){
     const expected=new Map(rows.slice(offset,offset+50).map(row=>[row.messageId,row]))
-    const value=await dwsReadJson(runner,['chat','message','list-by-ids','--msg-ids',[...expected.keys()].join(',')],binding.profile)
+    const value=await dwsReadJson(runner,['chat','message','list-by-ids','--msg-ids',[...expected.keys()].join(',')],binding.profile,timeoutMs===undefined?undefined:{timeoutMs})
     const page=value.result
     if(value.success!==true||value.truncated===true||value.decryptFailedCount!==0||!Array.isArray(page?.messages)||page.success===false||page.partial===true||page.complete===false||page.hasMore===true||page.truncated===true||(page.failedCount??0)!==0||page.failures?.length)throw failure('DINGTALK_DEFERRED_HISTORY_INCOMPLETE')
     for(const row of page.messages){

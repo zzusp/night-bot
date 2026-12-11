@@ -208,7 +208,7 @@ export async function apply(ctx,config={},dependencies={}){
     const {eventKey,timing}=liveReceipts.get(raw)??recordIncoming(message,raw.retraction,{delivery,firstSeenAtMs})
     if(type==='chat'&&!isBoundPrivateAuthor(config.binding,message.senderOpenDingTalkId))throw failure('DWS_CHAT_NOT_AUTHORIZED')
     if(!message.senderOpenDingTalkId)throw failure('DWS_PLUGIN_AUTHENTICATED_IDENTITY_REQUIRED')
-    const sameAccountPrivate=type==='chat'&&message.senderOpenDingTalkId===config.binding.actorId
+    const sameAccount=message.senderOpenDingTalkId===config.binding.actorId,sameAccountPrivate=type==='chat'&&sameAccount
     if(recheck&&!ingressStore.snapshot().deferredMessages?.some(row=>row.messageId===message.messageId))return
     if(raw.retraction){
       if(typeof raw.retraction.senderId!=='string'||!raw.retraction.senderId||typeof raw.retraction.at!=='string'||!Number.isFinite(Date.parse(raw.retraction.at))
@@ -223,10 +223,12 @@ export async function apply(ctx,config={},dependencies={}){
         return writeCursor(ingressStore.consumed(message,{retracted})).then(()=>result)
       }
       if(app.tasks.isOwnNotification({groupId:identity.sessionId,messageId:message.messageId}))return consumed({accepted:false,processing:'ignored',reason:'own-notification',channelType:type,conversationId:message.groupId})
+      let ownerProof,ownDwsOriginChecked=false
       if(sameAccountPrivate&&!verifiedSender){
         // 历史投影没有 open ID；用原消息回读证明同账号作者，再继续接纳。
         const [proof]=await readExactDingtalkMessages(runner,config.binding,[message])
         if(proof.senderOpenDingTalkId!==config.binding.actorId)throw failure('DINGTALK_HISTORY_IDENTITY_INVALID')
+        ownerProof=proof
         verifiedSender=true
       }
       const {pendingRecalls=[]}=ingressStore.snapshot()
@@ -278,6 +280,17 @@ export async function apply(ctx,config={},dependencies={}){
           if(prior.payloadHash!==dingtalkInputFingerprint(ctx.channels.identity(channelInput)))channelInput.messageVersion=(prior.version??1)+1
         }
       }
+      if(sameAccount&&!retraction&&channelInput.platformFlags?.retracted!==true){
+        try{
+          const [exact]=ownerProof?[ownerProof]:await readExactDingtalkMessages(runner,config.binding,[message],{timeoutMs:3_500})
+          if(exact.senderOpenDingTalkId!==config.binding.actorId)throw failure('DINGTALK_HISTORY_IDENTITY_INVALID')
+          ownerProof=exact
+          verifiedSender=true
+          ownDwsOriginChecked=true
+        }catch{ctx.logger.warn('DINGTALK_ORIGIN_READ_FAILED')}
+        if(verifiedSender&&(message.messageAiSendFlag==='DWS'||(ownerProof?.messageAiSendFlag??ownerProof?.message_ai_send_flag)==='DWS'))
+          return consumed({accepted:false,processing:'ignored',reason:'own-notification',channelType:type,conversationId:message.groupId})
+      }
       const defer=async(dependsOn,error=failure('CHANNEL_NOTIFICATION_IDENTITY_PENDING'))=>{
         try{
           await writeCursor(ingressStore.deferred(message,dependsOn))
@@ -289,7 +302,7 @@ export async function apply(ctx,config={},dependencies={}){
       let result
       try{
         timing.hostEnteredAtMs=Date.now()
-        result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender})
+        result=await ctx.channels.receive(channelInput,{deferNotificationIdentity:true,verifiedSender,...ownDwsOriginChecked?{ownDwsOriginChecked}: {}})
       }
       catch(error){
         if(error.code!=='CHANNEL_NOTIFICATION_IDENTITY_PENDING')throw error

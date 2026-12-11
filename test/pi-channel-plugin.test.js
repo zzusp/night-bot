@@ -826,6 +826,45 @@ test('bound private DWS shuts down when recall overlaps a Router memory read',{t
   }finally{release.resolve();h.release();await h.f.close()}
 })
 
+for(const direct of [false,true])test('DWS origin filters same-account echoes before an outbox receipt: '+(direct?'private':'group'),{timeout:nativeTestTimeout(60000)},async t=>{
+ const h=await defaultDwsEcho(t,'success',{direct})
+ try{
+  h.release()
+  const echo={...h.raw,messageId:'own-dws-no-receipt',senderOpenDingTalkId:'same-account',text:'Ordinary-looking channel message'}
+  h.current({...echo,messageAiSendFlag:'DWS'})
+  assert.deepEqual(await h.app.tasks.store.query({kind:'notification.list'}),[])
+  assert.equal((await h.receive(echo)).reason,'own-notification')
+  assert.ok(h.exactReads.includes(echo.messageId))
+  assert.deepEqual(durableTransportRows(h,echo.messageId).map(r=>r.state),['settled'])
+  await h.absent(echo)
+  const pushed={...echo,messageId:'own-dws-native-event'}
+  h.current({...pushed,messageAiSendFlag:'DWS'})
+  h.emit(pushed)
+  await eventually(()=>durableTransportRows(h,pushed.messageId).some(r=>r.state==='settled'),'native echo stored and settled',t.signal)
+  assert.ok(h.exactReads.includes(pushed.messageId))
+  await h.absent(pushed)
+  const admission=new Map(),receive=h.channels.receive.bind(h.channels)
+  h.channels.receive=(input,options)=>{admission.set(input.messageId,options);return receive(input,options)}
+  const human={...echo,messageId:'own-client-normal'}
+  h.current(human)
+  assert.equal((await h.receive(human)).accepted,true)
+  assert.ok(h.exactReads.includes(human.messageId))
+  assert.equal(admission.get(human.messageId)?.ownDwsOriginChecked,true)
+  const foreign={...h.raw,messageId:'other-account-dws',messageAiSendFlag:'DWS'}
+  assert.equal((await h.receive(foreign)).accepted,true)
+  assert.ok(!h.exactReads.includes(foreign.messageId))
+  assert.equal(admission.get(foreign.messageId)?.ownDwsOriginChecked,undefined)
+  const unavailable={...human,messageId:'own-origin-read-unavailable'}
+  assert.equal((await h.receive(unavailable)).accepted,true)
+  assert.ok(h.exactReads.includes(unavailable.messageId))
+  assert.equal(admission.get(unavailable.messageId)?.ownDwsOriginChecked,undefined)
+  await h.app.tasks.whenIdle()
+  const rows=(await h.app.tasks.store.query({kind:'source.list'})).filter(r=>r.groupId===h.identity.sessionId)
+  assert.deepEqual(rows.map(r=>r.messageId).sort(),[human.messageId,foreign.messageId,unavailable.messageId].sort())
+  assert.equal(h.sent.length,0)
+ }finally{h.release();await h.f.close()}
+})
+
 test('default optional DWS filters exact echo before registration while content readback is pending',{timeout:nativeTestTimeout(45000)},async t=>{
   const h=await defaultDwsEcho(t)
   try{
