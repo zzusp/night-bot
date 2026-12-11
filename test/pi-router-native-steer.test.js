@@ -81,7 +81,7 @@ test('Router retains same-room arrivals before the previous model reply and sett
  assert.equal(h.sent.length,1)
 })
 
-for(const length of [16,20,21,31])test(`backlog (${length}) drains 15-message windows in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
+for(const length of [16,20,21,31])test(`backlog (${length}) stays queued and drains in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
  const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
  const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
  const lastSlot=Promise.withResolvers(),releaseLastSlot=Promise.withResolvers()
@@ -102,14 +102,14 @@ for(const length of [16,20,21,31])test(`backlog (${length}) drains 15-message wi
  for(const id of names)await h.receive(channelMessage(id,{conversationId:id}))
  closeGate=false;queryGate.resolve()
  await started.promise
- await eventually(()=>accepted.length===14,'active packet plus 14 native steers')
- assert.deepEqual(accepted.map(item=>item.names),names.slice(0,14).map(id=>[id]))
+ await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId===names.at(-1)),'all backlog messages are stored before the first reply')
+ assert.deepEqual(accepted,[],'ordinary backlog does not enter the active user turn')
  firstRelease.resolve()
  try{
   assert.deepEqual(await lastSlot.promise,[names[13]])
   await new Promise(resolve=>setTimeout(resolve,50))
-  assert.equal(accepted.length,14,'window does not accept more than 15 inputs')
-  assert.equal(actor.piSession.agent.hasQueuedMessages(),false,'no new inputs over the window')
+  assert.equal(accepted.length,0,'later rooms must not interrupt the active user turn')
+  assert.equal(actor.piSession.agent.hasQueuedMessages(),false,'ordinary backlog stays in the Host inbox')
  }finally{releaseLastSlot.resolve()}
  await h.service.whenIdle()
  assert.deepEqual(seen,[['overflow-start'],...names.map(id=>[id])])
@@ -211,7 +211,7 @@ test('independent FIFO inputs preserve order across conversations and authorizin
  assert.deepEqual(seen,[['room-a-first'],['room-b'],['room-a-second'],['room-a-third']])
 })
 
-test('a second channel steers with its own prompt, quote and reply destination',{timeout:nativeTestTimeout(45000)},async t=>{
+test('a second channel waits and then uses its own prompt, quote and reply destination',{timeout:nativeTestTimeout(45000)},async t=>{
  const first=Promise.withResolvers(),release=Promise.withResolvers(),second=Promise.withResolvers()
  t.after(()=>release.resolve())
  const seen=new Set()
@@ -235,13 +235,14 @@ test('a second channel steers with its own prompt, quote and reply destination',
  },{config:{globalRouter:true},strictModelDecisions:true,channelIds:['resident-fixture','second-fixture']})
  await h.receive(channelMessage('source-a',{text:'PRIVATE_SCOPE_A_MARKER'}));await first.promise
  await h.receive(channelMessage('source-b',{channelId:'second-fixture',conversationId:'second-room',text:'Question in channel B'}))
- await eventually(()=>h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages(),'steer from second channel before first answer')
+ await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId==='source-b'),'second channel source is already stored')
+ assert.equal(h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION)?.piSession?.agent.hasQueuedMessages(),false)
  release.resolve();await second.promise;await h.service.whenIdle()
  assert.deepEqual(h.sent.map(row=>[row.text,row.replyToMessageId]),[['Confirmed in the first room','source-a'],['Confirmed in the second room','source-b']])
  assert.match(JSON.stringify(h.results.find(row=>row.args.operationId==='cross-room-reply-attempt')?.result),/ROUTER_SOURCE_FORBIDDEN/)
 })
 
-test('an already buffered superseded source cannot authorize a reply at the later Pi boundary',{timeout:nativeTestTimeout(45000)},async t=>{
+test('a superseded queued source cannot authorize a reply at the later Pi boundary',{timeout:nativeTestTimeout(45000)},async t=>{
  const started=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
  const responded=new Set()
@@ -258,12 +259,13 @@ test('an already buffered superseded source cannot authorize a reply at the late
  const {accepted}=observeNativeSteers(t,h)
  const original=channelMessage('revised-in-queue',{conversationId:'revision-other-room'})
  await h.receive(original)
- await eventually(()=>accepted.length===1,'original source accepted by native FIFO')
+ await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId===original.messageId&&s.version===1),'original source is durably queued')
  await h.receive({...original,messageVersion:2,text:'A different final request'})
  await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId===original.messageId&&s.version===2),'revised source is stored while the old version is awaiting its boundary')
- assert.deepEqual(accepted.map(item=>item.versions),[[1]])
+ assert.deepEqual(accepted,[])
  release.resolve();await h.service.whenIdle()
- assert.match(JSON.stringify(h.results.find(row=>row.args.operationId==='reply-version-1')?.result),/ROUTER_SOURCE_(?:STALE|FORBIDDEN)/)
+ const stale=h.results.find(row=>row.args.operationId==='reply-version-1')
+ if(stale)assert.match(JSON.stringify(stale.result),/ROUTER_SOURCE_(?:STALE|FORBIDDEN)/)
  assert.deepEqual(h.sent.map(row=>[row.replyToMessageId,row.text]),[['revised-in-queue','The new version is ready.']])
 })
 

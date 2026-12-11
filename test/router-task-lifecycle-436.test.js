@@ -302,7 +302,7 @@ test('Control applies Router decisions: Router closes an internal investigation 
     assert.ok(controlId&&deliveredAt,JSON.stringify(result))
     return {tool:'resident_delegate',args:{...args,lookupSessionId:controlId,completionCommandId:finalCompletionId}}
    }
-   assert.equal(result.lookupSessionId,controlId)
+   assert.notEqual(result.lookupSessionId,controlId)
    assert.equal(result.result.result.task.completion.goalDeliveredAt,deliveredAt)
    return {tool:'resident_router_settle',args:{operationId:'accept-final',eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:event.source.text,outcome:'handled-inline',reason:'Confirmed the current result.'}]}}
   }
