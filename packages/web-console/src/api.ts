@@ -20,7 +20,7 @@ export interface TimelineEvent { id?: string; at?: string; createdAt?: string; s
 export interface TimelineTrack { events?: TimelineEvent[]; segments?: TimelineEvent[]; milestones?: TimelineEvent[] }
 export interface TaskBlocker { kind: 'execution' | 'operation' | 'legacy' | 'session'; id: string; title: string; status: string | null; toolName?: string; drained?: boolean; recovering?: boolean }
 export interface TaskDuration { milliseconds: number | null; activeSince: string | null; estimated?: boolean }
-export interface TaskFollowUpPlan { action?: string; owner?: string; expectedAt?: string; estimated?: boolean; waitingFor?: string }
+export interface TaskFollowUpPlan { waitKind?: 'prerequisite'; action?: string; owner?: string; expectedAt?: string; estimated?: boolean; waitingFor?: string }
 export interface Task {
   pendingReview?: boolean;
   taskId: string; title?: string; objective?: string; state: string; controlState?: string; archivedAt?: string; waitingReason?: string; lifecycleStage?: 'executing' | 'queued' | 'recovering' | 'attention' | 'peer-wait';

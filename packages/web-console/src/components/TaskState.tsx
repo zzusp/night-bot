@@ -35,7 +35,8 @@ export function taskPresentation(task: Task): TaskPresentation {
   const plan = task.followUpPlan;
   if (task.pendingFollowUp === true && typeof plan?.action === 'string' && plan.action.trim()
     && typeof plan.owner === 'string' && plan.owner.trim()
-    && typeof plan.expectedAt === 'string' && Number.isFinite(Date.parse(plan.expectedAt))) return {state: 'follow-up', followUp: plan};
+    && typeof plan.expectedAt === 'string' && Number.isFinite(Date.parse(plan.expectedAt))) return {state: 'follow-up', followUp: plan, ...(plan.waitKind === 'prerequisite' ? {detail: '等前置任务'} : {})};
+  if (task.state === 'queued' && task.lifecycleStage === 'attention' && !task.archivedAt) return {ledgerGap: true, detail: '等前置任务，缺少跟进安排'};
   if (task.lifecycleStage === 'recovering') return {state: 'running', detail: '恢复中'};
   if (task.lifecycleStage === 'executing' || !task.lifecycleStage && task.state === 'running') return {state: 'running'};
   if (task.lifecycleStage === 'queued' || !task.lifecycleStage && task.state === 'queued') return {state: 'running', detail: '排队'};
@@ -49,7 +50,7 @@ export function taskPresentation(task: Task): TaskPresentation {
 export function TaskLifecycleStatus({ presentation, showIcon = false }: { presentation: TaskPresentation; showIcon?: boolean }) {
   return <div className="task-lifecycle-status">
     {presentation.state && <TaskStateBadge state={presentation.state} showIcon={showIcon} />}
-    {presentation.ledgerGap && <Badge className="task-ledger-gap" tone="warning" title={gapHint} aria-description={gapHint}>账本断点</Badge>}
+    {presentation.ledgerGap && <Badge className="task-ledger-gap" tone="warning" title={presentation.detail ?? gapHint} aria-description={presentation.detail ?? gapHint}>账本断点</Badge>}
     {presentation.detail && <span className="task-lifecycle-detail">{presentation.detail}</span>}
   </div>;
 }

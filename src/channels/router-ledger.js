@@ -1622,12 +1622,19 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     const stopped=task.status==='completed'||interruptionIsCurrent(task)||inspectionHoldsExecution(task)
     if(!stopped&&!(task.runSequence>0&&task.drained===true))return
     if(!interrupted&&Date.parse(task.updatedAt)+ROUTER_TASK_REMINDER_INTERVAL>now)return
-    if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
-      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
     if(currentPeerPark(task))return
     const dependencies=heldDependencies.all(task.taskId).map(({body})=>JSON.parse(body)).filter(edge=>
       !edge.archiveRestoreHold&&edge.prerequisiteTaskId&&edge.requirementRevision===task.requirementRevision
         &&edge.controlRevision===task.controlRevision&&edge.arrangementRevision===(task.arrangementRevision??1))
+    const follow=externalProgress.followUp(task,scope)
+    const step=reminderStep(task,follow)
+    const pendingPrerequisite=dependencies.find(edge=>edge.state==='pending'&&edge.conversationId===scope)
+    if(task.status==='active'&&pendingPrerequisite&&(!step||follow.nextStep.waitKind!=='prerequisite')){
+      return {taskId:task.taskId,version:reminderVersion(task),run:task.runSequence??0,lease:task.leaseEpoch??0,
+        reason:'missing-prerequisite-follow-up',prerequisiteTaskId:pendingPrerequisite.prerequisiteTaskId}
+    }
+    if(all('dynamic_wakes',"WHERE json_extract(body,'$.taskId')=? AND json_extract(body,'$.state')<>'acked'",[task.taskId])
+      .some(wake=>!claimedInterruptedReopen(task,wake)&&!postCompletionArrangementWake(task,wake)&&!unreadPeerInput(task,wake)))return
     let unavailablePrerequisite
     for(const edge of dependencies){
       if(edge.state!=='pending'||edge.conversationId!==scope)continue
@@ -1640,9 +1647,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
     }
     if(!unavailablePrerequisite&&(task.dependenciesReady===false||dependencies.length))return
     if(taskMilestonePending(task,id=>read('notifications',id,true)))return
-    const follow=externalProgress.followUp(task,scope)
     const bindingGap=waitBindingGap(task,follow,now)
-    const step=reminderStep(task,follow)
     const expired=step&&follow.nextStep.waitKind==='scheduled'
       &&!externalProgress.reminderMetadata(task.taskId).operatorCheck
       &&!operatorPlanUsable(task,scope,new Date(now).toISOString())

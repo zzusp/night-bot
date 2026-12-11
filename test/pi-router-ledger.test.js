@@ -82,10 +82,13 @@ async function fixture(t,{channel}={}) {
   await command('router.ensure',{conversationId,sessionId:'router-generation-one'})
   const state=await query('router.get',{conversationId}),generation=state.generation
   const plan=async(extra={})=>{
+    const {tasks=[
+      {taskId:'a',request:'Verify A',ownerActorId:'alice',groupId:conversationId},
+      {taskId:'b',request:'Produce B after verification',ownerActorId:'alice',groupId:conversationId},
+    ],dependencies=[{taskId:'b',prerequisiteTaskId:'a',condition:'Verification evidence is complete and accepted'}],...args}=extra
     const result=await command('router.plan',{conversationId,generation,sourceId,messageVersion:1,operationId:'original-plan',
-      tasks:[{taskId:'a',request:'Verify A',ownerActorId:'alice',groupId:conversationId},
-        {taskId:'b',request:'Produce B after verification',ownerActorId:'alice',groupId:conversationId}],
-      dependencies:[{taskId:'b',prerequisiteTaskId:'a',condition:'Verification evidence is complete and accepted'}],...extra})
+      ...args,dependencies,tasks:tasks.map(task=>task.nextStep!==undefined||!dependencies.some(edge=>edge.taskId===task.taskId)?task:
+        {...task,nextStep:{action:'Continue after accepting prerequisite proof',owner:'Router',expectedAt:'2099-01-01T00:00:00.000Z',estimated:false,waitKind:'prerequisite'}})})
     for(const task of await query('task.list')){
       if(task.workspaceInitialization?.state==='pending')await initializeMemoryTaskWorkspace(store,join(root,'workspaces'),task.taskId)
     }
