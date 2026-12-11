@@ -997,7 +997,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
       const contacts=memory.host.runtimePaths?routerContactFiles(memory.host.runtimePaths):undefined
       const learned=routerLearnedSkillFiles(memory,maintenance((actor,proof,args,validate)=>memory.maintainRouterSkill(actor,proof,args,validate)))
       const skillAware=(tool,runSkill)=>( {...tool,
-        description:tool.description+' Installed skills use the catalog filePath. Learned skills start at skills/learned/index.md. Contact profiles use contacts/index.md and contacts/people/<key>.md.',
+        description:tool.description+' Use skill paths exactly as listed. For a learned path starting with skills/learned/, do not add a directory prefix; the directory index is skills/learned/index.md. Contact profiles use contacts/index.md and contacts/people/<key>.md.',
         execute:(args,exec)=>contacts?.matches(args.path)?contacts.execute(tool.name,args,exec):args.indexSummary!==undefined?tool.execute(args,exec):learned.matches(args.path)?learned[tool.name](args,exec):installed?.matches(args.path)?runSkill(args,exec):tool.execute(args,exec),
       })
       const persist=maintenance((actor,proof,args,validate)=>memory.maintainRouterMemory(actor,proof,args,validate))

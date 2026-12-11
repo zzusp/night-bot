@@ -7,6 +7,7 @@ import {CONTENT_LIMIT} from './previous.js'
 
 const PREFIX='skills/learned/',ROOT=PREFIX+'index.md',PAGE=16
 const PATH=/^skills\/learned\/([a-z0-9]+(?:-[a-z0-9]+)*)\/SKILL\.md$/
+export const routerLearnedSkillPath=key=>typeof key==='string'&&PATH.test(PREFIX+key+'/SKILL.md')?PREFIX+key+'/SKILL.md':undefined
 const factories={read:createReadTool,write:createWriteTool,edit:createEditTool}
 const safeLine=text=>String(text).replace(/[\r\n]+/g,' ').replace(/[\\[\]<>]/g,'\\$&')
 const fail=code=>failure('LEARNED_SKILL_FILE_'+code)
@@ -30,9 +31,9 @@ export function routerLearnedSkillFiles(memory,persist){
   let current,scope,prior,marker,text
   if(index){
    if(offset!==undefined&&(!Number.isSafeInteger(offset)||offset<1)||limit!==undefined&&(!Number.isSafeInteger(limit)||limit<1))throw fail('PAGE_INVALID')
-   const sorted=rows.filter(({candidate})=>PATH.test(PREFIX+candidate.locator.key+'/SKILL.md')).sort((a,b)=>a.candidate.name.localeCompare(b.candidate.name))
+   const sorted=rows.filter(({candidate})=>routerLearnedSkillPath(candidate.locator.key)).sort((a,b)=>a.candidate.name.localeCompare(b.candidate.name))
    const first=(offset??1)-1,page=sorted.slice(first,first+Math.min(limit??PAGE,PAGE))
-   text='# Learned Skill files\n\n'+page.map(({candidate})=>'- ['+safeLine(candidate.name)+']('+PREFIX+candidate.locator.key+'/SKILL.md) — '+safeLine(candidate.description)).join('\n')
+   text='# Learned Skill files\n\n'+page.map(({candidate})=>'- ['+safeLine(candidate.name)+']('+routerLearnedSkillPath(candidate.locator.key)+') — '+safeLine(candidate.description)).join('\n')
    if(first+page.length<sorted.length)text+='\n\nNext page: read('+ROOT+', offset='+(first+page.length+1)+')'
   }else{
    const row=rows.find(({candidate})=>candidate.locator.key===key)
