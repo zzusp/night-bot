@@ -22,6 +22,11 @@ const backgroundBatch=batch=>batch.length>0&&batch.every(isSelfCheck)
 const isUserMessage=event=>event.kind==='source.message'||event.kind==='operator.message'
 const isLookupReply=event=>event?.kind==='router.lookup.completed'
 const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
+const ordinaryActor=event=>event.kind==='source.message'&&event.sourceId?event.source?.actorId:undefined
+const sameUserPacket=(first,event,before)=>Boolean(ordinaryActor(first))
+  &&ordinaryActor(event)===ordinaryActor(first)&&(!before||event.createdAt<before)
+const nextInteractiveHead=(heads,id)=>heads.filter(row=>row.id!==id)
+  .flatMap(row=>[row.userAt,row.lookupAt]).filter(Boolean).sort()[0]
 const LOOKUP_REPLY_BATCH_SIZE=4
 const ROUTER_PROCESSING_WINDOW=15
 const SELF_CHECK_STEER_GRACE_MS=2500
@@ -659,7 +664,12 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       .finally(()=>{heldOutcomeScan=undefined})
   }
 
-  async function drain(conversationId,acceptFreshBatch){
+  async function packetHead(conversationId,head,epoch,excludeEventIds){
+    if(head||epoch===foregroundEpoch||requests.size<2)return head
+    return nextInteractiveHead(await query('router.queue-heads',{conversationIds:[...requests.keys()],excludeEventIds}),conversationId)
+  }
+
+  async function drain(conversationId,acceptFreshBatch,nextInteractiveAt,selectionEpoch){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const startingForeground=foregroundEpoch
     const owner=await open()
@@ -692,7 +702,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
     const row=await adopt(conversationId)
     const now=Date.now(),priorityBefore=prioritizeUsers?null:new Date(now-ROUTER_INTERNAL_AGE_MS).toISOString()
     let page,inbox,background
-    if(outcomeAssessment&&pending?.source.kind==='conversation-router'){
+    if(pending?.source.kind==='conversation-router'){
       const deliverable=await query('router.inbox',{conversationId,eventIds:pending.source.eventIds,deliverable:true})
       const byId=new Map(deliverable.map(event=>[event.id,event]))
       inbox=pending.source.eventIds.map(id=>byId.get(id)).filter(Boolean)
@@ -767,15 +777,19 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       // or skip an earlier user message to pack more lookup replies.
       pages: for(;;){
         for(const event of inbox){
-          if(ready.length&&batchGroup(ready[0])!==batchGroup(event))break pages
+          const first=ready[0]
+          if(first&&(batchGroup(first)!==batchGroup(event)||isUserMessage(first)&&!sameUserPacket(first,event,nextInteractiveAt)))break pages
           if(!outcomeAssessment||await outcomeAssessment.ready(conversationId,event))ready.push(event)
-          if(ready.length===(isUserMessage(ready[0])?1:isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
+          if(ready.length===(isLookupReply(ready[0])?LOOKUP_REPLY_BATCH_SIZE:ROUTER_PROCESSING_WINDOW))break pages
         }
         if(!page?.next)break
         page=await query('router.inbox-page',{conversationId,priorityBefore,lane:'foreground',...page.next})
         inbox=await excludeAdmitted(page.events)
       }
-      inbox=ready
+      const first=ready[0]
+      const head=ready.length>1&&isUserMessage(first)?await packetHead(conversationId,nextInteractiveAt,selectionEpoch):undefined
+      const boundary=head?ready.findIndex((event,index)=>index>0&&event.createdAt>=head):-1
+      inbox=boundary<0?ready:ready.slice(0,boundary)
     }
     if(!pending&&!inbox.length){
       background??=await query('router.inbox-page',{conversationId,lane:'self-check'})
@@ -861,7 +875,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         .filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router')
         .flatMap(entry=>(entry.details.source.eventIds??[]).map(id=>[id,entry.details.packetId])))
       const candidates=[...requests.keys()]
-      const heads=await query('router.queue-heads',{conversationIds:candidates})
+      const heads=await query('router.queue-heads',{conversationIds:candidates,excludeEventIds:[...seen]})
       const ranked=[]
       for(let i=0;i<heads.length;i++){
         const id=selectRouterConversation(heads.filter(head=>!ranked.includes(head.id)),Date.now(),prioritizeUsers)
@@ -890,10 +904,15 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
 
         const row=await adopt(conversationId)
         if(!canOffer())return
-        const first=events[0],sameLane=event=>isLookupReply(event)===isLookupReply(first)&&isUserMessage(event)===isUserMessage(first)&&isSelfCheck(event)===isSelfCheck(first)
-        const boundary=events.findIndex(event=>!sameLane(event))
+        const first=events[0]
+        const nextInteractiveAt=events.length>1&&isUserMessage(first)
+          ?await packetHead(conversationId,nextInteractiveHead(heads,conversationId),foregroundAtSelection,[...seen]):undefined
+        if(!canOffer())return
+        const sameLane=event=>isUserMessage(first)?sameUserPacket(first,event,nextInteractiveAt)
+          :!isUserMessage(event)&&isLookupReply(event)===isLookupReply(first)&&isSelfCheck(event)===isSelfCheck(first)
+        const boundary=events.findIndex((event,index)=>index>0&&!sameLane(event))
         const cohort=boundary<0?events:events.slice(0,boundary)
-        const batch=routerModelBatch(row,cohort.slice(0,isUserMessage(first)?1:isLookupReply(first)?LOOKUP_REPLY_BATCH_SIZE:remaining),remaining)
+        const batch=routerModelBatch(row,isLookupReply(first)?cohort.slice(0,LOOKUP_REPLY_BATCH_SIZE):cohort,remaining)
         // A foreground arrival during the ledger read must not be hidden by
         // the background packet we just selected. Re-rank with the fresh head.
         if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
@@ -955,7 +974,8 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             else await recoverModelFailures()
           }catch(error){ctx.logger?.warn?.(error.code??'ROUTER_MODEL_RECOVERY_FAILED')}
         }
-        let id=resumeNext,acceptFreshBatch,deferred=false
+        const selectionEpoch=foregroundEpoch
+        let id=resumeNext,acceptFreshBatch,nextInteractiveAt,deferred=false
         resumeNext=undefined
         if(!requests.has(id)){
           const candidates=[...requests.keys()]
@@ -965,6 +985,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
           }):[]
           const ranked=heads.map(head=>checkedHeads.get(head.id)??head)
           id=selectRouterConversation(ranked,now,prioritizeUsers)??candidates[0]
+          nextInteractiveAt=nextInteractiveHead(ranked,id)
           if(ranked.length>1)acceptFreshBatch=event=>{
             // The SQL heads are only hints. An outcome waiting for assessment
             // must not lend its priority to a newer event in its scope.
@@ -981,7 +1002,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         if(!job)continue
         requests.delete(id);job.running=true;requests.set(id,job)
         let more=false,error
-        try{more=await drain(id,acceptFreshBatch)}catch(cause){error=cause;errors.set(id,cause)}
+        try{more=await drain(id,acceptFreshBatch,nextInteractiveAt,selectionEpoch)}catch(cause){error=cause;errors.set(id,cause)}
         if(!deferred)checkedHeads.clear()
         requests.delete(id)
         if(!error&&!closed&&(more||job.dirty||providerPaused)){job.dirty=false;job.running=false;requests.set(id,job)}
