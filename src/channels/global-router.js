@@ -872,6 +872,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         .filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router')
         .flatMap(entry=>(entry.details.source.eventIds??[]).map(id=>[id,entry.details.packetId])))
       const activeSource=turn.inputs.some(input=>input.batch.some(event=>event.kind==='source.message'))
+      const activeOutcome=turn.inputs[turn.activeIndex??0].batch.some(event=>event.kind==='task.completed'||event.kind==='task.blocked')
       const candidates=[...requests.keys()]
       if(!candidates.length)return
       const heads=await query('router.queue-heads',{conversationIds:candidates,excludeEventIds:[...seen]})
@@ -889,6 +890,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             const page=await query('router.inbox-page',{conversationId,lane,...cursor})
             if(!canOffer())return
             for(const event of page.events){
+              if(activeOutcome&&event.kind==='task.changed')continue
               if(event.kind==='router.intake-evidence'||requiresDueFollowUpDisposition(event)||seen.has(event.id)||event.deliveryHold||event.sharedHold||event.dependencyReviewState==='waiting'||event.dependencyReviewState==='stale'||event.selfCheck?.taskReminderStale)continue
               if(prior.has(event.id)&&!event.reviewedPacketIds?.includes(prior.get(event.id)))continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue

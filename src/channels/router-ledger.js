@@ -2284,8 +2284,8 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           &&['requirementRevision','controlRevision','contextRevision','leaseEpoch','runSequence'].every(key=>(task[key]??0)===snap[key])
           &&snap.status==='completed'
         const fromCheck=task&&row?.kind==='router.self-check'&&row.selfCheck?.taskIds?.includes(task.taskId)
-          &&selfScope(task)===a.conversationId&&typeof completionCommandId==='string'
-          &&task.completion?.commandId===completionCommandId
+          &&selfScope(task)===a.conversationId&&typeof completion?.commandId==='string'
+          &&(completionCommandId===undefined||completion.commandId===completionCommandId)
         const fromSource=task&&row?.kind==='source.message'
           &&taskScope(task)===a.conversationId&&typeof completionCommandId==='string'
           &&task.completion?.commandId===completionCommandId&&(()=>{
