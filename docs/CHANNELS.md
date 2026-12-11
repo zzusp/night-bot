@@ -143,7 +143,7 @@ Router 每批最多接纳 15 条转入用户消息，内部任务事件另有受
 Router 的业务工具按实际职责区分：
 
 - 常驻 Router 用 `resident_delegate` 委托 Control。查任务、源消息、收件记录和发送回执用 `kind: lookup`；已知且彼此独立的查询可放入 `lookup.batch`，每项只放一种查询，最多 8 项。各项按顺序返回，一项没找到不影响其他项。耗时的状态或排期查证用 `lookup.background`，不放入批量。
-- 续办、补消息和改安排交给同一入口（例如 `kind: resume`、`supplement`、`arrange`）；任务操作填 `taskId`，在 `taskAction` 提交 `operationId` 与对应动作内容；只在有依据的事件绑定操作中带事件编号。关闭、登记交付与依赖处置也走 `resident_delegate`。仅向同一个仍在工作的 Control 会话追加时用 `task_peer_send`。
+- 给原 Work 补内部说明用 `kind: note`、`taskId` 和顶层 `instruction`，不填 `taskAction`，不需要来源或事件编号。转交新的已存消息用 `kind: supplement`，在 `taskAction` 提交 `operationId`、`sourceId`、`messageVersion` 和 `handoff`。正式续办和调整安排仍用 `kind: resume` 或 `arrange`，证据确实绑定某个事件时才带它的编号。关闭、登记交付与依赖处置也走 `resident_delegate`。仅向同一个仍在工作的 Control 会话追加时用 `task_peer_send`。
 - `resident_task_plan`：依据原交办原子保存新任务及所需依赖。依赖是否满足由 Router 按事实决定，不以通知送达替代业务结果。
 - `resident_memory_remember` / `resident_memory_forget`：Router 在当前认证消息或完成结果中直接维护普通共享记忆，按目标和当前修订提交，不要求新人工授权。已保存偏好的原话证据及主体照旧保留。正文由 Host 渲染为 `Summary:`、`**Why:**`、`**How to apply:**`，可选 `**Clues:**`。只在 `ok:true,persisted:true` 后确认保存。
 - `resident_skill_query` / `resident_skill_mutate`：Router 直接维护 Bot 共享 learned Skill，无需空任务、先写经验或另设授权模型。查询目标及版本，按稳定 operationId 和 expectedRevision 新增、更新或删除；Host 保留完整来源、秘密拒绝、受管名称、版本、持久回执及旧操作不重放，派生文件失败如实反馈。不能改安装模板、写任意路径或执行脚本。
@@ -442,7 +442,7 @@ packing target, not a promise that arbitrary user content fits the model window.
 
 ### 执行会话交接：当前简报与本轮增量
 
-现行 Router 向原 Work 传递新交办或补充时，经 `resident_delegate` 的 `taskAction.handoff` 转达必要信息和仍有效的限制；依据原任务结果接续且不改变原目标时，用 `taskAction.continuation` 交代具体下一步和依据。`request` / `text` 是旧账本兼容字段，不作为当前交接入口。
+不涉及新来源的内部说明，用 `resident_delegate(kind=note, taskId, instruction)`：Work 正在运行时追加，已停且任务未结清时唤起同一 Work。转交新的已存消息时，用 `kind: supplement` 的 `taskAction.handoff` 转述必要信息与仍有效的限制。依据原任务结果接续且不改变原目标时，用 `taskAction.continuation` 交代具体下一步和依据。`request` / `text` 是旧账本兼容字段，不作为当前交接入口。
 用户明确改变目标或约束时，才用 `revise` / `reopen` 和当前来源提交新目标、要求及 `handoff`，明确保留、替换或移除哪些要求；Host 不通过关键词或截断猜测哪些要求已失效。升级前已有的累计 request 不自动重写。来源消息、来源关联、动作回执和 Pi 历史仍保留。
 
 执行输入采用业务字段白名单，不再发送任务的历史审计数组和调度队列。
