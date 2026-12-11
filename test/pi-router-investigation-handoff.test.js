@@ -44,7 +44,7 @@ test('explicit read-only investigation reaches real execution without a pre-Rout
   await h.service.whenIdle()
   assert.ok(systemChecked)
   assert.ok(h.results.some(row=>row.name==='resident_router_settle'&&row.result.isError),'old reply/settle-only path cannot silently consume the request')
-  assert.ok(h.results.some(row=>row.name==='resident_task_plan'&&!row.result.isError))
+  assert.ok(h.results.some(row=>routerResultName(row)==='resident_task_plan'&&!row.result.isError))
   const tasks=await h.query('task.list');assert.equal(tasks.length,1);assert.equal(tasks[0].status,'completed')
   assert.equal(executionInput.task.sessionId,tasks[0].sessionId)
   const stored=await h.host.ctx.sessionPersistence.readNative(tasks[0].sessionId,{requireComplete:true})

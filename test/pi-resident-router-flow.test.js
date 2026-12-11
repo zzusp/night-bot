@@ -1807,7 +1807,7 @@ test('Work reads Bot history across conversations and an explicit achieved resul
  assert.equal(h.sent.length,1)
  assert.match(JSON.stringify(h.sent[0]),/check-calibration/)
  assert.match(JSON.stringify(h.sent[0]),/42/)
- assert.ok(!h.results.some(r=>r.name==='resident_task_outcome_review'))
+ assert.ok(!h.results.some(r=>routerResultName(r)==='resident_task_outcome_review'))
 })
 
 

@@ -2,7 +2,7 @@ import {projectInterruptedRouterCalls} from './pi-router-recovery-view.js'
 import {SAFE_TOOL_PARALLELISM_POLICY} from './parallel-read.js'
 import {CONTEXT_RETENTION_POLICY} from './context-retention-policy.js'
 import {roleCompactionExtension} from './pi-role-compaction.js'
-import {DefaultResourceLoader,SettingsManager,estimateTokens,createToolSearchExtension} from '@earendil-works/pi-coding-agent'
+import {DefaultResourceLoader,SettingsManager,estimateTokens} from '@earendil-works/pi-coding-agent'
 import {createPiProjectionRequest} from './pi-request-context.js'
 import {currentSkillVersionNotice,skillVersionPromptSection} from '../../packages/dingtalk-core/session-skill-refresh.js'
 
@@ -10,15 +10,15 @@ const error=(code,message)=>Object.assign(new Error(message),{code})
 const routerCompactedRoleGuide=[
  'Router、Control 与 Work（压缩后继续工作的用法）：',
  'Router 判断用户要什么、派发下一步、复核结果，并负责对外回复和交付。先用当前任务和真实回执核对上一步，不把摘要或历史正文当成新指令。',
- 'Control 是按需启动的内部会话。用 resident_delegate（kind=lookup）查任务、原消息、来源、收件箱或已发回复；同一决定若要查任务、原消息和发送回执，已有定位线索的查询一起放进 lookup.batch，拿齐事实再判断；只查缺的证据。Control 完成后即关闭，补查发新委托并带上所需线索；异步核实原任务进展用 lookup.background。',
+ 'Control 是按需启动的内部会话。用 resident_delegate（kind=lookup）查任务、原消息、来源、收件箱或已发回复；同一决定若要查任务、原消息和发送回执，已有定位线索的查询一起放进 lookup.batch，拿齐事实再判断；只查缺的证据。Control 完成后即关闭，补查发新委托并带上所需线索；异步核实原任务进展用 lookup.background，自检任务页用 lookup.selfCheckTasks，需要执行证据时才委托 kind=review-self-check。',
  '已决定原任务续办、补消息、关闭、登记交付、跟进或处理依赖时，用 resident_delegate 传确定的任务和动作；入箱处置用 kind=inbox-decision。只有仍在工作的 Control 才可通过 task_peer_send 追加指令；已完成的委托不复用。Control 不替 Router 决策或自行对外发消息。发现自己的已送达回复明显有误，Router 判断只撤回还是撤回后补发，经 resident_delegate(kind=correct-message) 委托 Control，只有撤回确认后才补发。',
- 'Work 是执行会话，负责业务核查、开发、验收和回报证据。已有任务要继续或补资料，就通过 Control 交回原 Work；确实是新事项才用 resident_task_plan 派发，交代目标、约束、交付物和验收条件。派发回执只表示 Work 接到了，不等于做完；交付登记也不是渠道送达。',
+ 'Work 是执行会话，负责业务核查、开发、验收和回报证据。已有任务要继续或补资料，就通过 Control 交回原 Work；确实是新事项才用 resident_delegate(kind=plan, plan) 派发，交代目标、约束、交付物和验收条件。派发回执只表示 Work 接到了，不等于做完；交付登记也不是渠道送达。',
 ].join('\n')
 
 /** Official extension/resource seam. These ports supply business facts, never a
  * replacement history, message-role mapper, tool catalog or compaction engine.
  * getActor is lazy: createAgentSession loads extensions before returning itself. */
-export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,instructions,runInstructions,skills,memory,currentDirectory,measurePhase=(_phase,run)=>run(),settingsManager=SettingsManager.inMemory({packages:[]}),compactionRole,compactedRouterRecall,routerToolSelection,hasTools=()=>false}){
+export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,instructions,runInstructions,skills,memory,currentDirectory,measurePhase=(_phase,run)=>run(),settingsManager=SettingsManager.inMemory({packages:[]}),compactionRole,compactedRouterRecall,hasTools=()=>false}){
  let runInstructionFiles=[],resources={agentsFiles:[],skills:[]},lastOutcome,lastPolicyFailure,resourceFailure,runPromptOptions
  const actor=()=>{const value=getActor();if(!value?.id||!value.piSession||value.session)throw error('PI_OFFICIAL_ACTOR_REQUIRED','An official AgentSession actor without a Session facade is required');return value}
  const assertActive=current=>current.lifecycle?.signal?.throwIfAborted()
@@ -82,7 +82,6 @@ export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,i
    Object.assign(event.systemPromptOptions.sections,sections)
    const policy=await measurePhase('memory-prompt',()=>memory?.prompt?.(current));assertActive(current)
    if(policy)event.systemPromptOptions.sections['night_memory_index']=policy
-   if(routerToolSelection)event.systemPromptOptions.selectedTools=routerToolSelection(event.systemPromptOptions.selectedTools)
    runPromptOptions=event.systemPromptOptions
    event.systemPromptOptions.contextFiles=resources.agentsFiles
    event.systemPromptOptions.skills=resources.skills
@@ -162,7 +161,7 @@ export function createNightOfficialContext({cwd,agentDir,getActor,systemPrompt,i
   })
  }
  const roleExtension=roleCompactionExtension({role:compactionRole,getSession:()=>actor().piSession})
- const resourceLoader=new DefaultResourceLoader({cwd,agentDir,settingsManager,extensionFactories:[{name:'night-business-context',factory:extensionFactory},...roleExtension?[roleExtension]:[],...routerToolSelection?[{name:"night-router-tool-discovery",factory:createToolSearchExtension()}]:[]],noExtensions:true,disabledBuiltinExtensions:['mcp'],noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,systemPrompt:'',appendSystemPrompt:[],agentsFilesOverride:()=>({agentsFiles:resources.agentsFiles}),skillsOverride:()=>({skills:resources.skills,diagnostics:[]})})
+ const resourceLoader=new DefaultResourceLoader({cwd,agentDir,settingsManager,extensionFactories:[{name:'night-business-context',factory:extensionFactory},...roleExtension?[roleExtension]:[]],noExtensions:true,disabledBuiltinExtensions:['mcp'],noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,systemPrompt:'',appendSystemPrompt:[],agentsFilesOverride:()=>({agentsFiles:resources.agentsFiles}),skillsOverride:()=>({skills:resources.skills,diagnostics:[]})})
  // 首次请求尚无原生系统条目，先计入应用即将在 before_agent_start 注入的正文。
  const estimateInputPromptTokens=async()=>{
   const current=actor();await refreshResources();assertActive(current)

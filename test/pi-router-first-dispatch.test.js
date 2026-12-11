@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 const call=(tool,args)=>({tool,args})
 const settled=(h,body)=>body.messages.at(-1)?.role==='tool'&&h.results.at(-1)?.name==='resident_router_settle'&&!h.results.at(-1)?.result.isError
@@ -75,7 +75,7 @@ for(const scenario of archivedOnly?['old-finish']:['finish','reply-freeze','depe
  await Promise.all([executionEntered.promise,routerHeld.promise])
  assert.equal(completedReturned,false,'Router finishing/reply freeze is still held')
  assert.equal(planRequestCount,baseline?3:1)
- const plannedIndex=h.results.findIndex(row=>row.name==='resident_task_plan');assert.ok(plannedIndex>=0)
+ const plannedIndex=h.results.findIndex(row=>routerResultName(row)==='resident_task_plan');assert.ok(plannedIndex>=0)
  assert.deepEqual(h.results.slice(0,plannedIndex).map(row=>row.name),baseline?['resident_task_query','memory_read']:[])
  const task=await h.query('task.get',{taskId:'first-task'});assert.equal(task.sessionId,sessionId);assert.equal(task.leaseEpoch,1)
  assert.ok(Number.isFinite(committedAt)&&executionAt>=committedAt)
@@ -115,5 +115,5 @@ if(!archivedOnly)for(const kind of ['status','chat','ambiguous'])test('first-tur
   return call('resident_router_settle',{operationId:'silent',eventIds:input.events.map(event=>event.id),noTaskDispositions:[{eventId:event.id,outcome:kind==='ambiguous'?'clarification':kind==='status'?'handled-inline':'context-only',...kind==='ambiguous'?{notificationId,missingInformation:['target','scope']}:{},sourceQuote:event.source.text,reason:'Controlled case has no execution instruction; status was checked or specific missing inputs requested'}]})
  })
  await h.receive(channelMessage(kind,{text}));await h.service.whenIdle().catch(error=>assert.equal(error.code,'ROUTER_BATCH_UNSETTLED'))
- assert.equal((await h.query('task.list')).length,0);assert.ok(!h.results.some(row=>row.name==='resident_task_plan'));assert.equal(h.sent.length,kind==='chat'?0:1)
+ assert.equal((await h.query('task.list')).length,0);assert.ok(!h.results.some(row=>routerResultName(row)==='resident_task_plan'));assert.equal(h.sent.length,kind==='chat'?0:1)
 })

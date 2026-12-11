@@ -17,7 +17,7 @@ test('real Router create and live supplements pass only a faithful handoff and a
  const materialBody='SYNTHETIC ATTACHMENT EVIDENCE'
  const acted=new Set(),calls=[];let execution=0,h,sourceId,attachmentPath
  h=await residentRouterHost(t,async body=>{
-  if(requestTools(body).includes('resident_task_plan')){
+  if(body.tools?.some(tool=>tool.function.name==='resident_delegate'&&tool.function.parameters.properties.plan)){
    const input=requestEnvelope(body,'Router 请求：'),source=input.events.find(event=>event.source)?.source
    if(source&&!acted.has(source.messageId)){
     acted.add(source.messageId)

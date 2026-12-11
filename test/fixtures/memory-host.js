@@ -4,13 +4,41 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createHost} from '../../src/host.js'
 import {randomUUID} from 'node:crypto'
+// Scripts may use the older scenario labels; the wire always uses Control.
+const controlScenarioKinds=Object.freeze({
+ resident_task_plan:'plan',resident_self_check_review:'review-self-check',resident_historical_review_record:'record-historical-review',
+ resident_task_outcome_review:'review-outcome',resident_task_review_batch:'review-task-batch',resident_inbox_link_task:'link-task',
+ resident_task_fetch_materials:'fetch-materials',resident_task_reuse_reply:'reuse-reply',resident_review_held_source:'review-held-source',
+ resident_memory_remember:'maintain-memory',
+ resident_memory_forget:'forget-memory',
+ resident_memory_review:'review-memory',
+ resident_memory_reconcile:'reconcile-memory',
+ resident_resource_temperature:'set-resource-temperature',
+ resident_skill_mutate:'manage-skill',
+})
+export function canonicalControlFixtureChoice(name,args,properties){
+ if(name==='resident_self_check_tasks'&&properties?.lookup?.properties?.selfCheckTasks)
+  return {name:'resident_delegate',args:{kind:'lookup',lookup:{selfCheckTasks:args}}}
+ const kind=controlScenarioKinds[name]
+ return kind&&properties?.[kind]?{name:'resident_delegate',args:{kind,[kind]:args}}:{name,args}
+}
+export function controlScenarioName(name,args){
+ if(name!=='resident_delegate')return name
+ if(args?.kind==='lookup'&&args.lookup?.selfCheckTasks)return 'resident_self_check_tasks'
+ return Object.keys(controlScenarioKinds).find(label=>controlScenarioKinds[label]===args?.kind)??name
+}
+export function controlScenarioArgs(name,args){
+ return controlScenarioName(name,args)!==name?(args.kind==='lookup'?args.lookup.selfCheckTasks:args[args.kind]):args
+}
+
 export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',background=false,portable=true,dingtalkProfileRunner,hostConfig={},inheritedEnvironment={},strictModelDecisions=false,rawInboxDecision=false}={}){
   const root=await mkdtemp(join(tmpdir(),'night-memory-wire-')),requests=[],errors=[];let host
   const server=createServer(async(req,res)=>{
     req.setEncoding('utf8')
     let raw='';for await(const chunk of req)raw+=chunk
     const body=JSON.parse(raw);requests.push(body)
-    const inbox=body.tools?.find(tool=>tool.function.name==='resident_delegate')?.function.parameters?.properties?.inboxDecision
+    const control=body.tools?.find(tool=>tool.function.name==='resident_delegate')?.function.parameters?.properties
+    const inbox=control?.inboxDecision
     const fixtureBody=inbox&&!rawInboxDecision?legacyInboxScriptBody(body,inbox):body
     const selection=JSON.stringify(body.messages).includes('NIGHT_BOT_REFLECTION_SELECT')
     let decision=scriptedAdmissionDecisions(body,selection?scriptedAdmissionSelection(body):await decide(fixtureBody)??scriptedSkillGeneration(body))
@@ -27,6 +55,10 @@ export async function memoryHost(t,decide=()=>undefined,{callIdPrefix='',backgro
     }
     if(inbox&&!rawInboxDecision&&decision){
       const forward=call=>call.tool==='resident_router_settle'?{...call,tool:'resident_delegate',args:{kind:'inbox-decision',inboxDecision:call.args}}:call
+      decision=decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(forward)}:forward(decision)
+    }
+    if(control&&decision){
+      const forward=call=>{const {name,args}=canonicalControlFixtureChoice(call.tool,call.args,control);return {...call,tool:name,args}}
       decision=decision.toolBatch?{...decision,toolBatch:decision.toolBatch.map(forward)}:forward(decision)
     }
     if(decision?.error){res.writeHead(decision.errorStatus??400,{'content-type':'application/json',...decision.headers});res.end(JSON.stringify({error:{message:decision.error,type:'invalid_request_error'}}));return}

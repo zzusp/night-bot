@@ -18,12 +18,18 @@ test('committed native Router plan yields a single readable authenticated receip
   if(tools.includes('task_result'))return {tool:'task_result',args:{decision:{action:'complete',summary:'前置条件已核对',evidence:[],limitations:[]}}}
   if(!tools.includes('resident_router_settle'))return {text:'Ready'}
   const request=requestEnvelope(body,'Router 请求：')
-  if(body.messages.at(-1)?.role==='tool'&&body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name==='resident_router_settle')return {text:'Settled'}
+  const last=body.messages.at(-1)?.role==='tool'?body.messages.findLast(row=>row.role==='assistant')?.tool_calls?.at(-1)?.function?.name:undefined
+  if(last==='resident_router_settle')return {text:'Settled'}
+  const recheck=request.events.find(event=>event.kind==='router.dependency-recheck')
+  if(recheck&&last!=='resident_dependency_evaluate'){
+   const {dependencyId,completionEventId}=recheck.dependencyRecheck
+   return {tool:'resident_dependency_evaluate',args:{operationId:'fixture-dependency',dependencyId,completionEventId,decision:'wait',evidence:['验收回执仅核对原计划。']}}
+  }
   if(!planned){
    planned=true
    const source=request.events.find(event=>event.source).source
-   return {tool:'resident_task_plan',args:{operationId:'fixture-plan',sourceId:source.sourceId,messageVersion:source.version,tasks,
-    dependencies:[{taskId:tasks[1].taskId,prerequisiteTaskId:tasks[0].taskId,condition}]}}
+   return {tool:'resident_delegate',args:{kind:'plan',plan:{operationId:'fixture-plan',sourceId:source.sourceId,messageVersion:source.version,tasks,
+    dependencies:[{taskId:tasks[1].taskId,prerequisiteTaskId:tasks[0].taskId,condition}]}}}
   }
   return {tool:'resident_router_settle',args:{operationId:'settle:'+request.events.map(event=>event.id).join(','),eventIds:request.events.map(event=>event.id)}}
  },{strictModelDecisions:true})
@@ -43,7 +49,7 @@ test('committed native Router plan yields a single readable authenticated receip
   const response=await fetch(endpoint+'?stream=1',{headers})
   assert.equal(response.status,200)
   const page=await response.json()
-  const [call,output]=page.items.filter(row=>row.toolName==='resident_task_plan')
+  const [call,output]=page.items.filter(row=>row.toolName==='resident_control_plan')
   assert.equal(output.isError,false,output.text)
   const receipt=planReceipt(output)
   assert.ok(receipt,'supported projection: '+output.text)

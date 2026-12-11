@@ -44,7 +44,7 @@ test('global Router handles ordinary task status and personal memory through the
  },{rawMessaging:true,strictModelDecisions:true,config:{globalRouter:true}})
  await h.receive(channelMessage('native-seed',{text:'Create a fixture task called Existing status.'}))
  await h.service.whenIdle()
- assert.equal(h.results.find(row=>row.name==='resident_task_plan').result.isError,false)
+ assert.equal(h.results.find(row=>routerResultName(row)==='resident_task_plan').result.isError,false)
  await h.receive(channelMessage('native-progress',{text:'What is the status of Existing status?'}))
  await eventually(()=>h.sent.some(row=>row.text==='Existing status checked.'),'direct task status reply')
  assert.ok(!h.results.some(row=>row.name==='resident_delegate'&&row.args?.kind==='lookup'&&!!row.args.lookup?.background))

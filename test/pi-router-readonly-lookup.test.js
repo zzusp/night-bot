@@ -1325,7 +1325,7 @@ test('native Router compaction restores roles, contact index and exact-scope wor
    return {text:'Retain only the known work references.'}
   }
   const packet=input(body),prompt=system(body)
-  samples.push({prompt,events:packet?.events??[]})
+  samples.push({prompt,events:packet?.events??[],tools:body.tools.map(tool=>tool.function.name)})
   if(done(body))return {text:'Settled'}
   return call('resident_router_settle',{operationId:'settle:'+packet.events.map(event=>event.id),eventIds:packet.events.map(event=>event.id)})
  },{config:{globalRouter:true},wrapStore:store=>({...store,query(q){if(q.kind==='router.compacted-work')reads++;return store.query(q)}})})
@@ -1376,6 +1376,11 @@ test('native Router compaction restores roles, contact index and exact-scope wor
  assert.match(guides[0].prompt,/Control 是按需启动的内部会话。用 resident_delegate/)
  assert.match(guides[0].prompt,/用 resident_delegate 传确定的任务和动作/)
  assert.match(guides[0].prompt,/Work 是执行会话.*交回原 Work/)
+ for(const sample of [samples[0],guides[0]]){
+  for(const name of ['resident_task_plan','resident_self_check_tasks','resident_self_check_review','tool_search'])assert.ok(!sample.tools.includes(name))
+  assert.doesNotMatch(sample.prompt,/resident_task_plan|resident_self_check_tasks|resident_self_check_review|tool_search/)
+ }
+ assert.match(guides[0].prompt,/resident_delegate\(kind=plan, plan\)/)
  assert.match(guides[0].prompt,/派发回执只表示 Work 接到了，不等于做完/)
  assert.doesNotMatch(guides[0].prompt,/compaction-work-other/)
  assert.ok(guides[0].prompt.includes(contact),'contact index from the current workspace')

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestTools,requestText,eventually,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 import {MODEL_ROLES,resolveRoleModels} from '../src/role-models.js'
 import {taskNotificationRecovery} from '../packages/dingtalk-core/notification-delivery.js'
@@ -114,7 +114,7 @@ for(const edit of ['update','retract'])test('direct versions remain auditable wi
  assert.equal(await h.query('router.inbox-count',{conversationId}),0)
  assert.equal(h.sent.length,0);assert.equal((await h.query('task.list')).length,0)
  assert.equal((await h.query('source.list')).length,2)
- assert.ok(h.results.some(row=>row.name==='resident_task_plan'&&row.result.isError&&JSON.stringify(row.result).includes('ROUTER_SOURCE_STALE')))
+ assert.ok(h.results.some(row=>routerResultName(row)==='resident_task_plan'&&row.result.isError&&JSON.stringify(row.result).includes('ROUTER_SOURCE_STALE')))
  const count=h.requests.length;await h.restart();await h.service.whenIdle();assert.equal(h.requests.length,count)
 })
 
