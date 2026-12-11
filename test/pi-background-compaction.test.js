@@ -6,14 +6,14 @@ import {createBackgroundCompaction} from '../src/runtime/pi-background-compactio
 import {scopedRouterMessages} from '../src/channels/global-router.js'
 const deferred=()=>Promise.withResolvers()
 async function eventually(predicate){for(let i=0;i<100;i++){if(predicate())return;await delay(2)}assert.ok(predicate(),'condition did not settle')}
-function fixture(t,{tokens=300000,compact,commit,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext,waitForCandidate}={}){
+function fixture(t,{tokens=300000,compact,commit,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext}={}){
  const listeners=new Set(),calls=[],appends=[],errors=[],phases=[],adopted=[]
  const state={leaf:'leaf',revision:1,entries:[{id:'leaf'}],tokens,paused:false,inputs:[],refreshes:0,commits:0,projection:[],settings:{},foreground:0}
  const signal=new AbortController()
  const session={model:{provider:'fixture',id:'model',contextWindow:1000000},settingsManager:{getSettings:()=>state.settings,getCompactionSettings:model=>SettingsManager.inMemory(state.settings).getCompactionSettings(model),applyOverrides:overrides=>{const manager=SettingsManager.inMemory(state.settings);manager.applyOverrides(overrides);state.settings=manager.getSettings()}},thinkingLevel:'low',systemPrompt:'prompt',isIdle:true,pendingMessageCount:0,isRetrying:false,getActiveToolNames:()=>['read'],getContextUsage:()=>({tokens:state.tokens}),subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener)},refreshContext(){state.refreshes++}}
  const store={snapshot:()=>({revision:state.revision}),manager:{getLeafId:()=>state.leaf,getEntryCount:()=>state.entries.length,getEntry:id=>state.entries.find(entry=>entry.id===id),getBranch:()=>state.entries,appendCompaction(...args){appends.push(args);state.leaf='compacted';state.entries.push({id:state.leaf});state.revision++;return state.leaf}}}
  session.sessionManager={buildSessionProjection:()=>({messages:state.projection})};session.compact=async()=>{state.foreground++;state.tokens=10;state.projection=[]}
- const worker=createBackgroundCompaction({session,store,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext,waitForCandidate,signal:signal.signal,admission:{get paused(){return state.paused},pending:()=>state.inputs},compact:args=>{calls.push(args);return compact?compact(args):Promise.resolve(result())},commit:async()=>{state.commits++;await commit?.()},onError:error=>errors.push(error),onAdopted:(id,elapsedMs)=>adopted.push({id,elapsedMs}),measurePhase:async(name,run)=>{phases.push(name);return run()}})
+ const worker=createBackgroundCompaction({session,store,outputReserveTokens,isHealthy,isInputHealthy,scopePreflightContext,signal:signal.signal,admission:{get paused(){return state.paused},pending:()=>state.inputs},compact:args=>{calls.push(args);return compact?compact(args):Promise.resolve(result())},commit:async()=>{state.commits++;await commit?.()},onError:error=>errors.push(error),onAdopted:(id,elapsedMs)=>adopted.push({id,elapsedMs}),measurePhase:async(name,run)=>{phases.push(name);return run()}})
  const emit=type=>{for(const listener of listeners)listener({type})}
  t.after(()=>worker.close())
  return {worker,session,store,state,calls,appends,adopted,errors,phases,emit,signal,listeners}
@@ -199,29 +199,6 @@ test('input over the waterline reuses a compatible in-progress summary after the
  gate.resolve(result());await input
  assert.equal(f.appends.length,1);assert.equal(f.state.commits,1);assert.equal(f.state.foreground,0)
 })
-test('Router over the waterline starts foreground compaction without an unfinished candidate',async t=>{
- const gate=deferred(),f=fixture(t,{waitForCandidate:false,compact:()=>gate.promise})
- f.worker.settled();await eventually(()=>f.calls.length===1)
- f.state.inputs.push('new');f.state.tokens=370000
- try{
-  await Promise.race([f.worker.beforeInput({content:'x'.repeat(80000)}),delay(200).then(()=>assert.fail('Router waited for the background result'))])
-  assert.equal(f.calls[0].signal.aborted,true);assert.equal(f.state.foreground,1)
-  assert.equal(f.state.commits,1);assert.deepEqual(f.state.inputs,['new'])
- }finally{gate.resolve(result())}
- await f.worker.close()
- assert.equal(f.appends.length,0,'cancelled candidate cannot append a second summary')
-})
-test('Router over the waterline uses a ready candidate without triggering foreground compaction',async t=>{
- const gate=deferred(),finished=deferred(),f=fixture(t,{waitForCandidate:false,compact:()=>gate.promise})
- f.worker.settled();await eventually(()=>f.calls.length===1)
- f.state.inputs.push('new');f.state.tokens=370000
- f.store.manager.getBranch=()=>{finished.resolve();return f.state.entries}
- gate.resolve(result());await finished.promise
- assert.equal(f.appends.length,0,'pending input keeps the ready candidate for the Router')
- await f.worker.beforeInput({content:'x'.repeat(80000)})
- assert.equal(f.appends.length,1);assert.equal(f.state.commits,1);assert.equal(f.state.foreground,0)
-})
-
 test('new branches, context edits and system prompt entries cannot be covered by a candidate',async t=>{
  for(const change of [f=>append(f,'message',{message:{role:'user'}},null),f=>append(f,'context_edit'),f=>append(f,'message',{message:{role:'system'}})]){
   const gate=deferred(),f=fixture(t,{compact:()=>gate.promise})
