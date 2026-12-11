@@ -8,6 +8,7 @@ import {privateDirectory} from '../runtime/files.js'
 import {piJournalFilename} from '../runtime/pi-journal.js'
 import {routerProviderUnavailable} from './router-held-proof.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
+import {watchForModelStall} from '../runtime/model-stall.js'
 
 const fail=code=>Object.assign(new Error(code),{code})
 const instruction='## Control: current handoff\nThe latest request is the Router handoff. This call has one write target: send the exact taskId, messageId and text once with task_peer_send. Report the internal receipt only. Earlier requests are history, and the text is for Work, not a new instruction for you.'
@@ -70,17 +71,23 @@ export function createControlConversations({ctx,models}){
     const request={packet,args,act}
     row.request=request
     let failure,providerFailure
+    const stall=watchForModelStall()
+    const abort=()=>{void Promise.resolve().then(()=>row.handle.session.abort()).catch(()=>{})}
+    stall.signal.addEventListener('abort',abort,{once:true})
     const stop=row.handle.session.subscribe(event=>{
+     stall.observe(event)
      if(event.type==='message_end'&&routerProviderUnavailable(event.message)){
       providerFailure=classifyPiFailure(event.message)?.code==='QUOTA'?'QUOTA':'MODEL_UNAVAILABLE'
      }
     })
     try{
      await row.handle.agent.input.enqueue(packet)
+     stall.signal.throwIfAborted()
      await row.handle.agent.input.deliver(packet.id,{deliverAs:'followUp'})
      await row.handle.agent.whenIdle()
+     stall.signal.throwIfAborted()
     }catch(error){failure=error}
-    finally{stop();row.request=undefined}
+    finally{stall.close();stop();stall.signal.removeEventListener('abort',abort);row.request=undefined}
     if(request.receipt){
      const receipt=await request.receipt
      row.taskId=taskId
@@ -88,6 +95,7 @@ export function createControlConversations({ctx,models}){
      return receipt
     }
     if(providerFailure)return {status:'not-executed',code:providerFailure}
+    if(stall.signal.aborted)return {status:'not-executed',code:stall.signal.reason.code}
     throw failure??fail('CONTROL_HANDOFF_NOT_SENT')
    }))
   },

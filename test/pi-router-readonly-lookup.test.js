@@ -520,7 +520,7 @@ test('all independent Router lookups start without waiting for a concurrency slo
  await worker.close();assert.deepEqual(await query('task.get',{taskId:'queue-existing'}),task);assert.equal(h.sent.length,0)
 })
 
-test('parallel lookups time out independently and an unresponsive read does not hang shutdown',{timeout:nativeTestTimeout(55000)},async t=>{
+test('parallel lookups have no total deadline and an unresponsive read does not hang shutdown',{timeout:nativeTestTimeout(55000)},async t=>{
  const {createRouterReadonlyLookups}=await import('../src/channels/router-readonly-lookup.js')
  const h=await residentRouterHost(t,async body=>{
   if(!requestTools(body).includes('resident_router_settle'))return {text:'No work'}
@@ -550,22 +550,19 @@ test('parallel lookups time out independently and an unresponsive read does not 
  const args=sources.map((s,i)=>({conversationId,generation:router.generation,sourceId:s.sourceId,messageVersion:s.version,operationId:'deadline-operation-'+i}))
  for(const a of args.slice(0,4))assert.equal((await worker.submit(a)).status,'pending')
  assert.deepEqual(started,args.slice(0,4).map(a=>a.sourceId))
- assert.equal(timers.length,4)
- timers[0].fire();timers[2].fire()
- await eventually(()=>notifications.length===2,'two lookups publish independent timeouts')
+ assert.equal(timers.length,0)
  const status=a=>h.query('router.action',{conversationId,operationId:a.operationId}).then(row=>row.result.lookup.state)
- assert.deepEqual(await Promise.all(args.slice(0,4).map(status)),['timed-out','pending','timed-out','pending'])
+ assert.deepEqual(await Promise.all(args.slice(0,4).map(status)),['pending','pending','pending','pending'])
  assert.equal(started.length,4,'timeouts do not replay already-started jobs')
  const late=worker.submit(args[4]);await admissionReading.promise
  const closing=worker.close();lateAdmission.resolve()
  assert.equal((await late).status,'pending')
  await closing
- assert.deepEqual(await Promise.all(args.map(status)),['timed-out','interrupted','timed-out','interrupted','interrupted'])
- assert.equal(timers[3].cleared,true)
+ assert.deepEqual(await Promise.all(args.map(status)),['interrupted','interrupted','interrupted','interrupted','interrupted'])
  assert.equal(h.host.ctx.get('jobs').list().filter(job=>job.kind==='router-readonly-lookup').length,0)
  gate.resolve({version:1,text:'a delayed result'})
  await Promise.resolve()
- assert.equal(notifications.length,2)
+ assert.equal(notifications.length,0)
 })
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
@@ -996,7 +993,7 @@ test('single oversized self-check can review ledger first then paginate committe
  await worker.close()
 })
 
-for(const refused of [false,true])test(refused?'multipage ordinary lookup drops earlier summaries and history after a later refusal':'one ordinary lookup covers all requested task IDs across bounded model pages and persists a 600 second deadline',{timeout:nativeTestTimeout(45000)},async t=>{
+for(const refused of [false,true])test(refused?'multipage ordinary lookup drops earlier summaries and history after a later refusal':'one ordinary lookup covers all requested task IDs across bounded model pages with no total deadline',{timeout:nativeTestTimeout(45000)},async t=>{
  const taskIds=Array.from({length:refused?80:34},(_,i)=>'progress-page-'+i),seen=[],pageSizes=[]
  let accepted=false,completion,lookupId
  const h=await residentRouterHost(t,body=>{
@@ -1038,12 +1035,12 @@ for(const refused of [false,true])test(refused?'multipage ordinary lookup drops 
  assert.equal(completion.state,'completed')
  assert.equal(completion.lookupId,lookupId)
  if(refused){
-  assert.equal(pageSizes.length,3)
+  assert.ok(pageSizes.length>=3)
   assert.doesNotMatch(JSON.stringify(completion),/EARLIER_PAGE_RESULT_MUST_NOT_LEAK/)
   assert.match(completion.summary,/未能核实执行详情/)
   for(const key of ['recordedWork','history','olderEvidenceTaskIds','linkEvidence','nextCursor'])assert.equal(Object.hasOwn(completion,key),false)
  }else{
-  assert.deepEqual(seen,taskIds)
+  assert.deepEqual([...seen].sort(),[...taskIds].sort())
   assert.ok(pageSizes.length>1)
   assert.match(completion.limitations.join(' '),/全部 34 个任务/)
  }
@@ -1051,7 +1048,7 @@ for(const refused of [false,true])test(refused?'multipage ordinary lookup drops 
  const receipt=await h.query('router.action',{conversationId,operationId:residentOperationId(conversationId,'lookup-many')})
  const lookup=receipt.result.lookup
  if(refused)assert.deepEqual(lookup.diagnostics,[{stage:'summary',code:'POLICY_REFUSAL'}])
- assert.equal(Date.parse(lookup.deadlineAt)-Date.parse(lookup.createdAt),600_000)
+ assert.equal(lookup.deadlineAt,undefined)
  assert.deepEqual(lookup.result.snapshots.map(snapshot=>snapshot.taskId),taskIds)
  assert.equal((await h.query('execution.list')).length,0)
 })

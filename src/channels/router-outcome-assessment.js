@@ -1,4 +1,5 @@
 import {layoutModelText} from '../runtime/model-request-layout.js'
+import {watchForModelStall,readModelUntilIdle,mapModelFanout,modelFanoutConcurrency} from '../runtime/model-stall.js'
 import {Agent} from '@earendil-works/pi-agent-core'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
@@ -23,11 +24,7 @@ async function runReviewInference({resolved,signal,systemPrompt,content,tool,max
   signal:options?.signal?AbortSignal.any([signal,options.signal]):signal,...resolved.thinkingLevel===undefined?{}:{reasoning:resolved.thinkingLevel},
   maxTokens:Math.min(maxTokens,model.maxTokens??maxTokens)})
  if(!tool){
-  const direct=stream(resolved.model,{systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]})
-  for await(const _ of direct)signal.throwIfAborted()
-  const result=await direct.result()
-  signal.throwIfAborted()
-  return result
+  return readModelUntilIdle(signal,active=>stream(resolved.model,{systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},{signal:active}))
  }
  let dispatched=false
  const agent=new Agent({
@@ -41,12 +38,14 @@ async function runReviewInference({resolved,signal,systemPrompt,content,tool,max
   streamFn:stream,
   prepareNextTurnWithContext:({context})=>dispatched?{context:{...context,tools:[]}}:undefined,
  })
+ const stall=watchForModelStall(),active=AbortSignal.any([signal,stall.signal])
+ const unsubscribe=agent.subscribe(event=>stall.observe(event))
  const abort=()=>agent.abort()
- signal.addEventListener('abort',abort,{once:true})
+ active.addEventListener('abort',abort,{once:true})
  try{
-  await agent.prompt(content);signal.throwIfAborted()
+  await agent.prompt(content);active.throwIfAborted()
   return agent.state.messages.findLast(message=>message.role==='assistant')
- }finally{signal.removeEventListener('abort',abort);await agent.waitForIdle()}
+ }finally{stall.close();unsubscribe();active.removeEventListener('abort',abort);await agent.waitForIdle()}
 }
 
 async function reviewMemory(store,evidence,signal){
@@ -71,7 +70,7 @@ async function reviewMemory(store,evidence,signal){
 
 export function createRouterOutcomeAssessment({ctx,query,command,models,schedule,reportFailure=()=>{},setTimer=setTimeout,clearTimer=clearTimeout}){
  const queue=ctx.get('jobs').createDeadlineQueue({kind:'router-outcome-assessment',label:'Router requested outcome evidence review',
-  outputLimitBytes:8192,concurrency:Infinity,timeoutMs:90000})
+  outputLimitBytes:8192,concurrency:Infinity})
  const principles=()=>readRouterPrinciples(ctx.get('runtimePaths'))
  const load=(conversationId,eventId)=>query('router.assessment-input',{conversationId,eventId})
  const lookup=async (conversationId,eventId)=>{
@@ -96,15 +95,15 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   const evidence=currentEvidence.result?.evidence??[]
   const canSplit=evidence.length>1||(currentEvidence.requirements?.length??0)>1
   const tool=canSplit?{name:'check_evidence',label:'并行检查验收证据',
-    description:'可选：一批并行核对 2 或 3 个可独立验收的条件。criterion 写清要核对什么；evidenceIndexes 按当前 result.evidence 从 0 开始选择相关证据；没有关联记录时传空数组。不要拆同一结论的依赖步骤。',
-    parameters:{type:'object',additionalProperties:false,required:['checks'],properties:{checks:{type:'array',minItems:2,maxItems:3,items:{
+    description:'可选：一批并行核对 多个可独立验收的条件。criterion 写清要核对什么；evidenceIndexes 按当前 result.evidence 从 0 开始选择相关证据；没有关联记录时传空数组。不要拆同一结论的依赖步骤。',
+    parameters:{type:'object',additionalProperties:false,required:['checks'],properties:{checks:{type:'array',minItems:2,maxItems:modelFanoutConcurrency,items:{
      type:'object',additionalProperties:false,required:['criterion','evidenceIndexes'],properties:{
       criterion:{type:'string',minLength:1,maxLength:280},evidenceIndexes:{type:'array',items:{type:'integer',minimum:0},maxItems:12}
      }
     }}}},
     async execute(_id,{checks},toolSignal){
      const branchSignal=toolSignal?AbortSignal.any([signal,toolSignal]):signal
-     const results=await Promise.all(checks.map(async ({criterion,evidenceIndexes})=>{
+     const results=await mapModelFanout(checks,branchSignal,async ({criterion,evidenceIndexes})=>{
       try{
        branchSignal.throwIfAborted()
        const branchContent=layoutModelText(JSON.stringify({criterion,objective:currentEvidence.objective,
@@ -121,7 +120,7 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
       }catch{
        return {criterion,unavailable:true}
       }
-     }))
+     })
      branchSignal.throwIfAborted()
      return {content:[{type:'text',text:JSON.stringify(results)}]}
     }
@@ -150,7 +149,7 @@ export function createRouterOutcomeAssessment({ctx,query,command,models,schedule
   if(closed)return
   const count=(attempts.get(event.id)??0)+1
   attempts.set(event.id,count)
-  queue.enqueue(event.id,{deadlineAt:Date.now()+120000,run:async signal=>{
+  queue.enqueue(event.id,{run:async signal=>{
    const snapshot=await lookup(conversationId,event.id)
    if(!snapshot)return {stale:true}
    const evidence=snapshot.input.evidence
