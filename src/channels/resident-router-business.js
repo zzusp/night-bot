@@ -1669,8 +1669,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
                 const match=matches.find(task=>task.taskId===taskId)
                 const record=await optional(()=>invoke(controlOperations.get(controlLookupFields.taskRecord),{taskId,detail:'full'},exec))
                 if(!record.task)return {...match,taskId,evidenceStatus:'unavailable',...record.code?{code:record.code}:{}}
-                const {task,recordedWork}=record
-                return {...routerTaskSummary(task),...task.nextStep!==undefined?{nextStep:task.nextStep}:{},
+                const {task,recordedWork,timing}=record
+                return {...routerTaskSummary(task),...timing?.nextStep?{nextStep:timing.nextStep}:{},
                   currentClaim:currentTaskClaim(task),...recordedWork?{recordedWork}:{}}
               })
               const relatedMessages=await related
@@ -1685,11 +1685,11 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
             optional(()=>readers.reply({taskId:selectedId,limit:4})),
             related,
           ])
-          const {task,recordedWork,dependencies}=record
+          const {task,recordedWork,dependencies,timing}=record
           const refs=task.sourceRefs??[]
           const ids=[...new Set([...refs.slice(0,1),...refs.slice(-2)])]
           const linkedMessages=await Promise.all(ids.map(sourceId=>optional(()=>readers.inbox({sourceId}))))
-          return {task:routerTaskSummary(task),currentClaim:currentTaskClaim(task),...task.nextStep!==undefined?{nextStep:task.nextStep}:{},...recordedWork?{recordedWork}:{},dependencies:dependencies?.slice(0,6)??[],
+          return {task:routerTaskSummary(task),currentClaim:currentTaskClaim(task),...timing?.nextStep?{nextStep:timing.nextStep}:{},...recordedWork?{recordedWork}:{},dependencies:dependencies?.slice(0,6)??[],
             linkedMessages,replyReceipts,...relatedMessages?{relatedMessages}:{}}
         })
         await current(exec)
