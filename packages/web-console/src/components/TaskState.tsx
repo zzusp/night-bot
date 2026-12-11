@@ -35,7 +35,7 @@ export function taskPresentation(task: Task): TaskPresentation {
   const plan = task.followUpPlan;
   if (task.pendingFollowUp === true && typeof plan?.action === 'string' && plan.action.trim()
     && typeof plan.owner === 'string' && plan.owner.trim()
-    && typeof plan.expectedAt === 'string' && Number.isFinite(Date.parse(plan.expectedAt))) return {state: 'follow-up', followUp: plan, ...(plan.waitKind === 'prerequisite' ? {detail: '等前置任务'} : {})};
+    && typeof plan.expectedAt === 'string' && Number.isFinite(Date.parse(plan.expectedAt))) return {state: 'follow-up', followUp: plan};
   if (task.state === 'queued' && task.lifecycleStage === 'attention' && !task.archivedAt) return {ledgerGap: true, detail: '等前置任务，缺少跟进安排'};
   if (task.lifecycleStage === 'recovering') return {state: 'running', detail: '恢复中'};
   if (task.lifecycleStage === 'executing' || !task.lifecycleStage && task.state === 'running') return {state: 'running'};
