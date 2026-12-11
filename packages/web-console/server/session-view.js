@@ -208,16 +208,27 @@ const publicToolFailures = new Map([
   ['AbortError:ABORTED_BEFORE_DISPATCH', '调用在执行前已取消。'],
   ['AuthorizationDeclinedError:DECLINED', '本次操作未获批准，请核对授权。'],
 ])
-function toolFailure(call, message) {
+const legacyPeerGateText = 'A teammate message is queued. Read it before deciding whether to reissue this tool.'
+function toolFailure(call, message, identity, entry) {
   const fallback = {reason: '未记录失败原因'}
-  // Unknown/custom tool bodies cannot lend themselves the Host error contract.
-  if (!call || call.name !== message.toolName || !(Object.hasOwn(toolInputs, call.name) || hasCoreToolActivity(call.name) || call.name === 'resident_reply_query')) return fallback
+  if (!call || call.name !== message.toolName) return fallback
+  const known = Object.hasOwn(toolInputs, call.name) || hasCoreToolActivity(call.name) || call.name === 'resident_reply_query'
+  const original = entry.type === 'message' && entry.message
+  const exact = original?.role === 'toolResult' && original.isError === true && original.toolName === message.toolName
+    && original.toolCallId === message.toolCallId && isDeepStrictEqual(original.content,message.content)
+    && isDeepStrictEqual(original.details,message.details)
+  if (identity.taskId && exact && (known || taskTextTools.has(call.name) || ['task_peer_send','task_peer_list','task_peer_wait','task_peer_request'].includes(call.name))
+    && original.durationMs === undefined && isDeepStrictEqual(message.details,{})
+    && isDeepStrictEqual(message.content,[{type:'text',text:legacyPeerGateText}]))
+    return {reason:'旧版在同伴消息排队时跳过了这次工具调用。',notExecuted:true}
+  if (!known) return fallback
   const native = message.details?.nativeResult
   if (native?.isError !== true) return fallback
   const info = native.error?.info
   if (!info || typeof info.name !== 'string' || typeof info.code !== 'string') return fallback
   const reason = publicToolFailures.get(info.name + ':' + info.code)
-  return reason ? {reason, code: info.code} : fallback
+  const notExecuted = exact && message.details.executionEffect === 'not-executed'
+  return reason ? {reason, code: info.code, ...notExecuted?{notExecuted:true}:{}} : fallback
 }
 
 // Night Bot's retired native subagent tool returned an activation, not a report.
@@ -262,7 +273,7 @@ function committedEditDiff(message, entry, expectedText, secrets) {
 
 function toolOutput(call, message, identity, entry) {
   if (message.isError === true) {
-    const failure = toolFailure(call, message)
+    const failure = toolFailure(call, message, identity, entry)
     return {toolName: call?.activityName??message.toolName, text: failure.reason + (failure.code ? '\n错误码：' + failure.code : ''), redacted: true, failure}
   }
   const hidden = {toolName: message.toolName, text: '此结果没有唯一配对的工具调用，正文未展示。', redacted: true, detailState:'not-recorded'}
@@ -607,7 +618,7 @@ async function projectEntries(snapshot, identity, secrets, calls = new Map(), re
         const editDiff = expectedEdit && committedEditDiff(message, entry, expectedEdit, secrets)
         const selected = childId ? {toolName: 'subagent', text: '子代理已启动。', redacted: true, resourceContent: true} : toolOutput(call, message, scope, entry)
         const timing = typeof nativeId === 'string' && call?.entryId ? timingFields({durationMs:executionTiming?.tool(call.entryId,nativeId)}) : undefined
-        const row=add(entry, 'result-' + index, 'tool', editDiff || selected.text, {kind: 'tool-result', toolName: selected.toolName, ...(editDiff ? {editDiff:true} : {}), ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), ...(selected.resourceContent ? {resourceContent: true} : {}), ...(selected.failure ? {failure: selected.failure} : {}), ...(timing?{timing}:{}), callId, isError: message.isError === true, status: message.isError ? 'error' : childId ? 'accepted' : 'completed'}, message)
+        const row=add(entry, 'result-' + index, 'tool', editDiff || selected.text, {kind: 'tool-result', toolName: selected.toolName, ...(editDiff ? {editDiff:true} : {}), ...(selected.redacted ? {redacted: true} : {}), ...(selected.detailState ? {detailState:selected.detailState}:{}), ...(selected.resourceContent ? {resourceContent: true} : {}), ...(selected.failure ? {failure: selected.failure} : {}), ...(timing?{timing}:{}), callId, isError: message.isError === true, status: selected.failure?.notExecuted ? 'not-executed' : message.isError ? 'error' : childId ? 'accepted' : 'completed'}, message)
         if(typeof nativeId==='string'&&call?.entryId)noteTiming(row,'tool',call.entryId,nativeId)
         if (resourceCandidates && call?.resourceArgs) {
           let candidate

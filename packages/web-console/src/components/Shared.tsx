@@ -28,7 +28,7 @@ import SpecializedToolContent, {hasSpecializedToolContent, specializedToolLabel,
 
 const states: Record<string, [string, 'neutral' | 'success' | 'warning' | 'danger' | 'info']> = {
   running: ['执行中', 'info'], active: ['进行中', 'info'], queued: ['排队中', 'neutral'], pending: ['处理中', 'info'],
-  'result-unrecorded': ['结果未记录', 'neutral'],
+  'result-unrecorded': ['结果未记录', 'neutral'], 'not-executed': ['未执行', 'neutral'],
   accepted: ['已接纳', 'neutral'], completed: ['已完成', 'success'], complete: ['已完成', 'success'], done: ['已完成', 'success'],
   waiting: ['等待中', 'warning'], interrupted: ['执行中断', 'warning'], inactive: ['未运行', 'neutral'], blocked: ['受阻', 'warning'], failed: ['失败', 'danger'], error: ['失败', 'danger'],
   cancelled: ['已取消', 'neutral'], canceled: ['已取消', 'neutral'], archived: ['已归档', 'neutral'],
@@ -155,7 +155,7 @@ function MessageBody({ message, history, plain = false, showSource = true, discl
     if (event.currentTarget.open) setBodyOpened(true);
   }}>
     <summary><span className="sr-only">{disclosure.kind === 'input' ? '输入' : '输出'}：{disclosure.name} </span>
-      {disclosure.kind === 'input' ? <><strong>{disclosure.name}</strong><span className="execution-tool-preview">（{excerpt || '暂无输入。'}）</span></> : <>{message.isError || message.status === 'error' ? <span className="execution-tool-state is-error">失败 · </span> : null}<span className="execution-tool-preview">{excerpt}</span>{lines.length > 1 && <span className="execution-tool-more">（本段另 {lines.length - 1} 行）</span>}</>}
+      {disclosure.kind === 'input' ? <><strong>{disclosure.name}</strong><span className="execution-tool-preview">（{excerpt || '暂无输入。'}）</span></> : <>{message.status === 'not-executed' ? <span className="execution-tool-state">未执行 · </span> : message.isError || message.status === 'error' ? <span className="execution-tool-state is-error">失败 · </span> : null}<span className="execution-tool-preview">{excerpt}</span>{lines.length > 1 && <span className="execution-tool-more">（本段另 {lines.length - 1} 行）</span>}</>}
       {disclosure.kind === 'output' && nextOffset != null && <span className="execution-tool-more"> · 可继续读取</span>}
       {disclosure.state && <span className={`execution-tool-state${['error', 'failed'].includes(disclosure.state) ? ' is-error' : ''}`}>{disclosure.state === 'pending' ? '等待结果' : states[disclosure.state]?.[0] || disclosure.state}</span>}
     </summary>
@@ -315,7 +315,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
   const running = ['running', 'active'].includes(state);
   const receipt = summaryHidden ? null : specializedToolSummary(name, result);
   const failed = ['error', 'failed'].includes(state) || receipt?.tone === 'danger';
-  const complete = !!(result || item.resultStatus) && (!receipt || receipt.tone === 'success');
+  const complete = state !== 'not-executed' && !!(result || item.resultStatus) && (!receipt || receipt.tone === 'success');
   const previousState = useRef(state);
   const [completionCue, setCompletionCue] = useState(false);
   useEffect(() => {
@@ -376,7 +376,7 @@ function ToolActivity({ item, history, compact = false, disclosures, onRecordUna
           : toolInputPresentation(name, text, offset === 0 && !item.call?.truncated && item.call?.textNextOffset == null)} onUnavailable={() => unavailable(item.call!.id)} /></>}</section>}
         {!todoRecorded && outputs.map(output => {
           const notice = toolDetailNotice('output', output);
-          return <section className="tool-part" key={output.id + (output.resourceContent === true ? ':resource' : '')}>{notice ? <ToolDetailState phase="output" text={notice} /> : <><p className="sr-only">输出{output.isError || ['error', 'failed'].includes(output.status || '') ? ' · 失败' : ''}</p><MessageBody message={output} history={history} plain formatText={(text, offset) => toolOutputPresentation(name, text, offset, output, item.call?.text, mergedPlan, mergedAction)} onUnavailable={() => unavailable(output.id)} /></>}</section>;
+          return <section className="tool-part" key={output.id + (output.resourceContent === true ? ':resource' : '')}>{notice ? <ToolDetailState phase="output" text={notice} /> : <><p className="sr-only">输出{output.status === 'not-executed' ? ' · 未执行' : output.isError || ['error', 'failed'].includes(output.status || '') ? ' · 失败' : ''}</p><MessageBody message={output} history={history} plain formatText={(text, offset) => toolOutputPresentation(name, text, offset, output, item.call?.text, mergedPlan, mergedAction)} onUnavailable={() => unavailable(output.id)} /></>}</section>;
         })}
         {outputNotice && <section className="tool-part"><ToolDetailState phase="output" text={outputNotice} /></section>}
         <div className="pi-web-tool-footer"><span className={statusClass}>{statusIcon && <PiIcon path={statusIcon} size={13} />}<span className="pi-tool-state">{label}</span></span></div>
