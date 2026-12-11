@@ -3829,3 +3829,38 @@ test('mixed Router batch keeps ordinary tool authorization beside a patrol',asyn
  await assert.rejects(run('resident_memory_forget',selection),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
  assert.equal(applied.length,9)
 })
+
+test('a later message in the same conversation enters Router only after the first is handled',{timeout:nativeTestTimeout(55000)},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const early='Confirm the release field before taking the next update.',later='The field was unchanged.'
+ let h,firstId,firstConversation,firstCall=true,laterSeen=false,firstStateWhenLater
+ h=await residentRouterHost(t,async body=>{
+   const input=requestEnvelope(body,'Router 请求：')
+   if(!input)return {text:'Idle'}
+   const first=input.events.find(x=>x.source?.text===early)
+   const next=input.events.find(x=>x.source?.text===later)
+   if(first&&firstCall){
+     firstCall=false;firstId=first.id
+     entered.resolve();await release.promise
+     return call('resident_delegate',{kind:'lookup',lookup:{sourceRecord:{sourceId:first.sourceId}}})
+   }
+   if(next){
+     laterSeen=true
+     const event=(await h.query('router.batch-events',{conversationId:firstConversation,eventIds:[firstId]}))[0]
+     firstStateWhenLater??=event?.state
+   }
+   if(lastCall(body)==='resident_router_settle')return {text:'Settled'}
+   return settle(input)
+ },{config:{globalRouter:true}})
+ const original=channelMessage('fifo-first',{text:early})
+ firstConversation=h.host.ctx.channels.identity(original).sessionId
+ await h.receive(original)
+ await entered.promise
+ await h.receive(channelMessage('fifo-later',{text:later}))
+ await eventually(async()=>!!(await h.query('source.list')).find(x=>x.messageId==='fifo-later'),'later source has been stored before the first lookup ends')
+ release.resolve()
+ await h.service.whenIdle()
+ assert.equal(laterSeen,true)
+ assert.equal(firstStateWhenLater,'consumed','the later input cannot see an unfinished earlier source')
+})

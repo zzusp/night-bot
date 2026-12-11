@@ -26,11 +26,11 @@ function observeNativeSteers(t,h){
  return {actor,accepted}
 }
 
-test('Router queues independent native FIFO inputs before the previous model reply and settles exact sources',{timeout:nativeTestTimeout(40000)},async t=>{
- const first=Promise.withResolvers(), finish=Promise.withResolvers(), collect=Promise.withResolvers(), allowCollect=Promise.withResolvers()
+test('Router retains same-room arrivals before the previous model reply and settles exact sources',{timeout:nativeTestTimeout(40000)},async t=>{
+ const first=Promise.withResolvers(), finish=Promise.withResolvers()
  const second=Promise.withResolvers(), finishSecond=Promise.withResolvers()
- t.after(()=>{finish.resolve();finishSecond.resolve();allowCollect.resolve()})
- let seen=[],scope,heldCollection=false
+ t.after(()=>{finish.resolve();finishSecond.resolve()})
+ let seen=[],scope
  const inputEvents=[]
  const h=await residentRouterHost(t,async request=>{
    const events=requestEnvelope(request,'Router 请求：')?.events
@@ -57,35 +57,20 @@ test('Router queues independent native FIFO inputs before the previous model rep
    }
    inputEvents.push(...events)
    return settleMessages(events,'finish-'+names.join('-'))
- },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:raw=>new Proxy({...raw},{get(target,key){
-   if(key==='query')return async args=>{
-     if(args.kind==='router.inbox-page'&&args.lane==='foreground'&&heldCollection){
-       collect.resolve()
-       await allowCollect.promise
-     }
-     return target.query(args)
-   }
-   const value=Reflect.get(target,key)
-   return typeof value==='function'?value.bind(target):value
- }})})
+ },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('steer-first'))
  await first.promise
- const {actor,accepted}=observeNativeSteers(t,h)
- heldCollection=true
+ const {accepted}=observeNativeSteers(t,h)
  await h.receive(channelMessage('steer-second'))
- await collect.promise
  await h.receive(channelMessage('steer-third'))
- heldCollection=false
- allowCollect.resolve()
- await eventually(()=>accepted.length===2,'both independent native steers queued before first model reply')
- assert.deepEqual(accepted.map(item=>item.names),[['steer-second'],['steer-third']])
- assert.ok(accepted.every(item=>item.eventIds.length===1&&actor.admission.status(item.packetId)==='pending'))
+ await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).length===3,'same-room messages are stored before the first reply')
+ assert.deepEqual(accepted,[])
  assert.equal(h.sent.length,0)
  finish.resolve()
  await second.promise
  await h.receive(channelMessage('steer-fourth'))
- await eventually(()=>accepted.length===3,'fourth independent native steer queued while second provider request is running')
- assert.deepEqual(accepted.map(item=>item.names),[['steer-second'],['steer-third'],['steer-fourth']])
+ await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).length===3,'fourth is stored while the second model request is running')
+ assert.deepEqual(accepted,[])
  finishSecond.resolve()
  await h.service.whenIdle()
  assert.deepEqual(seen,[['steer-first'],['steer-second'],['steer-third'],['steer-fourth']])
@@ -114,7 +99,7 @@ for(const length of [16,20,21,31])test(`backlog (${length}) drains 15-message wi
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){if(closeGate&&q.kind==='router.inbox-page'&&q.lane==='foreground'){const page=await store.query(q);queryStarted.resolve();await queryGate.promise;return page}return store.query(q)}})})
  await h.receive(channelMessage('overflow-start'));await queryStarted.promise
  const {actor,accepted}=observeNativeSteers(t,h)
- for(const id of names)await h.receive(channelMessage(id))
+ for(const id of names)await h.receive(channelMessage(id,{conversationId:id}))
  closeGate=false;queryGate.resolve()
  await started.promise
  await eventually(()=>accepted.length===14,'active packet plus 14 native steers')
@@ -189,10 +174,7 @@ test('later steers do not repeat a known reply or skip an earlier native input',
  await h.receive(channelMessage('interrupt-second',{messageVersion:2}))
  collect.resolve();await replyStarted.promise
  await h.receive(channelMessage('interrupt-third'))
- await eventually(()=>{
-  const rows=h.host.ctx.agents.get(GLOBAL_ROUTER_SESSION).admission.pending()
-  return rows.length===2
- },'both later items remain pending in the durable business outbox before provider finishes')
+ await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).length===3,'later items are durably queued outside Pi while the first is unfinished')
  replyRelease.resolve();await h.service.whenIdle()
  const handled=[...seen.values()]
  assert.deepEqual(handled.map(e=>[e.source.messageId,e.messageVersion]),[['interrupt-first',1],['interrupt-second',2],['interrupt-third',1]])
@@ -274,12 +256,12 @@ test('an already buffered superseded source cannot authorize a reply at the late
  },{config:{globalRouter:true},strictModelDecisions:true})
  await h.receive(channelMessage('version-hold'));await started.promise
  const {accepted}=observeNativeSteers(t,h)
- const original=channelMessage('revised-in-queue')
+ const original=channelMessage('revised-in-queue',{conversationId:'revision-other-room'})
  await h.receive(original)
  await eventually(()=>accepted.length===1,'original source accepted by native FIFO')
  await h.receive({...original,messageVersion:2,text:'A different final request'})
- await eventually(()=>accepted.length===2,'revised source accepted after original')
- assert.deepEqual(accepted.map(item=>item.versions),[[1],[2]])
+ await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId===original.messageId&&s.version===2),'revised source is stored while the old version is awaiting its boundary')
+ assert.deepEqual(accepted.map(item=>item.versions),[[1]])
  release.resolve();await h.service.whenIdle()
  assert.match(JSON.stringify(h.results.find(row=>row.args.operationId==='reply-version-1')?.result),/ROUTER_SOURCE_(?:STALE|FORBIDDEN)/)
  assert.deepEqual(h.sent.map(row=>[row.replyToMessageId,row.text]),[['revised-in-queue','The new version is ready.']])
@@ -405,7 +387,7 @@ for(const {restart,error,errorStatus} of [
 ])test('Router pauses new deliveries until its provider recovers'+(restart?' after a quota failure and restart':''),{timeout:nativeTestTimeout(55000)},async t=>{
  const first=Promise.withResolvers(),release=Promise.withResolvers()
  t.after(()=>release.resolve())
- let healthy=false,failures=0,probes=0,checks=[],recoveryPacketIds
+ let healthy=false,failures=0,probes=0,checks=[]
  const handled=[]
  const h=await residentRouterHost(t,request=>{
    if(requestText(request).includes('Reply OK.')){
@@ -436,13 +418,11 @@ for(const {restart,error,errorStatus} of [
  await h.receive(original)
  await first.promise
  if(restart){
-   const {actor,accepted}=observeNativeSteers(t,h)
+   const {accepted}=observeNativeSteers(t,h)
    await h.receive(channelMessage('outage-second'))
    await h.receive(channelMessage('outage-third'))
-   await eventually(()=>accepted.length===2,'both following messages were buffered by native Pi')
-   assert.deepEqual(accepted.map(item=>item.names),[['outage-second'],['outage-third']])
-   assert.ok(accepted.every(item=>actor.admission.status(item.packetId)==='pending'))
-   recoveryPacketIds=accepted.map(item=>item.packetId)
+   await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).length===3,'same-room messages are stored before the provider outage')
+   assert.deepEqual(accepted,[])
  }
  release.resolve()
  await h.service.whenIdle()
@@ -470,6 +450,4 @@ for(const {restart,error,errorStatus} of [
  assert.equal(probes,2)
  assert.deepEqual(handled,['outage-first','outage-second','outage-third'])
  assert.deepEqual(pending.map(row=>admissions(row.id)),[1,1,1])
- if(recoveryPacketIds)assert.deepEqual(entries().filter(entry=>recoveryPacketIds.includes(entry.details?.packetId))
-   .map(entry=>entry.details.packetId),recoveryPacketIds)
 })
