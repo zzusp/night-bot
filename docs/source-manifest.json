@@ -158,14 +158,14 @@
       "source": "dws-adapter.js",
       "sourceSha256": "591384cee4b1f9ec2fdeaf79131e107f33b49e1b5a58792e382a075a8801ca54",
       "status": "adapted",
-      "sha256": "7535a63ffab21561940173112d91b648412a552615d8661b6f522688f096947a",
+      "sha256": "ba93c8ae9e82d7468f95d88ba91e336e1f5ec588f21c85378ee5385f3766f206",
       "adaptation": " Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. Private ingress requires explicit peer IDs; use per-peer o2o events, disable default listener/polling and reject foreign group/sender scopes. 通用未解析附件按原始文件交付；Host 校验并冻结 file 描述符，模型仅获得受控只读路径及名称/MIME/字节/哈希，保留文本图片表格及严格可迁移路径。 整合主线图片下载的受控临时目录、realpath 和大小边界，不恢复按厂商路径删除任意文件。"
     },
     {
       "source": "dws-bridge.js",
       "sourceSha256": "8c203c1720b160d1e6db2eb2bca1922e95d111921a96aa49917ace97b610da19",
       "status": "adapted",
-      "sha256": "5b1322be68d5ede4a112fc166ab7c4551640e3c320b2ab8a4d571a61f4ea0663",
+      "sha256": "cebc048dc56c9ca909cea38574b2d08ee19dd306ab1020cf50af8a70668f694c",
       "adaptation": " Channel plugins: neutral source scope and metadata persistence, full DWS quote identity normalization, optional direct receive/send, compatible historical Topic field translation. Private ingress requires explicit peer IDs; use per-peer o2o events, disable default listener/polling and reject foreign group/sender scopes. DWS身份暂缓沿原controlTail/ingress recoveryFromAt持久保留更早补读下界；epoch保护并发补读，pause排空移到状态队列外，stop等待消息与持久水位。 首次/重连/恢复先耐久接纳有序历史，再放行有界实时缓存；拒绝旧代回调并保留失败恢复界。 DingTalk 引用的原生 openMessageId 和 messageId 归一为同一消息标识。"
     },
     {
