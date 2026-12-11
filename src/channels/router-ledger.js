@@ -4197,10 +4197,11 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           ${lookupReplyQueueRow} AS lookupReply, ${selfCheckQueueRow} AS selfCheck
         FROM dynamic_router_inbox
         WHERE ${deliverableQueueRow} AND ${readySelfCheck} AND json_extract(body,'$.conversationId') IN (SELECT value FROM json_each(?))
+        AND dynamic_router_inbox.id NOT IN (SELECT value FROM json_each(?))
       ) SELECT id, min(CASE WHEN userMessage THEN at END) AS userAt,
         min(CASE WHEN lookupReply THEN at END) AS lookupAt,
         min(CASE WHEN NOT userMessage AND NOT lookupReply AND NOT selfCheck THEN at END) AS internalAt,
-          min(CASE WHEN selfCheck THEN at END) AS selfCheckAt FROM eligible GROUP BY id`).all(Date.now(),JSON.stringify(q.conversationIds))
+          min(CASE WHEN selfCheck THEN at END) AS selfCheckAt FROM eligible GROUP BY id`).all(Date.now(),JSON.stringify(q.conversationIds),JSON.stringify(q.excludeEventIds??[]))
     }
     if(q.kind==='router.task-review-status'){
       return q.taskIds.filter(id=>{
