@@ -1284,10 +1284,16 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
       throw error
     }
     if(exec||args.milestoneBinding)exec?.signal.throwIfAborted()
+    const proposedTaskIds=kind==='router-reply'?[...new Set(args.relatedTaskIds??[])]:[]
+    const relatedTaskIds=(await Promise.all(proposedTaskIds.map(async taskId=>{
+      const task=await query('task.get',{taskId})
+      return task&&await workScope(task)===source.groupId?taskId:null
+    }))).filter(Boolean)
+    exec?.signal.throwIfAborted()
     const receipt=await measure('router-reply-register',()=>command('notification.prepare',{notificationId,...args.assessmentRef?{assessmentRef:args.assessmentRef}:{},...args.teamReview!==undefined?{teamReview:args.teamReview}:{},...attachmentDeliveryUnsupported?{attachmentDeliveryUnsupported:true}:{},...maxAttachmentSendBytes?{maxAttachmentSendBytes}:{},...args.milestoneBinding?{milestoneBinding:args.milestoneBinding}:{},...exec?{routerGeneration:args.generation}:{},taskId:selection?.taskId??null,requirementRevision:selection?.requirementRevision??1,kind,
       payload:{text,...args.backgroundSelfCheck?{backgroundSelfCheck:true}:{},...standaloneMarkdown?{textFormat:'markdown'}:{},...bindings,conversationId:source.groupId,sourceId:source.sourceId,sourceVersion:source.version,sourceMessageId:replyToMessageId,actorId:replyToActorId,
         sourceRef:{messageId:source.messageId,messageVersion:source.version,actorId:source.actorId},replyToMessageId,replyToActorId,
-        recipientActorIds:recipients,...(args.atAll?{atAll:true}:{}),replyKind:'substantive',taskIds:selection?[selection.taskId]:[],topicRefs:[],replyRequest:request,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
+        recipientActorIds:recipients,...(args.atAll?{atAll:true}:{}),replyKind:'substantive',taskIds:selection?[selection.taskId]:[],...relatedTaskIds.length?{relatedTaskIds}:{},topicRefs:[],replyRequest:request,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
         ...(selection?{taskDelivery:selection}:{}),...(artifactFiles.length?{artifactFiles,deliveryId:notificationId}:{})}},'prepare-notification:'+notificationId))
     return receipt.result
   }

@@ -127,23 +127,41 @@ export function queryCurrentSource(db,{conversationId,sourceId,includeTaskIds=fa
   if([source,latest].some(row=>row.authorizationRevoked||row.triageHold||row.archiveRestoreHold||row.channel==='internal'))return {status:'unavailable'}
   if(source.version!==latest.version)return {sourceId:source.sourceId,messageVersion:source.version,status:'superseded',latestSourceId:latest.sourceId,latestMessageVersion:latest.version}
   const value=conversationSource(withCurrentQuote(db,source))
-  // A reply to a Bot message may quote the transport receipt rather than an
-  // inbound source. Project the exact task reference before or after closure, never a wake.
   if(includeTaskQuote&&!source.retracted&&value.quote?.messageId&&['current','unverified'].includes(value.quote.status)){
-    const quoted=db.prepare(`SELECT body FROM dynamic_notifications WHERE json_extract(body,'$.payload.conversationId')=?
-      AND json_extract(body,'$.receipt.messageId')=? AND json_extract(body,'$.state')='delivered' LIMIT 2`).all(conversationId,value.quote.messageId)
-    if(quoted.length===1){
-      const n=JSON.parse(quoted[0].body),p=n.payload??{}
-      const ids=[...new Set([n.taskId,p.blockedBinding?.taskId,p.completionBinding?.taskId,...(p.taskIds??[])].filter(id=>typeof id==='string'&&id))]
-      if(ids.length===1){
+    const delivered=db.prepare(`SELECT body FROM dynamic_notifications WHERE json_extract(body,'$.payload.conversationId')=?
+      AND json_extract(body,'$.receipt.messageId')=? AND json_extract(body,'$.state')='delivered' LIMIT 2`)
+    const parents=db.prepare(`SELECT s.body FROM dynamic_sources s WHERE s.id=? AND json_extract(s.body,'$.groupId')=?
+      AND NOT EXISTS(SELECT 1 FROM dynamic_sources newer WHERE json_extract(newer.body,'$.groupId')=json_extract(s.body,'$.groupId')
+        AND json_extract(newer.body,'$.messageId')=json_extract(s.body,'$.messageId') AND json_extract(newer.body,'$.version')>json_extract(s.body,'$.version'))`)
+    const links=db.prepare(`SELECT DISTINCT json_extract(body,'$.taskId') AS taskId FROM dynamic_source_links
+      WHERE json_extract(body,'$.conversationId')=? AND json_extract(body,'$.sourceId')=? AND json_extract(body,'$.messageVersion')=?`)
+    const trail=[],seen=new Set()
+    let quote=value.quote
+    while(quote?.messageId&&!seen.has(quote.messageId)&&seen.size<4){
+      seen.add(quote.messageId)
+      const receipts=delivered.all(conversationId,quote.messageId)
+      if(receipts.length!==1)break
+      const n=JSON.parse(receipts[0].body),p=n.payload??{}
+      const parentRow=p.sourceId&&parents.get(p.sourceId,conversationId),parent=parentRow&&JSON.parse(parentRow.body)
+      const safeParent=parent&&parent.version===p.sourceVersion&&!parent.retracted&&!parent.authorizationRevoked
+        &&!parent.triageHold&&!parent.archiveRestoreHold&&parent.channel!=='internal'
+      const ids=[...new Set([n.taskId,p.blockedBinding?.taskId,p.completionBinding?.taskId,...(p.taskIds??[]),...(p.relatedTaskIds??[]),
+        ...(safeParent?links.all(conversationId,parent.sourceId,parent.version).map(row=>row.taskId):[])].filter(id=>typeof id==='string'&&id))]
+      if(ids.length){
         const rows=db.prepare(`SELECT t.id FROM dynamic_tasks t JOIN json_each(?) ids ON t.id=ids.value
           WHERE coalesce((SELECT json_extract(r.body,'$.conversationId') FROM dynamic_router_work_routes r WHERE r.id=t.id),
              json_extract(t.body,'$.groupId'))=?
            AND json_extract(t.body,'$.archiveRestoreHold') IS NOT 1 AND json_extract(t.body,'$.archiveRestore.reviewRequired') IS NOT 1
            ORDER BY t.id`).all(JSON.stringify(ids),conversationId)
         if(rows.length)value.quote.taskIds=rows.map(row=>row.id)
+        break
       }
+      if(includeTaskIds&&typeof p.text==='string')trail.push(p.text.slice(0,300))
+      if(!safeParent)break
+      quote=withCurrentQuote(db,parent).quote
+      if(quote&&!['current','unverified'].includes(quote.status))break
     }
+    if(trail.length&&!value.quote.taskIds)value.quote.replyTrail=trail
   }
   if(!includeTaskIds||source.retracted)return value
   const taskIds=db.prepare(`SELECT DISTINCT json_extract(body,'$.taskId') AS taskId
