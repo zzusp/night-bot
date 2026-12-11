@@ -1034,7 +1034,8 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     ?new Map(tools.filter(tool=>['resident_task_action',...Object.values(controlLookupFields)].includes(tool.name)).map(tool=>[tool.name,tool]))
     :new Map()
   const inboxDecision=controlDispositions?tools.find(tool=>tool.name==='resident_router_settle'):undefined
-  const publicTools=tools.filter(tool=>tool!==inboxDecision&&!controlOperations.has(tool.name))
+  const correctionTool=useControlTools?tools.find(tool=>tool.name==='resident_router_correct_message'):undefined
+  const publicTools=tools.filter(tool=>tool!==inboxDecision&&tool!==correctionTool&&!controlOperations.has(tool.name))
   const lookup=publicTools.find(tool=>tool.name==='resident_lookup')
   let batchLookupFields
   if(controlOperations.size){
@@ -1053,6 +1054,13 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     delegate.parameters.properties.taskAction={type:'object',additionalProperties:false,required:['operationId'],properties:{...scopedFields,
       sourceHandled:{type:'boolean',description:'True only if this handoff fully handles the exact source message. Omit when a reply or other action is still needed. The Host consumes the source only after durable acceptance.'}}}
     delegate.description+=' To continue known work on the same goal, call resume with taskId, taskAction.operationId and taskAction.continuation; for a closed task use reopen and taskAction.sameGoal=true. No receipt ID is needed for ordinary continuation. When the decision depends on a specific verified event, pass just that event: continuationOutcomeId for a Work result, selfCheckEventId for a due review, externalProgressEventId (with watchId when applicable) for an external update, or eventId for an inspection or scheduled occurrence. For new source-bound input use sourceId, messageVersion and handoff; for a dependency arrangement supply all dependencies. Do not change the work goal without explicit authority.'
+  }
+  if(correctionTool){
+    const delegate=publicTools.find(tool=>tool.name==='resident_delegate')
+    delegate.parameters.properties.kind.enum.push('correct-message')
+    delegate.parameters.properties.correction={...correctionTool.parameters,properties:{...correctionTool.parameters.properties,
+      selfDetected:{type:'boolean',description:'仅当 Router 根据同一会话已核实的事实主动纠正自己已发的普通回复时填写。按原会话与原受众撤回或补发。'}}}
+    delegate.description+=' 对已发送的 Bot 回复纠错，用 kind=correct-message 传 correction，可复用查发送记录时的 lookupSessionId。Router 选择撤回、撤回后补发；Control 调原渠道并返回真实回执。'
   }
   if(inboxDecision){
     const delegate=publicTools.find(tool=>tool.name==='resident_delegate')
@@ -1466,6 +1474,12 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     return receipt
     }
     agentCtx.get('tools').register({...publicTool,output:publicTool.output??output,execute:async(args,exec)=>{
+      if(correctionTool&&publicTool.name==='resident_delegate'&&args.kind==='correct-message'){
+        if(!args.correction||Object.keys(args).some(key=>!['kind','correction','lookupSessionId'].includes(key)))
+          throw routerPreexecutionFailure('ROUTER_CONTROL_REQUEST_INVALID')
+        await current(exec)
+        return (await runControlTaskAction({conversationId,lookupSessionId:args.lookupSessionId},()=>invoke(correctionTool,args.correction,exec))).result
+      }
       if(inboxDecision&&publicTool.name==='resident_delegate'&&args.kind==='inbox-decision'){
         const body=residentActionArgs(publicTool.name,args)
         if(!body||Object.keys(args).some(key=>!['kind','inboxDecision','lookupSessionId'].includes(key)))
@@ -1591,7 +1605,7 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
     '只在准备好、确实需要用户介入或其他约定条件满足时通知，是原任务持续生效的报告要求；同一目标的重开或自检续办不取消它。对照 taskOutcomeQuestions 中当前原话与补充，较新的明确要求优先。尚能继续时，不主动发送未约定的阶段汇报。用户明确追问当前状态、进度或哪些项目尚未完成时，即使异步查回的结果只有一部分，也用原提问的 outcomeEventId 先回报已核实的部分和影响判断的缺口，再推进或登记跟进，不能只登记待跟进就结清。部分答复不是任务交付，也不授权后续主动汇报。内部、明确静默或没有有效回报绑定的结果仍不外发。',
     '文字回报直接把本轮 taskOutcomeReplies 中对应 taskEventId 的参数加 text 交给 resident_router_reply；taskOutcomeQuestions 只供写正文，不是工具参数。没有有效绑定时不猜来源。核实后决定要回报，就先用工具提交，再结清；模型末尾写出结果不算发给用户。用户明确不要回复可静默，不发附件不等于不发文字。普通等待和其他巡检不重复通知。同一结果沿用原通知，按真实回执说明是否送达。',
   ].join('\n')})
-  if(correctMessage)agentCtx.get('systemPrompt').section({name:'resident-router-message-correction',order:149,text:'当前原作者要求纠正已发送的 Bot 消息时，优先用当前引用和对话定位；没有编号也不向用户索要链接或 ID，用 '+lookupUsage('reply')+' 按用户描述或上文的正文片段搜索已送达回复，必要时换一个有辨识度的片段。对照原文、时间、会话和关联事项，确定唯一目标后把找到的原通知编号交给 resident_router_correct_message。仍分不清时只按可见内容或时间澄清，不猜测，不因最新就撤回。数字或措辞原地改，不另发；只需收回旧消息时用 recall，不另发；确需补发时用 recall-and-resend，确认撤回后才重发。要求撤回另一个群的 Bot 回复且没有编号时，用 '+lookupUsage('reply')+'.connectedRecall 按正文找同一原请求者的已送达回复；按 nextCursor 查完，区分已撤回，只对唯一明确目标 recall。发错群需要补发时，从原请求的送达记录得到确切编号，在正确的已认证渠道接收交办。收到在群里撤回已发私聊的指令时，用 '+lookupUsage('reply')+' 的 directoryDirect 定位原私聊送达回执。优先引用中的确切消息 ID，其次用上下文中的明确关键词（可来自上一轮），不要把当前群聊当成私聊的发送位置。要求撤回某人的全部相关私聊时，按明确的 recipient 和 keyword 查询，跳过 recalled，只对确属指定范围的回执逐条 recall，原请求会话只回报撤回汇总，不补发、不透露内部详情。单条意图仍须目标唯一。编辑、撤回或补发已安排就结清当前来源，无单独回复时用 context-only，理由记本次操作。不额外发一条更正说明；若操作确实受阻，只说卡点。'})
+  if(correctMessage)agentCtx.get('systemPrompt').section({name:'resident-router-message-correction',order:149,text:(correctionTool?'你自己发现同一会话的已送达回复明显发错时马上处理，不等用户要求。先从上下文核事实、用 Control 找唯一原发送记录。比如别人已经回答了你刚发的重复追问，只撤回；确实还需要正确答复，才撤回后按原受众补发。由你决定，Control 按你的指令做。主动纠错用 resident_delegate(kind=correct-message, correction.selfDetected=true)，当前事实用 sourceId 和 messageVersion，目标用原通知 ID；不要用它代执行其他人的撤回要求。没有准确记录或未确认撤回时不要再发。':'')+'当前原作者要求纠正已发送的 Bot 消息时，优先用当前引用和对话定位；没有编号也不向用户索要链接或 ID，用 '+lookupUsage('reply')+' 按用户描述或上文的正文片段搜索已送达回复，必要时换一个有辨识度的片段。对照原文、时间、会话和关联事项，确定唯一目标后把找到的原通知编号交给 '+(correctionTool?'resident_delegate(kind=correct-message, correction)':'resident_router_correct_message')+'。仍分不清时只按可见内容或时间澄清，不猜测，不因最新就撤回。数字或措辞原地改，不另发；只需收回旧消息时用 recall，不另发；确需补发时用 recall-and-resend，确认撤回后才重发。要求撤回另一个群的 Bot 回复且没有编号时，用 '+lookupUsage('reply')+'.connectedRecall 按正文找同一原请求者的已送达回复；按 nextCursor 查完，区分已撤回，只对唯一明确目标 recall。发错群需要补发时，从原请求的送达记录得到确切编号，在正确的已认证渠道接收交办。收到在群里撤回已发私聊的指令时，用 '+lookupUsage('reply')+' 的 directoryDirect 定位原私聊送达回执。优先引用中的确切消息 ID，其次用上下文中的明确关键词（可来自上一轮），不要把当前群聊当成私聊的发送位置。要求撤回某人的全部相关私聊时，按明确的 recipient 和 keyword 查询，跳过 recalled，只对确属指定范围的回执逐条 recall，原请求会话只回报撤回汇总，不补发、不透露内部详情。单条意图仍须目标唯一。编辑、撤回或补发已安排就结清当前来源，无单独回复时用 context-only，理由记本次操作。不额外发一条更正说明；若操作确实受阻，只说卡点。'})
   agentCtx.get('systemPrompt').section({name:'resident-router-reply-style',order:149,text:[channelReplyWritingPrompt,routerReplyOutcomeRule,routerReplyFormatRule,'向人请求协作时，不论原群、私聊还是跨渠道，都先判断：对方有什么我确实拿不到、并会影响下一步的信息或动作？没有就继续处理或静默记录，不把内部卡点当协助请求发出去。确需协助，按接收者知道的情况写：简述目标和当前卡点，给出已核实且足以定位的业务对象（例如名称、版本或可访问链接）；必须用术语时，用一句话说清它指什么、为什么需要对方。明确请对方在什么时间前做什么或回什么；沿用已有时限，否则提出合理回复时间，不代对方承诺。对方看过的背景不重复，不假定对方知道别处的上下文。不照抄 Work 的排查摘要，不用「我会继续跟进」代替请求。'].join('\n')})
   agentCtx.get('systemPrompt').section({name:'resident-router-integrated-work',order:151,text:routerOperatingGuide})
   if(binding.global)agentCtx.get('systemPrompt').section({name:'resident-router-contacts',order:151,text:'联系人档案独立于记忆。称呼、@谁、找谁协作或某人的长期偏好会影响这次沟通时，按已核实的发言人或收件人身份主动用原生 read 查对应画像：知道路径就直读，否则查 contacts/index.md。比如收到“请联系林工”，用渠道身份和画像区分同名的人，再按当前消息和任务决定找谁。普通沟通照常处理，不逐条读档；画像是人物资料，不是回复模板或发送授权。收到已核实的身份、称呼纠正、职责变化或稳定的个人偏好，用原生 read 查看对应画像，缺什么就在这一轮用 write/edit 补到该人的画像正文。不等对方说“记住”，也不另派任务；即使共享记忆里已经有这条，画像缺这一点也照样补。比如对方纠正“甲是小林，林工指乙”，就在已核实身份的各自画像记录对应称呼，别只改一条共享记忆。近期直接沟通且身份可确认的人还没有档案时，建一份 contacts/people/唯一短名.md。新建或检索线索变化时同步 contacts/index.md，一人一行链接加短说明。一次性交办和临时分工留在任务，缺档或身份不明时不猜、不按同名合并，也不阻塞正常处理。'})

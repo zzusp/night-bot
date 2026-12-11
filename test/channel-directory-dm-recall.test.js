@@ -138,7 +138,7 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
    return {tool:'resident_lookup',args:{reply:{directoryDirect:{...identity,keyword:'catalog'}}}}
   }
   if(last.name==='resident_delegate'&&last.args?.kind==='lookup'&&last.args.lookup?.reply&&last.result.value?.result.reply.rows?.length===1&&source.messageId!=='sending-owner-probe')
-   return {tool:'resident_router_correct_message',args:{...identity,notificationId:last.result.value.result.reply.rows[0].notificationId,action:'recall'}}
+   return {tool:'resident_delegate',args:{kind:'correct-message',correction:{...identity,notificationId:last.result.value.result.reply.rows[0].notificationId,action:'recall'}}}
   return {tool:'resident_router_settle',args:{operationId:'settle:'+event.id,eventIds:[event.id],noTaskDispositions:[{eventId:event.id,sourceQuote:source.text,outcome:fix?'context-only':'handled-inline',reason:'Finished the requested action.'}]}}
  },{config:{globalRouter:true},correctionTransport:{
   directoryDirectRecallNamespace:'dingtalk-dws',correctionIdentity:()=> 'test-bot',
@@ -165,7 +165,7 @@ test('Router discovers and recalls only an authenticated peer’s own directory 
  assert.equal(rows[0].notificationId,old.id)
  assert.equal(rows[0].messageId,'visible-1')
  assert.doesNotMatch(JSON.stringify(rows),/private initial catalog|native-dm|test-bot/)
- assert.equal(h.results.filter(r=>r.name==='resident_router_correct_message').at(-1)?.result.value.state,'recalled')
+ assert.equal(h.results.filter(r=>r.name==='resident_delegate'&&r.args?.kind==='correct-message').at(-1)?.result.value.state,'recalled')
  assert.deepEqual(recalled,[{action:'recall',messageId:'visible-1',text:undefined}])
  assert.equal(h.sent.length,1)
 })
