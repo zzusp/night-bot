@@ -56,24 +56,70 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Router ledger and lifecycle
+  task_lifecycle:
+    name: Router task lifecycle and execution
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout_repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - &setup_node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm install --global pnpm@11.25.0
-      - run: pnpm install --frozen-lockfile
+      - &install_pnpm
+        run: npm install --global pnpm@11.25.0
+      - &install_dependencies
+        run: pnpm install --frozen-lockfile
+      - run: node --test test/pi-router-ab-result-recovery.test.js test/pi-router-inbox-decision.test.js
+      - run: node --test test/router-task-context.test.js test/router-held-proof.test.js test/router-preexecution-proof.test.js test/work-learning.test.js test/pi-router-memory-write.test.js
+      - run: node --experimental-test-module-mocks --test test/dependency-artifact.test.js test/pi-router-ledger.test.js test/pi-router-model-input.test.js test/router-task-lifecycle-436.test.js test/router-task-collaborators.test.js test/pi-router-external-progress.test.js test/pi-router-native-steer.test.js
+      - run: >-
+          node --test --test-name-pattern 'unrelated host read|cannot infer a background producer exit|ordinary Work considers reusable memory|Work reuses a fitting recovery clue|native Work checks the selected prerequisite artifact'
+          test/pi-single-task-official.test.js test/pi-single-task.test.js
+
+  state_and_recovery:
+    name: Router state, lookup and recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout_repository
+      - *setup_node
+      - *install_pnpm
+      - *install_dependencies
+      - run: >-
+          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs|multipage ordinary lookup drops earlier|focused refused lookup|focused same-version archived task|earlier environment receipt verification|mixed arrangement query|native Router compaction restores roles'
+          test/pi-router-readonly-lookup.test.js
+      - run: node --experimental-test-module-mocks --test test/pi-native-store.test.js test/pi-session-names.test.js
+      - run: >-
+          node --experimental-test-module-mocks --test
+          --test-name-pattern 'autonomous learning and stop scope|silent Router source can choose|an unsaved verified Work completion|authenticated historical review|minute task reminder in the actual scheduler|a due no-progress reply returns to initiator|a due reminder review returns decision evidence|due review maintains only real pending work|one unresolved due receipt cannot hold a sibling|an admitted reminder superseded before review|only delivered standalone work|isolated intake native|intake evidence projection'
+          test/pi-global-router.test.js
+      - run: >-
+          node --experimental-test-module-mocks --test
+          --test-name-pattern 'historical outcome recovery does not wait|after restart, Router gets the exact held result|scheduled self-check continues|mixed Router batch|bot coordination in a private channel|shared Router can recover a no-effect message|Router sends directly while rejecting a draft'
+          test/pi-global-router.test.js test/pi-resident-router.test.js
+      - run: node --test --test-name-pattern 'schedule task pages retain older active work' test/pi-router-global-schedules.test.js
+      - run: node --test --test-name-pattern 'fresh ledger gap close is not a replay of a held Router action' test/pi-global-router.test.js
+      - run: >-
+          node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt|Router links a verified same-group reference'
+          test/pi-router-inbox-history.test.js
+
+  outcome_and_web:
+    name: Router outcomes, channels and Web console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout_repository
+      - *setup_node
+      - *install_pnpm
+      - *install_dependencies
       - run: pnpm check
       - run: node --test test/pi-official-retry-settings.test.js test/pi-router-compaction-settings.test.js
       - run: node --test test/observer-pagination.test.js
-      - run: node --test test/pi-router-ab-result-recovery.test.js test/pi-router-inbox-decision.test.js
       - run: >-
           node --test --test-name-pattern 'global Router exposes Control only|Web operator shares the channel Router|a dependency recheck authorizes only the bound Control decision'
           test/pi-router-task-e2e.test.js test/pi-router-web-operator.test.js test/pi-router-global-schedules.test.js
@@ -83,13 +129,8 @@ jobs:
       - run: pnpm --dir packages/web-console install --frozen-lockfile
       - run: pnpm --dir packages/web-console build
       - run: >-
-          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs|multipage ordinary lookup drops earlier|focused refused lookup|focused same-version archived task|earlier environment receipt verification|mixed arrangement query|native Router compaction restores roles'
-          test/pi-router-readonly-lookup.test.js
-      - run: >-
           node --test --test-name-pattern 'DWS commits inbound|DWS failed first commit|DWS live pre-buffer|DWS unresolved origin'
           test/pi-channel-plugin.test.js
-      - run: node --test test/router-task-context.test.js test/router-held-proof.test.js test/router-preexecution-proof.test.js test/work-learning.test.js test/pi-router-memory-write.test.js
-      - run: node --experimental-test-module-mocks --test test/pi-native-store.test.js test/pi-session-names.test.js
       - run: >-
           node --test --test-name-pattern 'a task-only correction is retained|one Router memory interface saves preferences'
           test/pi-router-verbatim-input.test.js test/pi-unified-memory.test.js
@@ -97,15 +138,6 @@ jobs:
           node --experimental-test-module-mocks --test test/pi-knowledge-memory-migration.test.js
           test/pi-memory-layered-migration.test.js test/pi-memory-progressive.test.js
           packages/web-console/test/evolution-inventory.test.js
-      - run: node --experimental-test-module-mocks --test test/dependency-artifact.test.js test/pi-router-ledger.test.js test/pi-router-model-input.test.js test/router-task-lifecycle-436.test.js test/router-task-collaborators.test.js test/pi-router-external-progress.test.js test/pi-router-native-steer.test.js
-      - run: >-
-          node --experimental-test-module-mocks --test
-          --test-name-pattern 'autonomous learning and stop scope|silent Router source can choose|an unsaved verified Work completion|authenticated historical review|minute task reminder in the actual scheduler|a due no-progress reply returns to initiator|a due reminder review returns decision evidence|due review maintains only real pending work|one unresolved due receipt cannot hold a sibling|an admitted reminder superseded before review|only delivered standalone work|isolated intake native|intake evidence projection'
-          test/pi-global-router.test.js
-      - run: >-
-          node --experimental-test-module-mocks --test
-          --test-name-pattern 'historical outcome recovery does not wait|after restart, Router gets the exact held result|scheduled self-check continues|mixed Router batch|bot coordination in a private channel|shared Router can recover a no-effect message|Router sends directly while rejecting a draft'
-          test/pi-global-router.test.js test/pi-resident-router.test.js
       - run: >-
           node --experimental-test-module-mocks --test
           --test-name-pattern 'Router uses review evidence|Router reports a remaining gap|Router checks ordinary Work completion|silent ordinary Work|while self-check inference is waiting|three accepted result returns'
@@ -114,11 +146,21 @@ jobs:
           node --experimental-test-module-mocks --test
           --test-name-pattern 'explicit immediate text|contextual sends keep private'
           test/pi-router-cross-channel.test.js
-      - run: node --test --test-name-pattern 'schedule task pages retain older active work' test/pi-router-global-schedules.test.js
-      - run: node --test --test-name-pattern 'fresh ledger gap close is not a replay of a held Router action' test/pi-global-router.test.js
-      - run: >-
-          node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt|Router links a verified same-group reference'
-          test/pi-router-inbox-history.test.js
-      - run: >-
-          node --test --test-name-pattern 'unrelated host read|cannot infer a background producer exit|ordinary Work considers reusable memory|Work reuses a fitting recovery clue|native Work checks the selected prerequisite artifact'
-          test/pi-single-task-official.test.js test/pi-single-task.test.js
+
+  verify:
+    name: Router ledger and lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [task_lifecycle, state_and_recovery, outcome_and_web]
+    if: ${{ always() }}
+    steps:
+      - name: Require all parallel checks to pass
+        env:
+          TASK_LIFECYCLE: ${{ needs.task_lifecycle.result }}
+          STATE_AND_RECOVERY: ${{ needs.state_and_recovery.result }}
+          OUTCOME_AND_WEB: ${{ needs.outcome_and_web.result }}
+        run: |
+          printf 'Task lifecycle: %s; state and recovery: %s; outcomes and Web console: %s\n' "$TASK_LIFECYCLE" "$STATE_AND_RECOVERY" "$OUTCOME_AND_WEB"
+          test "$TASK_LIFECYCLE" = success &&
+            test "$STATE_AND_RECOVERY" = success &&
+            test "$OUTCOME_AND_WEB" = success
