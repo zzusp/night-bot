@@ -14,7 +14,7 @@ const taskProjection=`json_object(${columns.map(key=>`'${key}',json_extract(t.bo
 const refs=values=>{if(!Array.isArray(values)||values.some(value=>typeof value!=='string'||!value))fail('ROUTER_CONTEXT_REFERENCE_INVALID');return JSON.stringify([...new Set(values)])}
 
 /** Current SQLite projections never create a second ledger. */
-export function queryTaskIndex(db,{conversationId,sourceIds=[],taskIds=[],includeRecentTerminal=false,keywords=[],ownerActorIds,...page},{dependenciesReady,nextStepFor}={}){
+export function queryTaskIndex(db,{conversationId,sourceIds=[],taskIds=[],includeRecentTerminal=false,keywords=[],ownerActorIds,quoteKeywords=[],...page},{dependenciesReady,nextStepFor}={}){
  const {offset,limit}=checkedPage(page),sources=refs(sourceIds),tasks=refs(taskIds)
  let where=`coalesce((SELECT json_extract(r.body,'$.conversationId') FROM dynamic_router_work_routes r WHERE r.id=t.id),json_extract(t.body,'$.groupId'))=? AND ((json_extract(t.body,'$.archivedAt') IS NULL AND (? OR json_extract(t.body,'$.status') NOT IN (${terminal.map(()=>'?').join(',')}))) OR t.id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM dynamic_source_links l WHERE json_extract(l.body,'$.conversationId')=? AND json_extract(l.body,'$.taskId')=t.id AND json_extract(l.body,'$.sourceId') IN (SELECT value FROM json_each(?))))`
  const args=[conversationId,includeRecentTerminal===true?1:0,...terminal,tasks,conversationId,sources]
@@ -27,9 +27,21 @@ export function queryTaskIndex(db,{conversationId,sourceIds=[],taskIds=[],includ
   where+=` AND EXISTS (SELECT 1 FROM json_each(?) k WHERE instr(lower(t.id||' '||coalesce(json_extract(t.body,'$.title'),'')||' '||coalesce(json_extract(t.body,'$.objective'),'')),lower(k.value))>0)`
   args.push(JSON.stringify(keywords))
  }
+ const taskWords="lower(coalesce(json_extract(t.body,'$.title'),'')||' '||coalesce(json_extract(t.body,'$.objective'),'')||' '||coalesce(substr(json_extract(t.body,'$.completion.result.summary'),1,500),''))"
+ const originWords="coalesce(lower(substr(json_extract(s.body,'$.text'),1,1000)),'')"
+ const originJoin=quoteKeywords.length?` LEFT JOIN dynamic_sources s ON s.id=json_extract(t.body,'$.sourceRefs[0]')
+   AND json_extract(s.body,'$.groupId')=json_extract(t.body,'$.groupId')
+   AND coalesce(json_extract(s.body,'$.retracted'),0)=0 AND coalesce(json_extract(s.body,'$.authorizationRevoked'),0)=0
+   AND coalesce(json_extract(s.body,'$.triageHold'),0)=0 AND coalesce(json_extract(s.body,'$.archiveRestoreHold'),0)=0`:''
+ const quoteHit=`instr(${taskWords},lower(k.value))>0 OR instr(${originWords},lower(k.value))>0`
+ const ranking=quoteKeywords.length?`(SELECT coalesce(sum(length(k.value)*length(k.value)),0) FROM json_each(?) k WHERE ${quoteHit}) DESC,`:''
+ if(ranking){
+  where+=` AND EXISTS (SELECT 1 FROM json_each(?) k WHERE ${quoteHit})`
+  args.push(JSON.stringify(quoteKeywords))
+ }
  const table='(SELECT id,body FROM dynamic_tasks UNION ALL SELECT id,body FROM dynamic_archived_tasks)'
- const total=db.prepare(`SELECT count(*) AS n FROM ${table} t WHERE ${where}`).get(...args).n
- const rows=db.prepare(`SELECT ${taskProjection} AS projection FROM ${table} t WHERE ${where} ORDER BY json_extract(t.body,'$.updatedAt') DESC,t.id LIMIT ? OFFSET ?`).all(...args,limit,offset)
+ const total=db.prepare(`SELECT count(*) AS n FROM ${table} t${originJoin} WHERE ${where}`).get(...args).n
+ const rows=db.prepare(`SELECT ${taskProjection} AS projection FROM ${table} t${originJoin} WHERE ${where} ORDER BY ${ranking}json_extract(t.body,'$.updatedAt') DESC,t.id LIMIT ? OFFSET ?`).all(...args,...ranking?[JSON.stringify(quoteKeywords)]:[],limit,offset)
  return {asOf:new Date().toISOString(),tasks:rows.map(row=>{
   const task=JSON.parse(row.projection),step=nextStepFor?.(task.taskId)
   const nextStep=step&&{action:step.action.slice(0,160),owner:step.owner.slice(0,80),expectedAt:step.expectedAt,
