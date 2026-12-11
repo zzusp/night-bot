@@ -22,8 +22,6 @@ const backgroundBatch=batch=>batch.length>0&&batch.every(isSelfCheck)
 const isUserMessage=event=>event.kind==='source.message'||event.kind==='operator.message'
 const isLookupReply=event=>event?.kind==='router.lookup.completed'
 const isInteractive=event=>isUserMessage(event)||isLookupReply(event)
-const nextInteractiveHead=(heads,id)=>heads.filter(row=>row.id!==id)
-  .flatMap(row=>[row.userAt,row.lookupAt]).filter(Boolean).sort()[0]
 const LOOKUP_REPLY_BATCH_SIZE=4
 const ROUTER_PROCESSING_WINDOW=15
 const SELF_CHECK_STEER_GRACE_MS=2500
@@ -663,11 +661,6 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       .finally(()=>{heldOutcomeScan=undefined})
   }
 
-  async function packetHead(conversationId,head,epoch,excludeEventIds){
-    if(head||epoch===foregroundEpoch||requests.size<2)return head
-    return nextInteractiveHead(await query('router.queue-heads',{conversationIds:[...requests.keys()],excludeEventIds}),conversationId)
-  }
-
   async function drain(conversationId,acceptFreshBatch){
     check();ctx.get('channels').assertGroupTarget(conversationId)
     const startingForeground=foregroundEpoch
@@ -871,7 +864,9 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
       const prior=turn.priorAdmissions??=new Map(worker.session.sessionManager.getEntries()
         .filter(entry=>entry.type==='custom_message'&&entry.customType==='night.business-input'&&entry.details?.source?.kind==='conversation-router')
         .flatMap(entry=>(entry.details.source.eventIds??[]).map(id=>[id,entry.details.packetId])))
-      const candidates=[...requests.keys()]
+      const activeUserConversations=new Set(turn.inputs.filter(input=>input.batch.some(isUserMessage)).map(input=>input.row.id))
+      const candidates=[...requests.keys()].filter(id=>!activeUserConversations.has(id))
+      if(!candidates.length)return
       const heads=await query('router.queue-heads',{conversationIds:candidates,excludeEventIds:[...seen]})
       const ranked=[]
       for(let i=0;i<heads.length;i++){
@@ -891,7 +886,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
               if(prior.has(event.id)&&!event.reviewedPacketIds?.includes(prior.get(event.id)))continue
               if(outcomeAssessment&&!await outcomeAssessment.ready(conversationId,event))continue
               events.push(event)
-              if(events.length>=remaining)break pages
+              if(isUserMessage(events[0])||events.length>=remaining)break pages
             }
             cursor=page.next
           }while(cursor)
@@ -902,32 +897,20 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
         const row=await adopt(conversationId)
         if(!canOffer())return
         const first=events[0]
-        const nextInteractiveAt=events.length>1&&isUserMessage(first)
-          ?await packetHead(conversationId,nextInteractiveHead(heads,conversationId),foregroundAtSelection,[...seen]):undefined
-        if(!canOffer())return
-        const user=isUserMessage(first)
-        const sameLane=event=>user?isUserMessage(event)&&(!nextInteractiveAt||event.createdAt<nextInteractiveAt)
-          :!isUserMessage(event)&&isLookupReply(event)===isLookupReply(first)&&isSelfCheck(event)===isSelfCheck(first)
+        const sameLane=event=>!isUserMessage(event)&&isLookupReply(event)===isLookupReply(first)&&isSelfCheck(event)===isSelfCheck(first)
         const boundary=events.findIndex((event,index)=>index>0&&!sameLane(event))
         const cohort=boundary<0?events:events.slice(0,boundary)
-        const batches=user?cohort.map(event=>[event])
-          :[routerModelBatch(row,isLookupReply(first)?cohort.slice(0,LOOKUP_REPLY_BATCH_SIZE):cohort,remaining)]
+        const batch=isUserMessage(first)?[first]:routerModelBatch(row,isLookupReply(first)?cohort.slice(0,LOOKUP_REPLY_BATCH_SIZE):cohort,remaining)
         // A foreground arrival during the ledger read must not be hidden by
         // the background packet we just selected. Re-rank with the fresh head.
-        if(backgroundBatch(batches[0])&&foregroundAtSelection!==foregroundEpoch)return
+        if(backgroundBatch(batch)&&foregroundAtSelection!==foregroundEpoch)return
         turn.offeringSteer=true
         try{
-          for(const batch of batches){
-            if(!canOffer())return
-            const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
-            turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
-            await worker.enqueue(packet)
-            const accepted=canOffer()&&await worker.deliver(packet.id,{deliverAs:'steer',onlyWhileStreaming:canOffer})
-            if(!accepted?.nativeQueued&&!accepted?.admitted){
-              turn.steerDeferred=true
-              return
-            }
-          }
+          const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
+          turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
+          await worker.enqueue(packet)
+          const accepted=canOffer()&&await worker.deliver(packet.id,{deliverAs:'steer',onlyWhileStreaming:canOffer})
+          if(!accepted?.nativeQueued&&!accepted?.admitted)turn.steerDeferred=true
         }finally{turn.offeringSteer=false}
         return
       }
