@@ -2,6 +2,7 @@ import {ROUTER_SELF_CHECK_TIMEOUT_MS,selfCheckPrompt,selfCheckTaskScope} from '.
 import {randomUUID} from 'node:crypto'
 import {createLookupConversations} from './lookup-conversation.js'
 import {createControlConversations} from './control-conversation.js'
+import {layoutModelText} from '../runtime/model-request-layout.js'
 import {ModelRuntime} from '@earendil-works/pi-coding-agent'
 import {z} from 'zod'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -149,7 +150,15 @@ export function createRouterReadonlyLookups({ctx,query,command,models,schedule,t
   const resolved=await ctx.nativePiProvider.official.resolve({...models(),signal},{credentials:ctx.get('credentials')})
    signal.throwIfAborted()
   if(!(resolved.modelRuntime instanceof ModelRuntime))fail('ROUTER_LOOKUP_MODEL_UNAVAILABLE')
-  const stream=resolved.modelRuntime.streamSimple(resolved.model,{systemPrompt,messages:[{role:'user',content:body,timestamp:Date.now()}],tools:[]},{...resolved.requestOptions,signal,...resolved.thinkingLevel===undefined?{}:{reasoning:resolved.thinkingLevel},maxTokens:Math.min(1536,resolved.model.maxTokens??1536)})
+  const {earlierFocus,priorSummary,...evidence}=JSON.parse(body)
+  const goal=evidence.question?'按当前问题从已读安排记录找匹配项。':
+    evidence.additionalSummary?'只合并已读的摘要，保留无法核实的内容。':'只用当前读取的记录回答查询，区分事实与缺少的证据。'
+  const history=JSON.stringify({earlierFocus,priorSummary})
+  const content=[
+   ...layoutModelText(JSON.stringify(evidence),'current_evidence',goal),
+   ...(history==='{}'?[]:layoutModelText(history,'history_reference')),
+  ].map(part=>part.text).join('\n')
+  const stream=resolved.modelRuntime.streamSimple(resolved.model,{systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},{...resolved.requestOptions,signal,...resolved.thinkingLevel===undefined?{}:{reasoning:resolved.thinkingLevel},maxTokens:Math.min(1536,resolved.model.maxTokens??1536)})
   for await(const _ of stream){signal.throwIfAborted()}
   const result=await stream.result();signal.throwIfAborted()
   const providerFailure=classifyPiFailure(result,resolved.model.contextWindow)

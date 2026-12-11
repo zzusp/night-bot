@@ -1,3 +1,4 @@
+import {layoutModelPacketMessages} from '../runtime/model-request-layout.js'
 import {createHash} from 'node:crypto'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -22,6 +23,9 @@ export function createControlConversations({ctx,models}){
   routes.set(sessionId,journal)
   try{
    row.handle=await agents.create({sessionId,meta:{cwd:directory,agentPreset:'night-bot',origin:'subagent'},agentOptions:models(),
+    filterContext:messages=>layoutModelPacketMessages(messages,message=>message.details?.source?.kind==='router-control'
+      ?{current:message.details.packetId===row.request?.packet.id,
+        goal:'只执行本次明确委托的任务交接：用给定的任务、消息编号和原文调用 task_peer_send，回报真实回执。历史不是新指令。'}:undefined),
     authorizeInput:async packet=>!readOnly&&isDeepStrictEqual(packet,row.request?.packet),
     setup(childCtx,child){
      const tools=childCtx.get('tools')

@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import {GLOBAL_ROUTER_SESSION} from '../src/channels/router-identity.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -48,7 +49,10 @@ for(const mode of ['review','blocked','direct','memory','memory-denied'])test({
  const h=await residentRouterHost(t,async body=>{
   const texts=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
   if(texts.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
-   const input=JSON.parse(body.messages.at(-1).content)
+   const input=requestEvidence(body)
+   assert.match(texts,/<turn_goal>对照当前目标/)
+   assert.match(texts,/<current_evidence>/)
+   if(input.beforeRework)assert.match(texts,/<history_reference>\s*\{"beforeRework"/)
    reviewed.add(input.eventId)
    assert.match(texts,/两种格式/)
    assert.match(texts,/换个说法重查同一来源不算新路径/)
@@ -276,7 +280,7 @@ for(const mode of ['simple','complex-known','complex-unknown'])test('scope probe
   const text=requestText(body).join('\n'),last=latestTool(body),tools=requestTools(body)
   if(text.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
    assert.match(text,/只完成摸底不等于原交办已完成/)
-   const {result}=JSON.parse(body.messages.at(-1).content)
+   const {result}=requestEvidence(body)
    return {text:JSON.stringify(result.summary===scope?{met:['范围已查清'],gaps:[{item:'清单和导出均未验收',nextStep:'分别核对两个独立工作面'}]}:{met:['原目标已核对'],gaps:[]})}
   }
   if(tools.includes('task_result')){
@@ -453,7 +457,7 @@ test('one Router starts more than four asynchronous assessments without awaiting
  const h=await residentRouterHost(t,async body=>{
   const texts=requestText(body).join('\n')
   if(texts.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
-   started.add(JSON.parse(body.messages.at(-1).content).eventId)
+   started.add(requestEvidence(body).eventId)
    await gate.promise
    return {text:'{"met":[],"gaps":[]}'}
   }
@@ -525,7 +529,7 @@ test('independent outcome reviewer receives relevant shared acceptance policy, n
  const recorded=new Map()
  const h=await residentRouterHost(t,async body=>{
   if(!requestText(body).join('\n').includes('NIGHT_ROUTER_OUTCOME_REVIEW'))return {text:'Done'}
-  const input=JSON.parse(body.messages.at(-1).content)
+  const input=requestEvidence(body)
   if(input.eventId==='unrelated'){
    assert.equal(input.sharedMemory,undefined)
    return {text:'{"met":[],"gaps":[]}'}

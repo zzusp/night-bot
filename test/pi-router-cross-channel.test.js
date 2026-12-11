@@ -1,3 +1,4 @@
+import {requestEvidence} from './fixtures/resident-router-host.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
@@ -293,7 +294,7 @@ for(const variant of ['origin','renamed-group','directory','attachments','delaye
   h=await residentRouterHost(t,async body=>{
     const tools=requestTools(body),last=lastCall(body),prompt=requestText(body).join('\n')
     if(prompt.includes('NIGHT_ROUTER_OUTCOME_REVIEW')){
-      const input=JSON.parse(body.messages.at(-1).content)
+      const input=requestEvidence(body)
       const peer=input.team.members.find(member=>member.taskId==='verify-export')
       reviews++
       return {text:JSON.stringify(peer.status==='active'?{met:[],gaps:[{item:'复核尚在进行',nextStep:''}]}

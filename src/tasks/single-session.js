@@ -1,3 +1,4 @@
+import {layoutModelPacketMessages} from '../runtime/model-request-layout.js'
 import {executionTaskBrief,executionContext,retainExecutionPacket,routerHandoffTaskInput,sourceOnlyTaskInput} from './execution-context.js'
 import {classifyPiFailure} from '../pi-provider-events.js'
 import {traceSourcesMetadata} from '../runtime/pi-agent-observation.js'
@@ -361,6 +362,12 @@ ${communicationReplyPrinciple}`})
           return {task:input.task,origin,onPersisted:()=>{entry.memorySaved=true}}
         },
         initialReceipts:stored?[]:[{version:1,domain:'task',kind:'identity',payload:{taskId:binding.taskId,sessionId:binding.sessionId}}],
+        filterContext:messages=>layoutModelPacketMessages(messages,message=>{
+          if(!['task-input','task-peer-message'].includes(message.details?.source?.kind))return
+          return {current:packets.has(message.details.packetId),goal:readOnly
+            ?'按当前只读问题或审核范围核对证据，回报已知和未验证的内容。'
+            :'按当前交办、约束和验收条件执行；补充接回原目标，历史只作参考。向 Router 回报进展、实际结果和缺口。'}
+        }),
         authorizeInput:async(candidate,actor)=>actor.id===binding.sessionId&&await current()&&isDeepStrictEqual(candidate,packets.get(candidate.id)),
         beforeRequest:async actor=>{bindInvocationHistory(actor);await syncAdmissions(actor);if(entry.peerParked)throw fail('TASK_PEER_PARKED');if(entry.milestoneParked)throw fail('TASK_MILESTONE_AWAITING_DELIVERY');if(entry.submitted)throw fail('TASK_RESULT_ALREADY_COMMITTED');if(!await current())throw fail('TASK_SESSION_STALE');await syncPeers(actor);
           // A later same-named registration is not the read-only capability

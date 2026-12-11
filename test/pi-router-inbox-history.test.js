@@ -460,6 +460,8 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
    const names=requestTools(body),last=lastTool(body)
    const control=requestEnvelope(body,'Control request:')
    if(control){
+     assert.match(requestText(body).join('\n'),/<turn_goal>只执行本次明确委托/)
+     assert.match(requestText(body).join('\n'),/<current_events>\s*Control request:/)
      assert.deepEqual(names.filter(name=>name!=='tool_search'),['task_peer_send'])
      if(last==='task_peer_send')return {text:'Handoff accepted.'}
      controlPackets++
@@ -471,6 +473,8 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
      if(last==='task_result')return {text:'Result recorded.'}
      const input=requestText(body).map(text=>{try{return JSON.parse(text)}catch{return null}}).findLast(x=>x?.task?.taskId===workId)
      assert.ok(input)
+     assert.match(requestText(body).join('\n'),/<turn_goal>按当前交办/)
+     assert.match(requestText(body).join('\n'),/<current_events>\s*\{/)
      workSession??=input.task.sessionId
      assert.equal(input.task.sessionId,workSession)
      if(++workRuns===1){
