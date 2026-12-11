@@ -8,8 +8,8 @@ function noPartial(value,code){
   if(!object(value)||value.success===false||value.partial===true||value.hasMore!==undefined&&value.hasMore!==false||value.complete!==undefined&&value.complete!==true||value.truncatedByPageLimit===true||value.failedCount!==undefined&&value.failedCount!==0||value.failures!==undefined&&(!Array.isArray(value.failures)||value.failures.length))throw failure(code+'_INCOMPLETE')
   return value
 }
-export async function dwsReadJson(runner,args,profile){
-  const result=await runner.run([...args,'--format','json',...profile?['--profile',profile]:[]])
+export async function dwsReadJson(runner,args,profile,options){
+  const result=await runner.run([...args,'--format','json',...profile?['--profile',profile]:[]],options)
   if(result.exitCode!==0)throw failure(result.exitCode===2?'DINGTALK_AUTH_REQUIRED':'DINGTALK_QUERY_FAILED')
   let value;try{value=JSON.parse(result.stdout)}catch{throw failure('DINGTALK_QUERY_INVALID_JSON')}
   return noPartial(value,'DINGTALK_QUERY')

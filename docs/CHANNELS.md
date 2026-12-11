@@ -313,6 +313,8 @@ Windows 默认 `dingtalk_account_mode:"system"`，使用当前 OS 用户受 DPAP
 
 SQLite 的原始渠道收件记录可保留首次来源（实时推送或历史补拉）、首次看到、首次落库完成及首次进入 Host 的时间（毫秒）；同一条重复收到不覆盖首次记录，旧记录或进程中断留下的未知时间不补猜。服务端订阅状态与传输重连用于恢复链路，不作为普通消息的接收前置条件。
 
+订阅消息先写原始收件记录。若消息由当前 DWS 登录账号发出，进入 Host 前按原消息 ID 核对发送来源；平台标记为 DWS 发送的消息不投 Router，不等发信回执。查实是客户端普通消息则正常接收；来源查询不可用时沿用原有已知回声回执保护。其他账号无此查询。
+
 `test/pi-channel-plugin.test.js` covers disabled/registered modes and the actual
 standard application without any channel installed. [第八轮报告](acceptance/resident-conversation-routing/round-8.md)
 records default-CLI no-DWS loading/process observations and local fake protocol,
