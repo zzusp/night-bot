@@ -52,7 +52,7 @@ test('Router retains same-room arrivals before the previous model reply and sett
      const receipt=request.messages.find(message=>message.role==='tool'&&message.tool_call_id===earlier.id)
      assert.match(requestText({messages:[receipt]}).join('\n'),/"sourceProcessed"\s*:\s*true/,
        'B sees the exact tool result already committed by A')
-     assert.ok(!requestText(request).some(text=>text.includes('steer-third')),'future native queue items are not current model input')
+     assert.deepEqual(names,['steer-second','steer-third'],'same-room messages already waiting share a fresh turn')
      second.resolve();await finishSecond.promise
    }
    inputEvents.push(...events)
@@ -73,7 +73,7 @@ test('Router retains same-room arrivals before the previous model reply and sett
  assert.deepEqual(accepted,[])
  finishSecond.resolve()
  await h.service.whenIdle()
- assert.deepEqual(seen,[['steer-first'],['steer-second'],['steer-third'],['steer-fourth']])
+ assert.deepEqual(seen,[['steer-first'],['steer-second','steer-third'],['steer-fourth']])
  assert.equal((await h.query('router.inbox',{conversationId:scope,limit:10})).length,0)
  const events=await h.query('router.batch-events',{conversationId:scope,eventIds:inputEvents.map(event=>event.id)})
  assert.deepEqual(events.map(event=>[event.source.messageId,event.sourceId,event.messageVersion,event.state,event.noTaskDisposition?.reason]),
@@ -84,6 +84,8 @@ test('Router retains same-room arrivals before the previous model reply and sett
 for(const length of [16,20,21,31])test(`backlog (${length}) stays queued and drains in arrival order`,{timeout:nativeTestTimeout(65000)},async t=>{
  const started=Promise.withResolvers(),firstRelease=Promise.withResolvers(),queryGate=Promise.withResolvers(),queryStarted=Promise.withResolvers()
  const names=Array.from({length},(_,i)=>'overflow-'+(i+1))
+ const sameRoom=length>20,windows=sameRoom?[names.slice(0,15),names.slice(15,30),names.slice(30)].filter(group=>group.length):names.map(id=>[id])
+ const nextWindow=sameRoom?windows[1]:windows[13]
  const lastSlot=Promise.withResolvers(),releaseLastSlot=Promise.withResolvers()
  t.after(()=>{firstRelease.resolve();queryGate.resolve();releaseLastSlot.resolve()})
  let seen=[],closeGate=true
@@ -94,25 +96,25 @@ for(const length of [16,20,21,31])test(`backlog (${length}) stays queued and dra
   if(seen.some(e=>e.join(',')===ids.join(',')))return {text:'Done'}
   seen.push(ids)
   if(ids[0]==='overflow-start'){started.resolve();await firstRelease.promise}
-  if(ids[0]===names[13]){lastSlot.resolve(ids);await releaseLastSlot.promise}
+  if(ids[0]===nextWindow[0]){lastSlot.resolve(ids);await releaseLastSlot.promise}
   return settleMessages(es,'settle-'+ids[0])
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){if(closeGate&&q.kind==='router.inbox-page'&&q.lane==='foreground'){const page=await store.query(q);queryStarted.resolve();await queryGate.promise;return page}return store.query(q)}})})
  await h.receive(channelMessage('overflow-start'));await queryStarted.promise
  const {actor,accepted}=observeNativeSteers(t,h)
- for(const id of names)await h.receive(channelMessage(id,{conversationId:id}))
+ for(const id of names)await h.receive(channelMessage(id,sameRoom?{}:{conversationId:id}))
  closeGate=false;queryGate.resolve()
  await started.promise
  await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId===names.at(-1)),'all backlog messages are stored before the first reply')
  assert.deepEqual(accepted,[],'ordinary backlog does not enter the active user turn')
  firstRelease.resolve()
  try{
-  assert.deepEqual(await lastSlot.promise,[names[13]])
+  assert.deepEqual(await lastSlot.promise,nextWindow)
   await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal(accepted.length,0,'later rooms must not interrupt the active user turn')
   assert.equal(actor.piSession.agent.hasQueuedMessages(),false,'ordinary backlog stays in the Host inbox')
  }finally{releaseLastSlot.resolve()}
  await h.service.whenIdle()
- assert.deepEqual(seen,[['overflow-start'],...names.map(id=>[id])])
+ assert.deepEqual(seen,[['overflow-start'],...windows])
 })
 
 test('FIFO direct answers settle individually with exact source versions',{timeout:nativeTestTimeout(45000)},async t=>{
@@ -126,7 +128,7 @@ test('FIFO direct answers settle individually with exact source versions',{timeo
   const event=events.find(item=>!observed.has(item.id))
   if(!event)return {text:'Done'}
   observed.set(event.id,event)
-  assert.deepEqual(events.map(row=>row.source.messageId),[event.messageVersion===1?'batch-answer-1':'batch-answer-2'])
+  assert.deepEqual(events.map(row=>row.source.messageId),['batch-answer-1','batch-answer-2'])
   return {tool:'resident_router_reply',args:{operationId:'answer-'+event.id,sourceId:event.sourceId,
     messageVersion:event.messageVersion,replyPurpose:'direct-answer',text:event.messageVersion===1?'The first item is ready.':'The revised item is ready.'}}
  },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){
@@ -147,9 +149,8 @@ test('FIFO direct answers settle individually with exact source versions',{timeo
 })
 
 test('later steers do not repeat a known reply or skip an earlier native input',{timeout:nativeTestTimeout(45000)},async t=>{
- const collecting=Promise.withResolvers(),collect=Promise.withResolvers(),replyStarted=Promise.withResolvers(),replyRelease=Promise.withResolvers()
- t.after(()=>{collect.resolve();replyRelease.resolve()})
- let paused=false
+ const replyStarted=Promise.withResolvers(),replyRelease=Promise.withResolvers()
+ t.after(()=>replyRelease.resolve())
  const seen=new Map()
  const h=await residentRouterHost(t,async request=>{
   const events=requestEnvelope(request,'Router 请求：')?.events
@@ -163,16 +164,10 @@ test('later steers do not repeat a known reply or skip an earlier native input',
   return {tool:'resident_router_reply',args:{operationId:'answer-'+event.id,sourceId:event.sourceId,messageVersion:event.messageVersion,
     replyPurpose:'direct-answer',text:event.source.messageId==='interrupt-first'?'The larger exhibit is ready.'
       :event.source.messageId==='interrupt-second'?'The smaller exhibit is ready.':'The third exhibit is ready.'}}
- },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){
-  if(!paused&&q.kind==='router.inbox-page'&&q.lane==='foreground'){
-   paused=true;collecting.resolve();await collect.promise
-  }
-  return store.query(q)
- }})})
+ },{config:{globalRouter:true},strictModelDecisions:true})
  const original=channelMessage('interrupt-first'),scope=h.host.ctx.channels.identity(original).sessionId
- await h.receive(original);await collecting.promise
+ await h.receive(original);await replyStarted.promise
  await h.receive(channelMessage('interrupt-second',{messageVersion:2}))
- collect.resolve();await replyStarted.promise
  await h.receive(channelMessage('interrupt-third'))
  await eventually(async()=> (await h.query('router.inbox',{conversationId:scope})).length===3,'later items are durably queued outside Pi while the first is unfinished')
  replyRelease.resolve();await h.service.whenIdle()
@@ -184,31 +179,33 @@ test('later steers do not repeat a known reply or skip an earlier native input',
  assert.ok(events.every(event=>!event.reviewedPacketIds?.length))
 })
 
-test('independent FIFO inputs preserve order across conversations and authorizing senders',{timeout:nativeTestTimeout(45000)},async t=>{
- const collecting=Promise.withResolvers(),collect=Promise.withResolvers()
- t.after(()=>collect.resolve())
- let paused=false
+test('the oldest inbox head packs its conversation without mixing another conversation',{timeout:nativeTestTimeout(45000)},async t=>{
+ const started=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
  const seen=[]
- const h=await residentRouterHost(t,request=>{
+ const h=await residentRouterHost(t,async request=>{
   const events=requestEnvelope(request,'Router 请求：')?.events
   if(!events?.length)return {text:'Done'}
   const ids=events.map(event=>event.source.messageId)
   if(seen.some(group=>group[0]===ids[0]))return {text:'Done'}
   seen.push(ids)
-  if(ids[0]==='room-b')assert.ok(!requestText(request).some(text=>text.includes('ROOM_A_ONLY_MARKER')))
-  return settleMessages(events,'settle-'+ids[0])
- },{config:{globalRouter:true},strictModelDecisions:true,wrapStore:store=>({...store,async query(q){
-  if(!paused&&q.kind==='router.inbox-page'&&q.lane==='foreground'){
-   paused=true;collecting.resolve();await collect.promise
+  if(ids[0]==='hold-for-batch'){started.resolve();await release.promise}
+  else if(ids[0]==='room-b')assert.ok(!requestText(request).some(text=>text.includes('ROOM_A_ONLY_MARKER')))
+  else {
+    assert.deepEqual(events.map(event=>event.source.conversationId),Array(3).fill(events[0].source.conversationId))
+    assert.notEqual(events[1].source.actorId,events[2].source.actorId)
+    assert.ok(!requestText(request).some(text=>text.includes('ROOM_B_ONLY_MARKER')))
   }
-  return store.query(q)
- }})})
- await h.receive(channelMessage('room-a-first',{text:'ROOM_A_ONLY_MARKER'}));await collecting.promise
- await h.receive(channelMessage('room-b',{conversationId:'other-room'}))
+  return settleMessages(events,'settle-'+ids[0])
+ },{config:{globalRouter:true},strictModelDecisions:true})
+ await h.receive(channelMessage('hold-for-batch',{conversationId:'busy-room'}));await started.promise
+ await h.receive(channelMessage('room-a-first',{text:'ROOM_A_ONLY_MARKER'}))
+ await h.receive(channelMessage('room-b',{conversationId:'other-room',text:'ROOM_B_ONLY_MARKER'}))
  await h.receive(channelMessage('room-a-second'))
  await h.receive(channelMessage('room-a-third',{senderId:'bob'}))
- collect.resolve();await h.service.whenIdle()
- assert.deepEqual(seen,[['room-a-first'],['room-b'],['room-a-second'],['room-a-third']])
+ await eventually(async()=> (await h.query('source.list')).some(s=>s.messageId==='room-a-third'),'all batch candidates are stored before the current turn ends')
+ release.resolve();await h.service.whenIdle()
+ assert.deepEqual(seen,[['hold-for-batch'],['room-a-first','room-a-second','room-a-third'],['room-b']])
 })
 
 test('a second channel waits and then uses its own prompt, quote and reply destination',{timeout:nativeTestTimeout(45000)},async t=>{
