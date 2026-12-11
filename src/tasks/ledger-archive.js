@@ -82,7 +82,12 @@ export function exportTaskLedger(db,taskId,taskScope){
   const deliveries=reportedDeliveryRows(tables)
   if(deliveries.some(({body})=>!body.archiveRestoreHold&&body.payload.conversationId!==taskScope(task)))fail('TASK_ARCHIVE_ROW_SCOPE_INVALID')
   tables.sources=[...new Set([...(task.sourceRefs??[]),...deliveries.map(row=>row.body.payload.sourceId)])].map(id=>db.prepare('SELECT id,body FROM dynamic_sources WHERE id=?').get(id)).map(row=>{if(!row)fail('TASK_ARCHIVE_SOURCE_MISSING');return {id:row.id,body:JSON.parse(row.body)}})
-  tables.receipts=db.prepare(`SELECT id,digest,body,sequence FROM (SELECT r.id,r.rowid AS sequence,r.digest,coalesce(a.body,r.body) body FROM dynamic_receipts r LEFT JOIN dynamic_archived_receipts a ON a.id=r.id) WHERE ${receiptOwnerSql}=? ORDER BY sequence`).all(taskId).map(row=>({...row,body:JSON.parse(row.body)})).filter(row=>receiptOwned(row.body,taskId))
+  tables.receipts=db.prepare(`SELECT r.id,r.digest,r.body,r.rowid AS sequence FROM dynamic_receipts r
+    WHERE ${receiptOwnerSql}=? AND NOT EXISTS(SELECT 1 FROM dynamic_archived_receipts a WHERE a.id=r.id)
+    UNION ALL
+    SELECT a.id,r.digest,a.body,r.rowid AS sequence
+    FROM (SELECT id,body FROM dynamic_archived_receipts WHERE ${receiptOwnerSql}=?) a JOIN dynamic_receipts r ON r.id=a.id
+    ORDER BY sequence`).all(taskId,taskId).map(row=>({...row,body:JSON.parse(row.body)})).filter(row=>receiptOwned(row.body,taskId))
   const body={version:2,taskId,tables};return validateTaskLedger({...body,digest:ledgerDigest(body)})
 }
 export function importTaskLedger(db,snapshot){
