@@ -922,7 +922,7 @@ export function openGlobalRouterLifecycle({ctx,store,root,models,setupBusiness,o
             const packet=freshRouterPacket(routerPacketViews(row,batch)[0],id=>worker.agent.admission.status(id))
             turn.inputs.push({row,packet,batch,foregroundEpoch:foregroundAtSelection,observation:observeInput(worker,conversationId,packet,batch)})
             await worker.enqueue(packet)
-            const accepted=canOffer()&&await worker.deliver(packet.id,{deliverAs:'steer',onlyWhileStreaming:true})
+            const accepted=canOffer()&&await worker.deliver(packet.id,{deliverAs:'steer',onlyWhileStreaming:canOffer})
             if(!accepted?.nativeQueued&&!accepted?.admitted){
               turn.steerDeferred=true
               return

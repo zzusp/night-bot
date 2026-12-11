@@ -112,6 +112,22 @@ test('preflight runs once after authorization, preserves pending on failure and 
  assert.equal(checks,2);assert.equal(calls,1);assert.equal(queue.status(packet.id),'admitted')
 })
 
+test('a streaming offer that loses its active run during preparation stays pending',async t=>{
+ const {store}=await fixture(t),entered=Promise.withResolvers(),release=Promise.withResolvers()
+ const queue=await createBusinessAdmission({store,authorize:()=>true});await queue.enqueue(packet)
+ let active=true,calls=0
+ const sdk={isStreaming:true,sendCustomMessage(){calls++}}
+ const onlyWhileStreaming=()=>active
+ const offer=queue.deliver(sdk,packet.id,{onlyWhileStreaming,beforeDeliver:async()=>{entered.resolve();await release.promise}})
+ await entered.promise
+ active=false;release.resolve()
+ assert.deepEqual(await offer,{id:packet.id,deferred:true})
+ assert.equal(calls,0);assert.equal(queue.status(packet.id),'pending')
+ active=true
+ assert.equal((await queue.deliver(sdk,packet.id,{onlyWhileStreaming})).nativeQueued,true)
+ assert.equal(calls,1);assert.equal(queue.status(packet.id),'pending')
+})
+
 test('revocation or cancellation while preflight awaits never publishes business input',async t=>{
  for(const change of ['revoke','cancel']){
   const {store}=await fixture(t);let allowed=true

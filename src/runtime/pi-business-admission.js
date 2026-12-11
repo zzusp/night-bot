@@ -168,7 +168,7 @@ export async function createBusinessAdmission({store,authorize,bindInternal,auth
     healthy();if(paused)throw pauseReason??fail('PI_BUSINESS_ADMISSION_PAUSED')
     if(cancelled.has(id))throw fail('PI_BUSINESS_INPUT_CANCELLED')
     const command=!internalPackets.has(id)?skillCommand(packet):undefined
-    if(onlyWhileStreaming&&!session.isStreaming)return {id,deferred:true}
+    if(onlyWhileStreaming&&(!session.isStreaming||(typeof onlyWhileStreaming==='function'&&!onlyWhileStreaming())))return {id,deferred:true}
     if(!onlyWhileStreaming){currentSteers.clear();current={id,messages:[structuredClone(packet)]}}
     if(appendToCurrent&&(!onlyWhileStreaming||!current||command))throw fail('PI_BUSINESS_ADMISSION_MODE_INVALID')
     if(command){
