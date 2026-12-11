@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {AgentSession,ModelRuntime,SettingsManager,SessionManager} from '@earendil-works/pi-coding-agent'
+import {ModelRuntime,SettingsManager,SessionManager} from '@earendil-works/pi-coding-agent'
 import {InMemoryCredentialStore,InMemoryModelsStore,createAssistantMessageEventStream} from '@earendil-works/pi-ai'
+import {registerSessionResourceCleanup} from '@earendil-works/pi-ai/compat'
 import {compactPiCandidate,snapshotPiCompaction} from '../src/runtime/pi-background-candidate.js'
 
 async function fixture(t,{onStream}={}){
@@ -32,8 +33,7 @@ async function fixture(t,{onStream}={}){
 test('native candidate compact leaves live journal untouched and tail can be published through Pi',async t=>{
  const f=await fixture(t),snapshot=snapshotPiCompaction(f.manager)
  const cleaned=[]
- const dispose=AgentSession.prototype.dispose
- t.mock.method(AgentSession.prototype,'dispose',function(){cleaned.push(this.sessionId);return dispose.call(this)})
+ const unregister=registerSessionResourceCleanup(id=>cleaned.push(id));t.after(unregister)
  const result=await compactPiCandidate({...f.args,snapshot,signal:new AbortController().signal})
  assert.equal(cleaned.length,1,'only candidate disposal cleans provider resources')
  assert.notEqual(cleaned[0],snapshot.header.id,'candidate must not dispose foreground provider session')
@@ -45,37 +45,6 @@ test('native candidate compact leaves live journal untouched and tail can be pub
  assert.ok(f.manager.buildSessionProjection().messages.some(m=>JSON.stringify(m).includes(result.summary)))
 })
 
-test('Router detached snapshot retains the native cut, not superseded or sibling history',async t=>{
- const f=await fixture(t),manager=f.manager,branch=manager.getBranch(),kept=branch[12]
- manager.appendMessage({role:'system',content:'Effective instructions',timestamp:100})
- manager.appendCompaction('Previous summary',kept.id,6000,{readFiles:['known.md']})
- const retainedLeaf=manager.getLeafId()
- manager.branch(branch[4].id)
- const sibling=manager.appendMessage({role:'user',content:'Other branch only',timestamp:101})
- manager.branch(retainedLeaf)
- manager.appendContextEdit(kept.id,{content:'Corrected retained source'})
- manager.appendMessage({role:'user',content:'Newest request '+'new evidence '.repeat(300),timestamp:102})
- const full=snapshotPiCompaction(manager),projection=manager.buildSessionProjection()
- const read=manager.getEntry.bind(manager)
- const getEntry=t.mock.method(manager,'getEntry',read)
- const getEntries=t.mock.method(manager,'getEntries',()=>assert.fail('Router candidate read the whole journal'))
- const sliced=snapshotPiCompaction(manager,{activeContext:true})
- getEntry.mock.restore();getEntries.mock.restore()
- assert.equal(getEntry.mock.calls.at(-1).arguments[0],kept.id)
- assert.ok(!sliced.entries.some(entry=>entry.id===sibling))
- assert.equal(sliced.entries[0].id,kept.id)
- assert.equal(sliced.entries[0].parentId,null)
- assert.equal(manager.getEntry(kept.id).parentId,kept.parentId)
- assert.equal(sliced.leafId,full.leafId)
- const isolated=SessionManager.inMemory(f.args.cwd,undefined,[sliced.header,...sliced.entries])
- assert.deepEqual(isolated.buildSessionProjection().messages,projection.messages)
- assert.deepEqual(isolated.buildContextEntries().map(entry=>entry.id),projection.entries.map(entry=>entry.sourceEntry.id))
- const nativeResult=await compactPiCandidate({...f.args,snapshot:full,role:'conversation-router'})
- const slicedResult=await compactPiCandidate({...f.args,snapshot:sliced,role:'conversation-router'})
- assert.deepEqual(slicedResult,nativeResult)
- assert.ok(manager.getBranch().some(entry=>entry.id===slicedResult.firstKeptEntryId))
- assert.deepEqual(snapshotPiCompaction(manager),full)
-})
 test('aborted candidate cannot return a late provider result or alter original history',async t=>{
  const controller=new AbortController()
  const f=await fixture(t,{onStream:({stream,message})=>queueMicrotask(()=>{controller.abort(new Error('new input'));stream.push({type:'done',reason:'stop',message});stream.end(message)})})
@@ -102,7 +71,7 @@ for(const [role,marker] of [['channel-triage','triage'],['conversation-router','
   assert.match(JSON.stringify(context),/未验证/)
   assert.match(JSON.stringify(context),/不删除或改写Pi原始会话/)
   assert.match(JSON.stringify(context),/一次要求或批准不得变为长期偏好或持续授权/)
-  if(role==='conversation-router'){assert.match(JSON.stringify(context),/可选复测不当成交付条件/);assert.match(JSON.stringify(context),/附来源和适用范围/)}
+  if(role==='conversation-router'){assert.match(JSON.stringify(context),/可选项待确认或已获用户同意/);assert.match(JSON.stringify(context),/既往明确要求的来源\/版本引用/)}
   queueMicrotask(()=>{stream.push({type:'done',reason:'stop',message});stream.end(message)})
  }}),snapshot=snapshotPiCompaction(f.manager)
  const result=await compactPiCandidate({...f.args,snapshot,role,signal:new AbortController().signal})

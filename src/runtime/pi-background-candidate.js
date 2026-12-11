@@ -4,24 +4,9 @@ import {createAgentSession,DefaultResourceLoader,SessionManager,SettingsManager}
 
 const fail=code=>Object.assign(new Error(code),{code})
 
-/** Detached Pi snapshot. Router's retained journal begins at Pi's latest cut. */
-export function snapshotPiCompaction(manager,{activeContext=false}={}){
- const header=manager.getHeader(),leafId=manager.getLeafId()
- if(!activeContext)return structuredClone({header,entries:manager.getEntries(),leafId})
- const entries=[]
- let firstKept,latestCompaction
- for(let id=leafId;id;){
-  const entry=manager.getEntry(id)
-  if(!entry)break
-  if(!latestCompaction&&entry.type==='compaction'){
-   latestCompaction=entry
-   firstKept=entry.firstKeptEntryId
-  }
-  if(id===firstKept){entries.push({...entry,parentId:null});break}
-  entries.push(entry)
-  id=entry.parentId
- }
- return structuredClone({header,entries:entries.reverse(),leafId})
+/** Detached, exact Pi journal snapshot. Never branch or mutate the live manager. */
+export function snapshotPiCompaction(manager){
+ return structuredClone({header:manager.getHeader(),entries:manager.getEntries(),leafId:manager.getLeafId()})
 }
 
 /** Run only Pi's native compactor in an independent in-memory session. The
