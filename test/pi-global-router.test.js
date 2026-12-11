@@ -1969,8 +1969,8 @@ test('the shared Router can recover a no-effect message after a different channe
        assert.match(JSON.stringify(body.messages.filter(row=>row.role==='tool')),/GROUP_REPLY_INTERNAL_DETAILS/)
        calls++;return {text:'Stop after the reply was refused before sending'}
      }
-     if(calls===0&&lastCall(body)==='tool_search')return call('resident_router_reply',{operationId:'no-effect-rejected',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,text:'Internal marker: '+recoveringSource.sourceId})
-     if(calls===0)return call('tool_search',{query:'resident_delegate',limit:1})
+     if(calls===0&&lastCall(body)==='resident_source_get')return call('resident_router_reply',{operationId:'no-effect-rejected',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,text:'Internal marker: '+recoveringSource.sourceId})
+     if(calls===0)return call('resident_delegate',{kind:'lookup',lookup:{sourceRecord:{sourceId:recoveringSource.sourceId}}})
      if(lastCall(body)!=='resident_router_reply'){
        calls++;return call('resident_router_reply',{operationId:'no-effect-recovered',sourceId:recoveringSource.sourceId,messageVersion:recoveringSource.version,replyPurpose:'direct-answer',text:'The original request is now answered.'})
      }
@@ -3070,7 +3070,7 @@ test('hourly self-check cannot directly mutate shared memory',{timeout:nativeTes
  await h.service.routerSelfCheck(Date.now())
  await h.service.routerSelfCheck((await h.query('router.self-check.clock')).nextAt)
  await h.service.whenIdle()
- const denied=h.results.find(row=>row.name==='resident_memory_forget')
+ const denied=h.results.find(row=>routerResultName(row)==='resident_memory_forget')
  assert.equal(denied?.result?.isError,true)
  assert.match(JSON.stringify(denied.result),/ROUTER_SELF_CHECK_READ_SCOPE/)
 })
@@ -3389,7 +3389,7 @@ test('a natural channel request drives Work evidence and Router disposition with
  await eventually(async()=> (await h.query('task.get',{taskId})).status==='closed','channel-requested historical task closed')
  await h.receive(channelMessage('status-natural-review',{text:'这批现在核对到哪了？'}))
  await h.service.whenIdle()
- const statuses=h.results.filter(r=>r.name==='resident_task_review_batch').map(r=>r.result.value??JSON.parse(r.result.content[0].text))
+ const statuses=h.results.filter(r=>routerResultName(r)==='resident_task_review_batch').map(r=>r.result.value??JSON.parse(r.result.content[0].text))
  assert.deepEqual(statuses.at(-1).counts,{closed:1})
  assert.equal(evidenceSeen,true)
  await h.receive(channelMessage('correct-review-method',{text:'Correction to the execution evidence review method: a completed execution is not a delivery. Check the real delivery receipt too, and remember this revision.'}))
@@ -3527,8 +3527,11 @@ test('mixed Router batch returns an actionable result for a historical self-chec
  })
  const packet={source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:[current.id]}}
  const exec={agent:{id:'router',piSession:{sessionManager:{getBranch:()=>[]}},admission:{current:()=>({messages:[packet]})}}}
- for(const [name,args] of [['resident_self_check_tasks',{}],['resident_self_check_review',{taskIds:[old.taskId],mode:'summary'}]]){
-   const result=await registered.get(name).execute({eventId:old.id,...args},exec)
+ for(const request of [
+   {kind:'lookup',lookup:{selfCheckTasks:{eventId:old.id}}},
+   {kind:'review-self-check','review-self-check':{eventId:old.id,taskIds:[old.taskId],mode:'summary'}},
+ ]){
+   const result=await registered.get('resident_delegate').execute(request,exec)
    assert.equal(result.status,'not-executed')
    assert.match(result.reason,/按任务 ID 查看当前情况/)
  }
@@ -3811,22 +3814,23 @@ test('mixed Router batch keeps ordinary tool authorization beside a patrol',asyn
   {source:{kind:'conversation-router',conversationId:'room',generation:1,eventIds:events.map(row=>row.id)}},
  ]})}}}
  const run=(name,args)=>registered.get(name).execute({operationId:name,...args},exec)
+ const delegate=(kind,args)=>registered.get('resident_delegate').execute({kind,[kind]:{operationId:kind,...args}},exec)
  const from={sourceId:source.sourceId,messageVersion:source.version}
  const selection={topic:'projects',key:'procedures',expectedRevision:1}
  await run('resident_task_lookup_async',{...from,taskIds:[task.taskId]})
  await run('platform_schedule_submit',{...from,title:'Follow up',prompt:'Check the result',at:'2026-12-10T01:00:00Z'})
  await run('platform_schedule_update',{...from,scheduleId:'timer',change:{title:'Check again'}})
  await run('platform_schedule_delete',{...from,scheduleId:'timer'})
- await run('resident_memory_remember',{...selection,title:'Updated title'})
- await run('resident_memory_forget',{...selection})
- await run('resident_memory_reconcile',{...selection,taskId:task.taskId,completionEventId:completed.taskEventId,decision:'keep',reason:'Related evidence'})
- await run('resident_resource_temperature',{...from,sourceQuote:'Keep this cold',target:{kind:'memory',topic:'projects',key:'procedures',revision:1},temperature:'cold'})
- await run('resident_skill_mutate',{action:'upsert',key:'routine',expectedRevision:1,description:'Updated'})
+ await delegate('maintain-memory',{...selection,title:'Updated title'})
+ await delegate('forget-memory',selection)
+ await delegate('reconcile-memory',{...selection,taskId:task.taskId,completionEventId:completed.taskEventId,decision:'keep',reason:'Related evidence'})
+ await delegate('set-resource-temperature',{...from,sourceQuote:'Keep this cold',target:{kind:'memory',topic:'projects',key:'procedures',revision:1},temperature:'cold'})
+ await delegate('manage-skill',{action:'upsert',key:'routine',expectedRevision:1,description:'Updated'})
  assert.deepEqual(applied,['lookup','create','update-schedule','delete-schedule','update','delete','reconcile','temperature','skill'])
  await assert.rejects(run('platform_schedule_delete',{...from,sourceId:'unverified',scheduleId:'timer'}),{code:'ROUTER_SOURCE_FORBIDDEN'})
  events=[check]
  await assert.rejects(run('platform_schedule_delete',{scheduleId:'timer'}),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
- await assert.rejects(run('resident_memory_forget',selection),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
+ await assert.rejects(delegate('forget-memory',selection),{code:'ROUTER_SELF_CHECK_READ_SCOPE'})
  assert.equal(applied.length,9)
 })
 

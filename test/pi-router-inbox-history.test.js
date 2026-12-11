@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,routerCallName} from './fixtures/resident-router-host.js'
+import {residentRouterHost,channelMessage,requestEnvelope,requestText,requestTools,eventually,routerCallName,routerResultName} from './fixtures/resident-router-host.js'
 import {nativeTestTimeout} from './fixtures/native-lifecycle.js'
 
 const call=(tool,args)=>({tool,args})
@@ -438,7 +438,7 @@ for(const relation of ['reference','supplement'])test(`Router links a verified s
  const before=await h.query('task.get',{taskId:'same-group-review'})
  await h.receive(channelMessage('same-reference',{text:'Attach this to the original as a reference.'}))
  await h.service.whenIdle()
- const attempts=h.results.filter(row=>row.name==='resident_inbox_link_task')
+ const attempts=h.results.filter(row=>routerResultName(row)==='resident_inbox_link_task')
  assert.equal(attempts.length,1,JSON.stringify(attempts))
  assert.equal(attempts[0].result.isError,false,JSON.stringify(attempts))
  const linked=JSON.parse(attempts[0].result.content[0].text)
@@ -462,7 +462,7 @@ for(const live of [false,true])test('temporary conversation delegates to the sam
    if(control){
      assert.match(requestText(body).join('\n'),/<turn_goal>只执行本次明确委托/)
      assert.match(requestText(body).join('\n'),/<current_events>\s*Control request:/)
-     assert.deepEqual(names.filter(name=>name!=='tool_search'),['task_peer_send'])
+     assert.deepEqual(names,['task_peer_send'])
      if(last==='task_peer_send')return {text:'Handoff accepted.'}
      controlPackets++
      assert.equal(control.taskId,workId)

@@ -543,7 +543,7 @@ test('a prior Router hold cannot prevent recording a current historical review o
  const started=await h.service.historicalRouterReview({action:'start',taskIds,digest})
  assert.equal(started.counts.pending,1)
  await h.service.whenIdle()
- assert.ok(h.results.some(r=>r.name==='resident_historical_review_record'&&!r.result.isError),JSON.stringify(h.results.map(r=>({name:r.name,error:r.result.isError,code:r.result.details?.nativeResult?.code}))))
+ assert.ok(h.results.some(r=>routerResultName(r)==='resident_historical_review_record'&&!r.result.isError),JSON.stringify(h.results.map(r=>({name:r.name,error:r.result.isError,code:r.result.details?.nativeResult?.code}))))
  assert.match(JSON.stringify(h.results.find(r=>r.name==='resident_delegate'&&r.args.kind!=='inbox-decision')?.result),/ROUTER_PRIOR_SESSION_EFFECT_UNKNOWN/)
  const status=await h.query('router.historical-review.status',{digest,taskId})
  assert.equal(status.task.state,'blocked')

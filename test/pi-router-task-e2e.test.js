@@ -73,7 +73,7 @@ test('default Router creates A then B, rejects preliminary completion, reworks o
   await h.service.whenIdle()
   const a=await h.query('task.get',{taskId:'a-e2e'}),b=await h.query('task.get',{taskId:'b-e2e'})
   t.diagnostic(JSON.stringify({taskTurns,evaluations,errors:h.errors.map(error=>error?.message),toolErrors:h.results.filter(row=>row.result.isError),a:{status:a.status,revision:a.requirementRevision,drained:a.drained},b:{status:b.status,drained:b.drained}}))
-  const planned=h.results.find(row=>row.name==='resident_task_plan'&&!row.result.isError).result.value
+  const planned=h.results.find(row=>routerResultName(row)==='resident_task_plan'&&!row.result.isError).result.value
   assert.ok(planned.result.tasks.every(task=>task.projection==='summary'&&task.request===undefined),'plan returns compact receipts, not accumulated full input')
   const revised=h.results.find(row=>routerResultName(row)==='resident_task_action'&&!row.result.isError).result.value
   assert.equal(revised.result.task.projection,'summary');assert.equal(revised.result.task.request,undefined)
