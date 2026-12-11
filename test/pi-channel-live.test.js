@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {DatabaseSync} from 'node:sqlite'
 import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -11,8 +12,8 @@ import {dingtalkConfigVersion} from '../src/channels/plugins/dingtalk-config.js'
 import {createWebConsole} from '../packages/web-console/server/plugin.js'
 import {createSettingsCommands} from '../src/settings/commands.js'
 
-const draft=detail=>({expectedVersion:detail.version,name:detail.name,prompt:detail.prompt,conversationType:detail.conversationType,targetKind:detail.targetKind,target:detail.target,writesAuthorized:detail.writesAuthorized})
-async function fixture(t){
+const draft=detail=>({expectedVersion:detail.version,name:detail.name,conversationType:detail.conversationType,targetKind:detail.targetKind,target:detail.target,writesAuthorized:detail.writesAuthorized})
+async function fixture(t,{legacy}={}){
  const root=await mkdtemp(join(tmpdir(),'night-live-channel-')),file=join(root,'data/config/config.json'),calls=[],streams=[],controls={failRoom:null,auth:true}
  const runner={async run(args){
   calls.push([...args]);const flag=name=>args[args.indexOf(name)+1];let value
@@ -29,11 +30,38 @@ async function fixture(t){
  },spawn(args,callbacks){const done=Promise.withResolvers(),entry={args,stopped:false};streams.push(entry);queueMicrotask(()=>callbacks.onStderrLine('[event] ready'));return {done:done.promise,terminate(){entry.stopped=true;done.resolve()}}}}
  const config={installRoot:root,dataDir:'data',model:{provider:'fixture',model:'m'},providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9/v1',apiKeyEnv:'TEST_KEY',models:[{id:'m'}]}},skillWatch:false,credentialsWatch:false,memory:{background:false},channelPlugins:[],resident:{port:0,taskSessions:{instanceId:'live-channel-test',ownerActorId:'owner',webActorId:'owner',initialize:true,ingressEpoch:'2026-01-01T00:00:00.000Z',recoveryIntervalMs:600000}}}
  await mkdir(join(root,'data/config'),{recursive:true});await writeFile(file,JSON.stringify(config))
+ if(legacy){await mkdir(join(root,'data/state/channels'),{recursive:true});await writeFile(join(root,'data/state/channels/contexts.json'),JSON.stringify(legacy))}
  const running=await loadConfig(file),host=await createHost(running,{environmentOptions:{inherited:{}},dingtalkProfileRunner:runner,dingtalkPluginDependencies:{environment:{HOME:root,USERPROFILE:root,DWS_CONFIG_DIR:root},observeLogin:async()=>async()=>{}}})
  await host.ctx.plugin({inject,apply:ctx=>application(ctx,running)})
  t.after(async()=>{try{await host.close()}finally{await rm(root,{recursive:true,force:true})}})
- return {root,file,host,app:host.ctx.get('application'),running,calls,streams,controls,port:host.ctx.get('channelConfiguration'),add:(channelId='live-room',target='room')=>host.ctx.get('channelConfiguration').addDingtalk({channelId,conversationType:'chat-room',targetKind:'id',target,name:'Fixture',prompt:'Original',writesAuthorized:false})}
+ return {root,file,host,app:host.ctx.get('application'),running,calls,streams,controls,port:host.ctx.get('channelConfiguration'),add:(channelId='live-room',target='room')=>host.ctx.get('channelConfiguration').addDingtalk({channelId,conversationType:'chat-room',targetKind:'id',target,name:'Fixture',writesAuthorized:false})}
 }
+
+function contextRows(root){
+ const db=new DatabaseSync(join(root,'data/state/tasks.sqlite'),{readOnly:true});try{return JSON.stringify(db.prepare('SELECT scope,message_id,body FROM dynamic_channel_contexts ORDER BY scope,message_id').all())}finally{db.close()}
+}
+
+test('migrates old channel facts once and registers new versions without rewriting the original file',async t=>{
+ const legacy={retained:{type:'chat-room',channelId:'old-room',conversationId:'old',participants:{},messageFacts:{old:{version:2,retracted:true}}}}
+ const f=await fixture(t,{legacy})
+ const channels=f.host.ctx.channels,path=join(f.root,'data/state/channels/contexts.json')
+ await mkdir(path+'.lock');await writeFile(join(path+'.lock','retained.txt'),'Do not open the retired index')
+ const input={type:'chat-room',channelId:'live-room',conversationId:'room',senderId:'peer',messageId:'new',text:'Authenticated'}
+ const {sessionId}=await channels.registerConversation(input)
+ await assert.rejects(channels.registerConversation({...input,text:'Conflicting text'}),{code:'CHANNEL_MESSAGE_ID_CONFLICT'})
+ await channels.registerConversation({...input,messageVersion:2,platformFlags:{retracted:true}})
+ await assert.rejects(channels.registerConversation(input),{code:'CHANNEL_MESSAGE_VERSION_STALE'})
+ assert.equal(channels.groupContext(sessionId).messageFacts.new.retracted,true)
+ assert.equal(channels.groupContext('retained').messageFacts.old.version,2)
+ assert.deepEqual(JSON.parse(await readFile(path,'utf8')),legacy)
+ await writeFile(path,JSON.stringify({...legacy,retained:{...legacy.retained,messageFacts:{staleCopy:{version:1}}}}))
+ await f.host.close()
+ const reopened=await createHost(f.running,{environmentOptions:{inherited:{}}});t.after(()=>reopened.close())
+ await reopened.ctx.plugin({inject,apply:ctx=>application(ctx,f.running)})
+ assert.equal(reopened.ctx.channels.groupContext('retained').messageFacts.staleCopy,undefined)
+ assert.equal(reopened.ctx.channels.groupContext(sessionId).messageFacts.new.version,2)
+ await reopened.close()
+})
 
 async function withWeb(f,work){
  const web=await createWebConsole({channels:f.host.ctx.channels,paths:f.host.ctx.runtimePaths,config:{channelId:'delete-console',senderId:'owner',port:0},getApplication:()=>f.app,getChannelConfiguration:()=>f.port})
@@ -114,10 +142,10 @@ test('target replacement reconnects only its channel and remove retains history 
  assert.equal(channels.plugins.get('live-room').bindingIdentity.conversationId,'new-room');assert.equal(channels.transports.get('live-room').canSend(),false)
  assert.throws(()=>channels.assertGroupTarget(identity.sessionId),{code:'DINGTALK_CHANNEL_SWITCH_BLOCKED'})
  assert.ok(channels.groupContext(identity.sessionId));assert.ok(f.streams.some(stream=>stream.stopped));assert.ok(f.streams.some(stream=>!stream.stopped&&stream.args.includes('other')))
- const bytes=await readFile(join(f.root,'data/state/channels/contexts.json'),'utf8')
+ const bytes=contextRows(f.root)
  await f.port.remove('live-room',{expectedVersion:result.detail.version})
  assert.equal(channels.plugins.has('live-room'),false);assert.equal(channels.transports.has('live-room'),false);assert.equal(channels.activeTargets.has('live-room'),false)
- assert.equal(await readFile(join(f.root,'data/state/channels/contexts.json'),'utf8'),bytes)
+ assert.equal(contextRows(f.root),bytes)
  assert.equal(f.running.channelPlugins.length,1)
 })
 
@@ -299,7 +327,7 @@ test('custom ingress undeclared lookalike is unavailable and persisted pause is 
 
 test('confirmed HTTP deletion uses row CAS, drains old calls and preserves history without stopping other channels',async t=>{
  const f=await fixture(t);await f.add();await f.add('other-room','other')
- const channels=f.host.ctx.channels,other=channels.plugins.get('other-room'),identity=await channels.registerConversation({type:'chat-room',channelId:'live-room',conversationId:'room',senderId:'peer',messageId:'history',text:'Retained history'}),before=await readFile(join(f.root,'data/state/channels/contexts.json'),'utf8')
+ const channels=f.host.ctx.channels,other=channels.plugins.get('other-room'),identity=await channels.registerConversation({type:'chat-room',channelId:'live-room',conversationId:'room',senderId:'peer',messageId:'history',text:'Retained history'}),before=contextRows(f.root)
  await withWeb(f,async request=>{
   const row=(await request('/api/channels')).body.items.find(row=>row.channelId==='live-room')
   const stale=await request('/api/channels/live-room',{method:'DELETE',body:JSON.stringify({expectedVersion:'0'.repeat(64),confirm:true})})
@@ -316,7 +344,7 @@ test('confirmed HTTP deletion uses row CAS, drains old calls and preserves histo
   assert.equal((await request('/api/channels')).body.items.some(row=>row.channelId==='live-room'),false)
  })
  assert.equal(channels.plugins.has('live-room'),false);assert.equal(channels.plugins.get('other-room'),other);assert.ok(channels.groupContext(identity.sessionId))
- assert.equal(await readFile(join(f.root,'data/state/channels/contexts.json'),'utf8'),before)
+ assert.equal(contextRows(f.root),before)
  assert.equal(f.calls.some(args=>args.some(value=>/messages-send|messages-reply/.test(value))),false)
 })
 

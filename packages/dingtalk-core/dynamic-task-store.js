@@ -2524,6 +2524,38 @@ export async function openDynamicTaskStore({ dbPath, instanceId, initialize = fa
     async exportTaskArchive(taskId){if(closed)fail('DYNAMIC_STORE_CLOSED');return clone(transaction(()=>exportTaskLedger(db,taskId,routerLedger.taskScope)))},
     async importTaskArchive(snapshot){if(closed)fail('DYNAMIC_STORE_CLOSED');return clone(transaction(()=>importTaskLedger(db,snapshot)))},
     async maintain() { fail('INDEPENDENT_COORDINATION_RETIRED') },
+    channelContextIndex: Object.freeze({
+      initialize(legacy){
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dynamic_channel_contexts'").get())return
+        transaction(()=>{
+          db.exec('CREATE TABLE IF NOT EXISTS dynamic_channel_contexts(scope TEXT NOT NULL,message_id TEXT NOT NULL,body TEXT NOT NULL CHECK(json_valid(body)),PRIMARY KEY(scope,message_id)) WITHOUT ROWID')
+          const insert=db.prepare('INSERT INTO dynamic_channel_contexts(scope,message_id,body) VALUES (?,?,?) ON CONFLICT DO NOTHING')
+          for(const [scope,{messageFacts,...meta}]of legacy){
+            insert.run(scope,'',JSON.stringify(meta))
+            for(const [id,fact]of Object.entries(messageFacts??{}))insert.run(scope,id,JSON.stringify(fact))
+          }
+        })
+      },
+      contexts(){
+        const contexts=new Map()
+        for(const {scope,message_id,body}of db.prepare('SELECT scope,message_id,body FROM dynamic_channel_contexts ORDER BY scope,message_id').iterate()){
+          if(!message_id)contexts.set(scope,{...JSON.parse(body),messageFacts:Object.create(null)})
+          else contexts.get(scope).messageFacts[message_id]=JSON.parse(body)
+        }
+        return contexts
+      },
+      register(scope,messageId,project){
+        return transaction(()=>{
+          const select=db.prepare('SELECT body FROM dynamic_channel_contexts WHERE scope=? AND message_id=?')
+          const read=id=>{const row=select.get(scope,id);return row&&JSON.parse(row.body)}
+          const result=project(read(''),read(messageId))
+          const put=db.prepare('INSERT INTO dynamic_channel_contexts(scope,message_id,body) VALUES (?,?,?) ON CONFLICT(scope,message_id) DO UPDATE SET body=excluded.body')
+          put.run(scope,'',JSON.stringify(result.context))
+          put.run(scope,messageId,JSON.stringify(result.fact))
+          return result
+        })
+      }
+    }),
     // Transport receipt only. Never creates a source, actor, authorization or Router event.
     channelIngress: Object.freeze({
       record({scope,eventKey,nativeId,occurredAt,payload,delivery,firstSeenAtMs,onCommitted}){

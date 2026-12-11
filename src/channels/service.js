@@ -180,7 +180,56 @@ export default class Channels extends Service {
       activate:()=>{if(this.targetHolds.get(channelId)!==hold)throw failure('DINGTALK_CHANNEL_SWITCH_BLOCKED');this.activeTargets.set(channelId,target)},
       release:()=>{if(this.targetHolds.get(channelId)===hold)this.targetHolds.delete(channelId)}}
   }
-  registerConversation(input){const identity=this.identity(input);return this.withInputTarget(identity.envelope,async()=>{await this.ready;this.assertInputTarget(input);const e=identity.envelope,path=join(this.host.runtimePaths.state,'channels','contexts.json');await withLock(path+'.lock',async()=>{this.assertInputTarget(input);const saved=JSON.parse(await readRegular(path)??'{}'),prior=saved[identity.sessionId],payloadHash=hash(JSON.stringify([identity.principal,e.text,e.resourceRefs??[],e.quotedMessage??null,e.mentionedAgent??null,e.mentions??[],e.platformFlags??{}])),priorMessage=prior?.messageFacts?.[e.messageId];const version=e.messageVersion??1;if(priorMessage&&(priorMessage.version??1)>version)throw failure('CHANNEL_MESSAGE_VERSION_STALE');if(priorMessage&&(priorMessage.version??1)===version&&priorMessage.payloadHash!==payloadHash)throw failure('CHANNEL_MESSAGE_ID_CONFLICT');const inboxAccountKey=this.transports.get(e.channelId)?.outboundAccountKey?.();const fact=priorMessage&&(priorMessage.version??1)===version?{...priorMessage,...inboxAccountKey&&!priorMessage.inboxAccountKey?{inboxAccountKey}:{}}:{...inboxAccountKey?{inboxAccountKey}:{},payloadHash,version,actorId:identity.principal,occurredAt:e.sentAt??new Date().toISOString(),...e.senderName?{senderName:e.senderName}:{},...e.platformFlags?.automated===true?{automated:true}:{},...e.platformFlags?.retracted===true?{retracted:true,retraction:e.platformFlags}:{}};saved[identity.sessionId]={type:e.type,channelId:e.channelId,conversationId:e.conversationId,...(e.conversationName??prior?.conversationName)?{conversationName:e.conversationName??prior.conversationName}:{},participantNames:{...prior?.participantNames,...e.senderName?{[identity.principal]:e.senderName}:{}},updatedAt:fact.occurredAt>=(prior?.updatedAt??'')?fact.occurredAt:prior.updatedAt,memoryBinding:identity.binding,...identity.binding.groupId?{memoryGroupId:identity.binding.groupId}:{},messageFacts:{...prior?.messageFacts,[e.messageId]:fact},participants:{...prior?.participants,...identity.boundParticipants,[identity.principal]:e.senderId}};await atomicWrite(path,JSON.stringify(saved,null,2)+'\n');this.contexts.set(identity.sessionId,saved[identity.sessionId])});return identity})}
+  async attachContextIndex(index){
+    await this.ready
+    index.initialize(this.contexts)
+    this.contexts=index.contexts()
+    this.contextIndex=index
+  }
+  registerConversation(input){
+    const identity=this.identity(input)
+    return this.withInputTarget(identity.envelope,async()=>{
+      await this.ready
+      this.assertInputTarget(input)
+      const e=identity.envelope,scope=identity.sessionId,version=e.messageVersion??1
+      const payloadHash=hash(JSON.stringify([identity.principal,e.text,e.resourceRefs??[],e.quotedMessage??null,e.mentionedAgent??null,e.mentions??[],e.platformFlags??{}]))
+      const inboxAccountKey=this.transports.get(e.channelId)?.outboundAccountKey?.()
+      const project=(prior,previous)=>{
+        if(previous&&(previous.version??1)>version)throw failure('CHANNEL_MESSAGE_VERSION_STALE')
+        if(previous&&(previous.version??1)===version&&previous.payloadHash!==payloadHash)throw failure('CHANNEL_MESSAGE_ID_CONFLICT')
+        const fact=previous&&(previous.version??1)===version
+          ?{...previous,...inboxAccountKey&&!previous.inboxAccountKey?{inboxAccountKey}:{}}
+          :{...inboxAccountKey?{inboxAccountKey}:{},payloadHash,version,actorId:identity.principal,
+            occurredAt:e.sentAt??new Date().toISOString(),...e.senderName?{senderName:e.senderName}:{},
+            ...e.platformFlags?.automated===true?{automated:true}:{},
+            ...e.platformFlags?.retracted===true?{retracted:true,retraction:e.platformFlags}:{}}
+        const context={type:e.type,channelId:e.channelId,conversationId:e.conversationId,
+          ...(e.conversationName??prior?.conversationName)?{conversationName:e.conversationName??prior.conversationName}:{},
+          participantNames:{...prior?.participantNames,...e.senderName?{[identity.principal]:e.senderName}:{}},
+          updatedAt:fact.occurredAt>=(prior?.updatedAt??'')?fact.occurredAt:prior.updatedAt,
+          memoryBinding:identity.binding,...identity.binding.groupId?{memoryGroupId:identity.binding.groupId}:{},
+          participants:{...prior?.participants,...identity.boundParticipants,[identity.principal]:e.senderId}}
+        return {context,fact}
+      }
+      if(this.contextIndex){
+        const {context,fact}=this.contextIndex.register(scope,e.messageId,project)
+        const messageFacts=this.contexts.get(scope)?.messageFacts??Object.create(null)
+        messageFacts[e.messageId]=fact
+        this.contexts.set(scope,{...context,messageFacts})
+      }else{
+        const path=join(this.host.runtimePaths.state,'channels','contexts.json')
+        await withLock(path+'.lock',async()=>{
+          this.assertInputTarget(input)
+          const saved=JSON.parse(await readRegular(path)??'{}'),prior=saved[scope]
+          const {context,fact}=project(prior,prior?.messageFacts?.[e.messageId])
+          saved[scope]={...context,messageFacts:{...prior?.messageFacts,[e.messageId]:fact}}
+          await atomicWrite(path,JSON.stringify(saved,null,2)+'\n')
+          this.contexts.set(scope,saved[scope])
+        })
+      }
+      return identity
+    })
+  }
   attachIngress(handler){this.ingress=handler;return ()=>{if(this.ingress===handler)this.ingress=undefined}}
   assertLifecycle(channelId,{read=false}={}){const hold=this.lifecycleHolds?.get(channelId);if(hold&&(!read||hold.sealReads))throw Object.assign(failure('CHANNEL_RECONFIGURING'),{knownNotSent:true})}
   trackChannelCall(channelId,work){

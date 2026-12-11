@@ -1,5 +1,6 @@
 import {parseArgs} from 'node:util'
-import {readFile,stat} from 'node:fs/promises'
+import {lstat,readFile,realpath,stat} from 'node:fs/promises'
+import {DatabaseSync} from 'node:sqlite'
 import {join} from 'node:path'
 import {request} from 'node:http'
 import {Context} from '@deepseek-ai/cordis'
@@ -79,6 +80,21 @@ export async function requestLiveSettings(config,file,input,{signal}={}){
   req.on('error',()=>reject(failure('SETTINGS_RESPONSE_UNCERTAIN')));req.end(text)
  })
 }
+async function hasRetainedChannel(paths,id){
+ const file=join(paths.state,'tasks.sqlite'),info=await lstat(file).catch(error=>{if(error.code!=='ENOENT')throw error})
+ if(info){
+  if(!info.isFile()||info.isSymbolicLink()||await realpath(file)!==file)throw failure('SETTINGS_RESIDENT_REQUIRED')
+  const db=new DatabaseSync(file,{readOnly:true})
+  try{
+   if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dynamic_channel_contexts'").get())
+    return !!db.prepare("SELECT 1 FROM dynamic_channel_contexts WHERE message_id='' AND json_extract(body,'$.channelId')=? LIMIT 1").get(id)
+  }finally{db.close()}
+ }
+ const contexts=JSON.parse(await readRegular(join(paths.state,'channels','contexts.json'))??'{}')
+ if(!contexts||typeof contexts!=='object'||Array.isArray(contexts)||Object.values(contexts).some(row=>!row||typeof row!=='object'||typeof row.channelId!=='string'))throw failure('SETTINGS_RESIDENT_REQUIRED')
+ return Object.values(contexts).some(row=>row.channelId===id)
+}
+
 async function localCommands(config,file,{checkOnly,writing,environment}){
  const paths=runtimePaths(config,file)
  if(paths.mode!=='portable')throw failure('SETTINGS_PORTABLE_LAYOUT_REQUIRED')
@@ -99,9 +115,7 @@ async function localCommands(config,file,{checkOnly,writing,environment}){
    // Editing existing targets must use Host lifecycle/dependency guards.
    applyChannel:async({current,next,commit},id)=>{
     if(current.channelPlugins?.some(row=>(row.channelId??row.type)===id))throw failure('SETTINGS_RESIDENT_REQUIRED')
-    const contexts=JSON.parse(await readRegular(join(paths.state,'channels','contexts.json'))??'{}')
-    if(!contexts||typeof contexts!=='object'||Array.isArray(contexts)||Object.values(contexts).some(row=>!row||typeof row!=='object'||typeof row.channelId!=='string'))throw failure('SETTINGS_RESIDENT_REQUIRED')
-    if(Object.values(contexts).some(row=>row.channelId===id))throw failure('SETTINGS_RESIDENT_REQUIRED')
+    if(await hasRetainedChannel(paths,id))throw failure('SETTINGS_RESIDENT_REQUIRED')
     await commit();return {restartRequired:next.channelPlugins?.some(row=>(row.channelId??row.type)===id&&row.enabled),liveApplied:false}
    }})
   const channels={read:async()=>(await updateConfig(file,value=>value,{checkOnly:true})).config.channelPlugins??[],getDingtalk:async id=>{

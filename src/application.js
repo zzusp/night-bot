@@ -43,6 +43,7 @@ export async function apply(ctx,config){
     readResource:(...args)=>ctx.get('channels').readResource('readResource',...args),
     readMentioned:(...args)=>ctx.get('channels').readResource('readMentioned',...args),
     notifications:operatorNotifications??{canDisclose:()=>false,send:unsupported,readback:unsupported}}))
+  await startup.measure('application.channel-context-index',()=>ctx.get('channels').attachContextIndex(tasks.store.channelContextIndex))
   const routerAuth=await createRouterOperatorAuth(paths),routerHttp=createRouterOperatorHttp({auth:routerAuth,getTasks:()=>tasks})
   const effectOperatorAuth=await createEffectOperatorAuth(paths)
   const settingsAuth=await createSettingsOperatorAuth(paths),settingsHttp=createSettingsHttp({auth:settingsAuth,getSettings:()=>ctx.get('operatorSettings'),getChannels:()=>ctx.get('channelConfiguration')})
