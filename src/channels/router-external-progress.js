@@ -150,6 +150,10 @@ export function createExternalProgressLedger({db,changed,conversationOf,taskFor,
  }
  return {
   followUp,
+  clearPrerequisiteFollowUp(task,scope){
+   const prior=followUp(task,scope)
+   if(prior?.nextStep?.waitKind==='prerequisite')setFollowUp(task.taskId,{...prior,nextStep:undefined,continuationStep:undefined})
+  },
   normalizeNextStep:nextStepRecord,
   reminderMetadata(taskId,savedBody){
    const body=savedBody??db.prepare('SELECT body FROM dynamic_task_progress_followup WHERE task_id=?').get(taskId)?.body
