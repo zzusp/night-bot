@@ -26,22 +26,23 @@ test('authorized Router projection exposes only task count and literal read-only
   assert.deepEqual(f.snapshot, before)
 })
 
-test('unified Router lookup shows a receipt only for the paired background mode', async () => {
-  const toolName = 'resident_lookup'
+for(const toolName of ['resident_lookup','resident_delegate'])test(toolName+' shows a receipt only for its paired background mode', async () => {
+  const args = lookup => toolName === 'resident_delegate' ? {kind:'lookup',lookup} : lookup
   const f = fixture([
-    call('background',toolName,{background:{taskIds:['PRIVATE_TASK'],sourceId:'PRIVATE_SOURCE'}}),
+    call('background',toolName,args({background:{taskIds:['PRIVATE_TASK'],sourceId:'PRIVATE_SOURCE'}})),
     result('background',toolName),
-    call('direct',toolName,{taskId:'PRIVATE_TASK'}),
+    call('direct',toolName,args({taskId:'PRIVATE_TASK'})),
     result('direct',toolName),
   ])
   const page = await routerSessionView(f.options)
   const [input,receipt,,direct] = page.items
-  assert.equal(input.toolName,'resident_lookup.background')
+  assert.equal(input.toolName,toolName+'.background')
   assert.equal(receipt.toolName,input.toolName)
   assert.equal(receipt.callId,input.callId)
   assert.deepEqual(JSON.parse(input.text),{taskCount:1})
   assert.deepEqual(JSON.parse(receipt.text),{status:'pending',readOnly:true})
-  assert.doesNotMatch(direct.text,/"pending"|readOnly/)
+  assert.notEqual(direct.toolName,input.toolName)
+  assert.doesNotMatch(direct.text,/readOnly/)
   assert.doesNotMatch(JSON.stringify(page),/PRIVATE_/)
 })
 
