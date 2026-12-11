@@ -50,12 +50,14 @@ on:
       - 'test/pi-router-external-progress.test.js'
       - 'test/router-task-lifecycle-436.test.js'
       - 'test/fixtures/**'
+
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+
   task_lifecycle:
     name: Router task lifecycle and execution
     runs-on: ubuntu-24.04
@@ -90,9 +92,6 @@ jobs:
       - *setup_node
       - *install_pnpm
       - *install_dependencies
-      - run: >-
-          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs|multipage ordinary lookup drops earlier|focused refused lookup|focused same-version archived task|earlier environment receipt verification|mixed arrangement query|native Router compaction restores roles'
-          test/pi-router-readonly-lookup.test.js
       - run: node --experimental-test-module-mocks --test test/pi-native-store.test.js test/pi-session-names.test.js
       - run: >-
           node --experimental-test-module-mocks --test
@@ -139,6 +138,9 @@ jobs:
           node --experimental-test-module-mocks --test
           --test-name-pattern 'explicit immediate text|contextual sends keep private'
           test/pi-router-cross-channel.test.js
+      - run: >-
+          node --test --test-name-pattern 'ordinary lookup reconciles recorded Work|one ordinary lookup covers all requested task IDs|multipage ordinary lookup drops earlier|focused refused lookup|focused same-version archived task|earlier environment receipt verification|mixed arrangement query|native Router compaction restores roles'
+          test/pi-router-readonly-lookup.test.js
 
   native_intake:
     name: Router native intake and inbox
@@ -153,6 +155,10 @@ jobs:
       - run: >-
           node --test --test-name-pattern 'A single inbox filter|Router distinguishes a cross-group receipt|Router links a verified same-group reference'
           test/pi-router-inbox-history.test.js
+      - run: >-
+          node --experimental-test-module-mocks --test
+          --test-name-pattern 'Router uses review evidence|Router reports a remaining gap|Router checks ordinary Work completion|silent ordinary Work|while self-check inference is waiting|three accepted result returns'
+          test/pi-router-outcome-assessment.test.js
 
   provider_recovery:
     name: Router provider recovery and outcome assessment
@@ -164,10 +170,6 @@ jobs:
       - *install_pnpm
       - *install_dependencies
       - run: node --experimental-test-module-mocks --test --test-name-pattern '^Router pauses new deliveries until its provider recovers' test/pi-router-native-steer.test.js
-      - run: >-
-          node --experimental-test-module-mocks --test
-          --test-name-pattern 'Router uses review evidence|Router reports a remaining gap|Router checks ordinary Work completion|silent ordinary Work|while self-check inference is waiting|three accepted result returns'
-          test/pi-router-outcome-assessment.test.js
 
   verify:
     name: Router ledger and lifecycle
