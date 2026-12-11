@@ -690,7 +690,7 @@ test('DWS separates multi-stream readiness, observed transport, and server regis
   const adapter=createDwsAdapter({enabled:true,profile:'fixture',runner})
   const stream=adapter.startPrivateSubscription('sender',()=>{},{recalls:true,reactions:true})
   const transport=[]
-  stream.lifecycle.on('transport',state=>transport.push(state))
+  stream.lifecycle.on('transport',(state,count)=>transport.push([state,count]))
   const subscriptions=[
     ['msg-id','user_im_message_receive_user'],
     ['recall-id','user_im_message_recall_o2o'],
@@ -704,7 +704,8 @@ test('DWS separates multi-stream readiness, observed transport, and server regis
   hooks.onStderrLine('[event] transport malformed')
   hooks.onStderrLine('[event] transport {"observed":true,"state":"reconnecting","source":"sdk","reconnect_count":1}')
   hooks.onStderrLine('[event] transport {"observed":true,"state":"connected","source":"sdk","reconnect_count":0}')
-  assert.deepEqual(transport,['reconnecting','connected'])
+  hooks.onStderrLine('[event] transport {"observed":true,"state":"idle","source":"sdk","reconnect_count":"invalid"}')
+  assert.deepEqual(transport,[['reconnecting',1],['connected',0],['idle',undefined]])
   const identity={identity_hash:'hash',source_id:'open'}
   const report={identity,bus:{live:{bus:{pid:77,...identity}}},subscriptions:[
     {subscribe_id:'msg-id',event_key:subscriptions[0][1],source_id:'open',status:'active'},

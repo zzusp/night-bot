@@ -1388,7 +1388,7 @@ test('identity deferral persistence failure is explicit and preserves the previo
 
 test('same-PID DingTalk recovery reads once after reconnect and retries only the failed range',async()=>{
   const lifecycle=new EventEmitter(),ranges=[],completed=[],deferred=[]
-  const first=Promise.withResolvers(),retry=Promise.withResolvers(),catchUp=Promise.withResolvers()
+  const first=Promise.withResolvers(),retry=Promise.withResolvers(),catchUp=Promise.withResolvers(),countCatchUp=Promise.withResolvers()
   let live,health
   const runtime={listGroups:()=>[{groupId:'room'}],onGroupSubscribed:()=>()=>{},onOutboxAppended:()=>()=>{}}
   const adapter={
@@ -1398,6 +1398,7 @@ test('same-PID DingTalk recovery reads once after reconnect and retries only the
       if(ranges.length===1){first.resolve();return {messages:[],complete:false}}
       if(ranges.length===2)retry.resolve()
       if(ranges.length===3)catchUp.resolve()
+      if(ranges.length===4)countCatchUp.resolve()
       return {messages:[],complete:true}
     },
     async completeGroupRange(_id,cursor){completed.push(cursor)},
@@ -1413,22 +1414,29 @@ test('same-PID DingTalk recovery reads once after reconnect and retries only the
     await new Promise(resolve=>setImmediate(resolve))
     assert.equal(completed.length,1)
     assert.equal(typeof live,'function')
-    lifecycle.emit('transport','connected')
-    lifecycle.emit('transport','reconnecting')
-    lifecycle.emit('transport','reconnecting')
+    lifecycle.emit('transport','connected',6)
+    lifecycle.emit('transport','reconnecting',7)
+    lifecycle.emit('transport','reconnecting',7)
     assert.equal(health.groups[0].backfill.recoveryRequired,true)
     assert.equal(ranges.length,2)
-    lifecycle.emit('transport','connected')
-    lifecycle.emit('transport','idle')
+    lifecycle.emit('transport','connected',7)
+    lifecycle.emit('transport','idle',7)
     await catchUp.promise
     await new Promise(resolve=>setTimeout(resolve,25))
     assert.equal(ranges.length,3)
     assert.equal(completed.length,2)
     assert.equal(health.groups[0].backfill.recoveryRequired,undefined)
+    lifecycle.emit('transport','connected',8)
+    lifecycle.emit('transport','connected',0)
+    lifecycle.emit('transport','idle',8)
+    await countCatchUp.promise
+    await new Promise(resolve=>setTimeout(resolve,25))
+    assert.equal(ranges.length,4)
+    assert.equal(completed.length,3)
     const before=deferred.length
     await stop.retryDeferredIngress('room')
     assert.equal(deferred.length,before+1)
-    assert.equal(ranges.length,3)
+    assert.equal(ranges.length,4)
   }finally{await stop()}
 })
 

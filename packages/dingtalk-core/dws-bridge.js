@@ -796,18 +796,15 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     publishHealth()
     queueGroupBackfill(entry.groupId, { queueAfterActive: true, recovery: entry.recoveryRequired })
   }
-  const observeTransport = (entry,state) => {
+  const observeTransport = (entry,state,reconnectCount) => {
     if (!['connected','idle','connecting','reconnecting','disconnected','degraded','stopped'].includes(state)) return
-    const previous=entry.transportState
+    const previous=entry.transportState,previousCount=entry.transportReconnectCount
+    const healthy=state==='connected'||state==='idle'
+    const countAdvanced=previousCount!==undefined&&reconnectCount>previousCount
+    if (reconnectCount!==undefined) entry.transportReconnectCount=Math.max(previousCount??reconnectCount,reconnectCount)
     entry.transportState=state
-    if (state==='connected'||state==='idle') {
-      if (entry.transportRecoveryPending) {
-        entry.transportRecoveryPending=false
-        publishHealth()
-        queueGroupBackfill(entry.groupId,{queueAfterActive:true,recovery:true})
-        return
-      }
-    } else if (!entry.transportRecoveryPending&&(previous==='connected'||previous==='idle'||state==='reconnecting'||state==='degraded')) {
+    const gap=healthy?countAdvanced:previous==='connected'||previous==='idle'||state==='reconnecting'||state==='degraded'
+    if (!entry.transportRecoveryPending&&gap) {
       entry.transportRecoveryPending=true
       entry.recoveryRequired=true
       entry.recoveryEpoch++
@@ -815,7 +812,11 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
         ??beforeOverlap(entry.lastEventAt??entry.lastSuccessfulBackfillEndAt??now()))
       clearRecoveryRetry(entry)
     }
-    if (previous!==state) publishHealth()
+    if (healthy&&entry.transportRecoveryPending) {
+      entry.transportRecoveryPending=false
+      publishHealth()
+      queueGroupBackfill(entry.groupId,{queueAfterActive:true,recovery:true})
+    } else if (previous!==state) publishHealth()
   }
   const checkSubscriptionHealth = () => {
     if (stopping||ingress.paused||subscriptionHealthProbe) return
@@ -856,6 +857,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     entry.listenerStartedAt = now()
     entry.transportRecoveryPending=false
     delete entry.transportState
+    delete entry.transportReconnectCount
     delete entry.lastListenerError
     publishHealth()
     let subscription
@@ -912,7 +914,7 @@ export function startDwsBridge({ runtime, adapter, logger, humanUserId, currentD
     subscriptions.set(group.groupId, subscription)
     const ready = () => markListenerReady(entry, generation, subscription)
     subscription.lifecycle?.on?.('ready', ready)
-    subscription.lifecycle?.on?.('transport', state=>{if(isCurrent())observeTransport(entry,state)})
+    subscription.lifecycle?.on?.('transport', (state,count)=>{if(isCurrent())observeTransport(entry,state,count)})
     subscription.lifecycle?.on?.('line-error', (error) => {
       if (bridgeEntries.get(group.groupId) !== entry || entry.generation !== generation || entry.subscription !== subscription) return
       entry.lastEventError = describeError(error)

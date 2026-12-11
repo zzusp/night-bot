@@ -300,8 +300,9 @@ function spawnDwsSubscription(runner,args,onEvent) {
         lifecycle.emit('ready',line)
       }else if(ready&&line.startsWith('[event] transport ')){
         try{
-          const {observed,state}=JSON.parse(line.slice('[event] transport '.length))
-          if(observed===true&&typeof state==='string')lifecycle.emit('transport',state)
+          const {observed,state,reconnect_count:count}=JSON.parse(line.slice('[event] transport '.length))
+          if(observed===true&&typeof state==='string')
+            lifecycle.emit('transport',state,Number.isSafeInteger(count)&&count>=0?count:undefined)
         }catch{}
       }
     },
