@@ -1778,7 +1778,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
         if(await workScope(task)!==conversationId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
         const source=await query('source.get',{sourceId:outcomeOriginId(task)})
         if(!source||source.actorId!==task.ownerActorId)fail('TASK_SESSION_SOURCE_FORBIDDEN')
-        if(task.completion?.goalDeliveredAt||task.status==='closed'||task.control==='cancelled')fail('ROUTER_TASK_INPUT_STOPPED')
+        if(task.status==='closed'||task.control==='cancelled')fail('ROUTER_TASK_INPUT_STOPPED')
         const kind=task.status==='completed'?'reopen':'resume'
         return applyDirectTaskAction({kind,taskId,conversationId,generation,source,useCurrentTask:true,
           operationId,...kind==='reopen'?{sameGoal:true}:{},
