@@ -1,7 +1,7 @@
 import {taskIsClosed} from '../tasks/lifecycle-status.js'
 import {normalizeHistoricalClose} from './router-operator-close.js'
 import {createExternalProgressLedger,externalProgressSchema,followUpWaitKinds,progressGoalKey} from './router-external-progress.js'
-import {LOOKUP_TIMEOUT_MS,LOOKUP_LINK_EVIDENCE_BYTES,lookupTaskReadable} from './router-lookup-constants.js'
+import {LOOKUP_LINK_EVIDENCE_BYTES,lookupTaskReadable} from './router-lookup-constants.js'
 import {GLOBAL_ROUTER_SCOPE,GLOBAL_ROUTER_SESSION} from './router-identity.js'
 import {ROUTER_SELF_CHECK_TIMEOUT_MS,ROUTER_TASK_REMINDER_INTERVAL,ROUTER_SELF_CHECK_BATCH_MS,ROUTER_SELF_CHECK_PAGE_SIZE,ROUTER_SELF_CHECK_CLOCK,selfCheckEvent,canReviewSelfCheckGroup,unavailableSelfCheckPage,selfCheckReviewCandidate,selfCheckIdleCandidate,taskGoalDelivered,selfCheckTaskScope,STANDALONE_SELF_CHECK_SCOPE} from './router-self-check.js'
 import {collaborationKey,peerRoles,peerAvailable,sameCollaboration,peerMessageKey,peerWaitReceiptId} from '../tasks/peer-work.js'
@@ -2591,7 +2591,7 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
           .get(a.conversationId,a.sourceId,a.messageVersion)
         if(duplicate)fail('ROUTER_LOOKUP_SOURCE_ALREADY_SUBMITTED')
         const id=`router-action:${hash([a.conversationId,a.operationId])}`,acceptedAt=Date.now()
-        return changed({lookup:{id,conversationId:a.conversationId,sourceId:a.sourceId,messageVersion:a.messageVersion,taskIds:a.taskIds??[],...a.lookupFocus?{lookupFocus:a.lookupFocus.trim()}:{},...historyPage,...arrangement?{arrangement}:{},state:'pending',createdAt:new Date(acceptedAt).toISOString(),deadlineAt:new Date(acceptedAt+LOOKUP_TIMEOUT_MS).toISOString()}})
+        return changed({lookup:{id,conversationId:a.conversationId,sourceId:a.sourceId,messageVersion:a.messageVersion,taskIds:a.taskIds??[],...a.lookupFocus?{lookupFocus:a.lookupFocus.trim()}:{},...historyPage,...arrangement?{arrangement}:{},state:'pending',createdAt:new Date(acceptedAt).toISOString()}})
       })
     }
     if(kind==='router.materials.submit'){

@@ -6,11 +6,12 @@ import {isNativeSearchObservationalTool} from '../native-tool-fs-search.js'
 import {isPiFileObservationalTool} from '../pi-file-tool-registration.js'
 import {markTaskSubagent} from '../runtime/task-subagent-scope.js'
 import {privateDirectory} from '../runtime/files.js'
+import {watchForModelStall,modelFanoutConcurrency} from '../runtime/model-stall.js'
 import {piJournalFilename} from '../runtime/pi-journal.js'
 
 export const taskSubagentToolName='task_subagent'
 const toolNames=new Set(['read','read_window','read_image','find','grep'])
-const maxActive=16,maxPerRun=500,stallMs=600_000,maxSummary=2400
+const maxPerRun=500,maxSummary=2400
 const text=(length)=>({type:'string',minLength:1,maxLength:length})
 const handleIds={type:'array',items:text(64),minItems:1,maxItems:maxPerRun}
 const description='Delegate independent read-only work inside this task: run waits for a batch, start returns IDs immediately, wait joins those IDs once when needed. Submit one batch of independent assignments; queued helpers start as slots free. A helper can only read and search within this task workspace; it cannot run commands, use network or API tools, or inherit earlier messages. Before delegating verification, give the helper the relevant readable task-local paths or enough evidence in its assignment. Keep steps that require other tools or unavailable sources with the execution owner. Do not delegate short direct checks, dependent work, writes, or final delivery.'
@@ -24,28 +25,6 @@ function waitWithSignal(value,signal){
  signal.addEventListener('abort',stop,{once:true})
  return Promise.race([value,promise]).finally(()=>signal.removeEventListener('abort',stop))
 }
-function watchForStall(){
- const controller=new AbortController(),tools=new Set()
- let timer
- const refresh=()=>{
-  if(tools.size){clearTimeout(timer);timer=undefined;return}
-  if(controller.signal.aborted)return
-  if(timer)timer.refresh()
-  else timer=setTimeout(()=>controller.abort(error('TASK_SUBAGENT_STALLED')),stallMs).unref()
- }
- refresh()
- return {
-  signal:controller.signal,
-  observe(event){
-   if(event.type==='tool_execution_start'){tools.add(event.toolCallId);refresh()}
-   else if(event.type==='tool_execution_end'){tools.delete(event.toolCallId);refresh()}
-   else if(event.type==='message_update'&&event.message?.role==='assistant'&&
-    ['text_delta','thinking_delta','toolcall_delta'].includes(event.assistantMessageEvent?.type))refresh()
-  },
-  close(){clearTimeout(timer)},
- }
-}
-
 /** Pi owns every child transcript and turn. This registry contains only live,
  * execution-round-local handles; interrupted research is never auto-replayed. */
 export function createTaskSubagents({ctx,parent,signal,identifyInput}){
@@ -55,7 +34,7 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
  const parentSignal=AbortSignal.any([signal,parent.lifecycle.signal,open.signal])
  const current=()=>!parentSignal.aborted&&parent.lifecycle.isLive()
  async function run(job,assignment,callerSignal,assignmentCurrent){
-  const stall=watchForStall()
+  const stall=watchForModelStall()
   const signal=AbortSignal.any([parentSignal,stall.signal,...callerSignal?[callerSignal]:[]])
   const live=async()=>current()&&await assignmentCurrent()
   const check=async()=>{signal.throwIfAborted();if(!await live())throw error('TASK_SUBAGENT_STALE')}
@@ -119,7 +98,7 @@ export function createTaskSubagents({ctx,parent,signal,identifyInput}){
   }
  }
  function dispatch(){
-  while(active<maxActive&&pending.length){
+  while(active<modelFanoutConcurrency&&pending.length){
    const {job,assignment,signal,assignmentCurrent,resolve}=pending.shift()
    active++
    // Parent admission authorizes the assignment, not the helper's model/tool calls.
