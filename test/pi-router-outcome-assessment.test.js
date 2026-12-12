@@ -477,7 +477,7 @@ test('one Router starts more than four asynchronous assessments without awaiting
  await worker.close()
 })
 
-test('three accepted result returns surface the same-task retrospective before a fourth return', {timeout:nativeTestTimeout(90000)},async t=>{
+test('three accepted result returns keep the same task while each return compares evidence', {timeout:nativeTestTimeout(90000)},async t=>{
  let source,received=false,session
  const id='three-returns'
  const h=await residentRouterHost(t,async body=>{
@@ -498,11 +498,11 @@ test('three accepted result returns surface the same-task retrospective before a
    assert.equal(task.sessionId,session)
    if(run===1)assert.doesNotMatch(texts,/"reviewReturnStreak":/)
    else assert.match(texts,new RegExp('"reviewReturnStreak":'+(run-1)))
-   if(run<=2)assert.doesNotMatch(texts,/准备第三次打回前先复盘/)
-   else assert.match(texts,/准备第三次打回前先复盘/)
+   assert.match(texts,/不按打回次数判断/)
+   assert.match(texts,/重复查同一不可用来源/)
    if(run>1&&run<4&&last!=='resident_progress_follow_up')return controlFollowUp({operationId:'new-evidence-'+run,taskId:id,taskVersion:[task.requirementRevision,task.controlRevision,task.contextRevision??0],nextStep:{action:'核对另一个已找到的验收来源 '+run,owner:'原执行会话',expectedAt:new Date(Date.now()+86400000).toISOString(),estimated:true,waitKind:'scheduled',waitingFor:'新找到的格式证据来源 '+run}})
    if(run<4)return call('resident_task_action',{operationId:'return-'+run,kind:'reopen',taskId:id,sameGoal:true,continuationOutcomeId:result.id,continuation:'Check source '+run+' for the expected format; preserve previous evidence.',expectedRequirementRevision:task.requirementRevision,expectedControlRevision:task.controlRevision})
-   assert.match(texts,/原交办的已核实回复对象集中问具体问题/)
+   assert.match(texts,/等人协助、等前置任务完成或等到指定时间/)
    assert.equal(task.metadata.routerOutcomeContinuation.reviewReturnStreak,3)
    if(last==='resident_router_reply'){received=true;return settle(events)}
    if(last==='resident_progress_follow_up')return call('resident_router_reply',{operationId:'one-question',sourceId:source.sourceId,messageVersion:source.messageVersion,outcomeEventId:result.taskEventId,text:'验收以格式 A 还是 B 为准？两种格式的输出不同。'})
