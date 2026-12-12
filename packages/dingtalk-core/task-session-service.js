@@ -1155,10 +1155,10 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const {atOpenDingTalkIds,replyToSenderOpenDingTalkId,...request}=value
     return clean({...request,...notificationAudience(value)})
   }
-  async function sentAssistanceBinding(taskId,source){
+  async function sentAssistanceBinding(taskId,source,sameChannel=false){
     if(typeof taskId!=='string'||!taskId||!source)return
     const task=await query('task.get',{taskId})
-    if(task&&!task.archivedAt&&await workScope(task)===source.groupId&&outcomeOriginId(task)===source.sourceId
+    if(task&&!task.archivedAt&&await workScope(task)===source.groupId&&(sameChannel||outcomeOriginId(task)===source.sourceId)
       &&task.ownerActorId===source.actorId&&task.sourceRefs.includes(source.sourceId))
       return {taskId,requirementRevision:task.requirementRevision}
   }
@@ -1221,7 +1221,7 @@ export async function openTaskSessionService({ ctx, config, legacy, residentStor
     const recipients=[...new Set(unquoted?fallbackRecipients:requestedRecipients??(explicitQuote&&!textReply||targetedReply&&!defaultQuote&&!explicitQuote?[]:[source.actorId]))]
     const assistanceBinding=args.replyPurpose==='assistance-request'&&!args.completionBinding&&!args.blockedBinding
       ? previous?(args.assistanceTaskId===undefined||args.assistanceTaskId===previous.payload.assistanceBinding?.taskId
-        ?previous.payload.assistanceBinding:undefined):await sentAssistanceBinding(args.assistanceTaskId,source):undefined
+        ?previous.payload.assistanceBinding:undefined):await sentAssistanceBinding(args.assistanceTaskId,source,kind==='router-reply'):undefined
     const bindings=clean({completionBinding:args.completionBinding,blockedBinding:args.blockedBinding,milestoneTaskId:args.milestoneBinding?.taskId,assistanceBinding})
     const request=clean({kind,sourceId:source.sourceId,sourceVersion:source.version,text:args.text,taskDelivery:selection,...bindings,...(args.replyPurpose?{replyPurpose:args.replyPurpose}:{}),
       replyToMessageId,replyToActorId,recipientActorIds:recipients,...unquoted?{unquoted:true}:{},...(args.atAll?{atAll:true}:{}),artifactFiles:args.artifactFiles??[]})

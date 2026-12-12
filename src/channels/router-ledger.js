@@ -4593,10 +4593,10 @@ export function createRouterLedger({db, get, put, all, reduce, wake, saveTask, b
       const b=p.assistanceBinding,sourceId=request?.sourceId??p.sourceId,sourceVersion=request?.sourceVersion??p.sourceVersion
       const source=sourceId&&read('sources',sourceId,true)
       if(b.taskId!==task.taskId||b.requirementRevision!==task.requirementRevision||source?.version!==sourceVersion
-        ||!activeChannelSource(source,scope)||source.sourceId!==outcomeOriginId(task)||source.actorId!==task.ownerActorId
+        ||!activeChannelSource(source,scope)||source.actorId!==task.ownerActorId
         ||!task.sourceRefs?.includes(sourceId))return false
       if(notice.kind==='router-reply')return p.conversationId===scope&&p.recipientActorIds?.length===1&&p.recipientActorIds[0]===recipientActorId
-      return notice.kind==='cross-channel-reply'&&request?.conversationId===scope&&crossChannelSourceCurrent(request)
+      return notice.kind==='cross-channel-reply'&&sourceId===outcomeOriginId(task)&&request?.conversationId===scope&&crossChannelSourceCurrent(request)
         &&(p.channelDestination?.type==='chat'?p.actorId===recipientActorId
           :p.channelDestination?.type==='chat-room'&&p.recipientActorIds?.length===1&&p.recipientActorIds[0]===recipientActorId)
     }
