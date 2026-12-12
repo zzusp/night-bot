@@ -60,7 +60,10 @@ test('Router distinguishes a cross-group receipt from body access and resolves n
     ...id==='unavailable'?{sourceId:knownRef.sourceId,messageVersion:knownRef.messageVersion}:{} }})
   }
   if(last==='resident_task_lookup_context'&&id==='status-second'){
-   assert.deepEqual(JSON.parse(body.messages.at(-1).content).tasks,[])
+   const index=JSON.parse(body.messages.at(-1).content)
+   assert.equal(index.scope,'bot-tasks')
+   assert.deepEqual(index.tasks.map(task=>task.taskId),['release-review'])
+   assert.ok(!JSON.stringify(index).includes('PRIVATE_RELEASE_MARKER'))
    return call('resident_lookup',{inbox:{...asks,author:'李甲',keyword:'发布清单',limit:3}})
   }
   if(last==='resident_router_reply'&&id==='status-second')return settle(batch)
