@@ -13,7 +13,12 @@ function resourceIdentity(refs){
   if(!Array.isArray(refs)||refs.some(ref=>!['fileId','mediaId','dingtalkDoc'].includes(ref?.type)||!present(ref.resourceId)))return
   return JSON.stringify(refs.map(ref=>JSON.stringify([ref.type,ref.resourceId])).sort())
 }
-function fileDisplayText(text,refs){
+function imageCard(text){
+  return /^(\[图片消息\]\(mediaId=(\$[^\s)]+)\))(?: 注意：如需下载使用dws chat message download-media命令下载)?$/u.exec(text)
+}
+function attachmentDisplayText(text,refs){
+  const image=imageCard(text)
+  if(image&&refs.some(ref=>ref.type==='mediaId'&&ref.resourceId===image[2]))return image[1]
   const file=/^(\[文件\] .+ fileId: ([^\s]+))(?: 注意：如需下载使用dws drive download命令下载)?$/u.exec(text)
   return file&&refs.some(ref=>ref.type==='fileId'&&ref.resourceId===file[2])?file[1]:text
 }
@@ -24,12 +29,16 @@ export function retainedDingtalkDuplicate(identity,prior,source,{quoteSenderIds=
     ||source.groupId!==identity.sessionId||source.messageId!==e.messageId||source.version!==version
     ||(prior.version??1)!==version||source.actorId!==identity.principal)return false
   const resources=source.resources??[],incoming=e.resourceRefs??[],anchors=resourceIdentity(resources),incomingAnchors=resourceIdentity(incoming)
-  if(anchors===undefined||incomingAnchors===undefined||fileDisplayText(source.text,resources)!==fileDisplayText(e.text,incoming))return false
+  if(anchors===undefined||incomingAnchors===undefined||attachmentDisplayText(source.text,resources)!==attachmentDisplayText(e.text,incoming))return false
   if(anchors!==incomingAnchors){
     const occurredAt=messageTimestamp(prior.occurredAt),readAt=messageTimestamp(e.sentAt)
-    if(!exactRead||source.text!==e.text||Math.floor(occurredAt/1000)!==Math.floor(readAt/1000)
-      ||resources.some(ref=>ref.type==='mediaId')||!incoming.some(ref=>ref.type==='mediaId')
-      ||anchors!==resourceIdentity(incoming.filter(ref=>ref.type!=='mediaId')))return false
+    if(!exactRead||Math.floor(occurredAt/1000)!==Math.floor(readAt/1000))return false
+    const card=imageCard(source.text),selected=imageCard(e.text)
+    const alias=card&&selected?.[2]===card[2]&&resources.length===1&&resources[0].type==='mediaId'&&resources[0].resourceId===card[2]
+      &&incoming.length===2&&incoming.some(ref=>ref.type==='mediaId'&&ref.resourceId===card[2])
+      &&incoming.some(ref=>ref.type==='mediaId'&&ref.resourceId.startsWith('@')&&ref.contentType==='image')
+    if(!alias&&(source.text!==e.text||resources.some(ref=>ref.type==='mediaId')||!incoming.some(ref=>ref.type==='mediaId')
+      ||anchors!==resourceIdentity(incoming.filter(ref=>ref.type!=='mediaId'))))return false
   }
   const quotes=[e.quotedMessage],quote=source.quote
   if(Boolean(quote)!==Boolean(e.quotedMessage))return false
