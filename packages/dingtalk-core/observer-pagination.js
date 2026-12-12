@@ -186,7 +186,6 @@ function pendingTaskFollowUp(db) {
       AND json_array_length(n.body,'$.payload.recipientActorIds')=1 AND ${listedRecipient}
       AND EXISTS(SELECT 1 FROM dynamic_sources s WHERE s.id=${notice('payload.sourceId')}
         AND ${source('version')}=${notice('payload.sourceVersion')}
-        AND ${source('sourceId')}=coalesce(${field('metadata.authorizationSourceId')},${field('metadata.work.sourceId')},${field('sourceRefs[0]')})
         AND EXISTS(SELECT 1 FROM json_each(t.body,'$.sourceRefs') WHERE value=${source('sourceId')})
         AND ${source('actorId')}=${field('ownerActorId')} AND ${source('groupId')}=${plan('conversationId')}
         AND ${source('channel')} IN ('im','chat','chat-room') AND ${source('routed')}=1
