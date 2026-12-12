@@ -1241,21 +1241,22 @@ export function registerResidentRouterTools(agentCtx,binding,{query,command,resp
           &&(!args.taskIds||args.taskIds.every(id=>event.selfCheck.taskIds.includes(id)))))fail('ROUTER_OPERATOR_FOLLOW_UP_READ_ONLY')
     }
     if(events.some(event=>event.selfCheck?.historicalReview)){
-      if(events.some(event=>!event.selfCheck?.historicalReview))fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
+      const notStarted=()=>{throw routerPreexecutionFailure('ROUTER_HISTORICAL_REVIEW_SCOPE','历史复核以已有记录为准；需要新外部证据时，登记原任务的下一步。')}
+      if(events.some(event=>!event.selfCheck?.historicalReview))notStarted()
       const followUp=args.followUp??args
       const event=admittedEvents.find(event=>event.id===(followUp.selfCheckEventId??args.eventId))
       if(tool.name==='resident_router_settle'){
         if(args.eventIds.some(id=>!events.some(event=>event.id===id))||args.inspectionReviews?.length||args.noTaskDispositions?.length
-          ||args.sharedOutcomes?.length||args.noReplyOutcomeEventIds?.length)fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
+          ||args.sharedOutcomes?.length||args.noReplyOutcomeEventIds?.length)notStarted()
       }else if(actionName==='resident_progress_follow_up'){
         if(!event?.selfCheck?.taskIds?.includes(args.taskId)
-          ||!followUp.nextStep||followUp.deliveryAt!==undefined||followUp.deliveryAtEstimated!==undefined)fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
+          ||!followUp.nextStep||followUp.deliveryAt!==undefined||followUp.deliveryAtEstimated!==undefined)notStarted()
       }else if(['list-self-check-tasks','review-self-check','record-historical-review','resident_task_delivered','resident_task_close','resident_task_action'].includes(actionName)){
         if(!event||args.taskId&&!event.selfCheck.taskIds.includes(args.taskId)
-          ||tool.name==='resident_task_action'&&(args.kind!=='reopen'||args.sameGoal!==true))fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
+          ||tool.name==='resident_task_action'&&(args.kind!=='reopen'||args.sameGoal!==true))notStarted()
       }else if(!['resident_task_query','resident_task_lookup_context','resident_source_get','resident_source_query','resident_lookup'].includes(tool.name)
         ||tool.name==='resident_lookup'&&args.background!==undefined){
-        fail('ROUTER_HISTORICAL_REVIEW_SCOPE')
+        notStarted()
       }
     }
     const timedEvents=admittedEvents.filter(event=>event.kind==='router.schedule'&&!event.deliveryHold&&event.schedule.targetTaskId
